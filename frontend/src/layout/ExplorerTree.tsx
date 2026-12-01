@@ -50,11 +50,19 @@ function Capped<T>({ items, depth, moreId, children }: { items: T[]; depth: numb
 function MoreRow({ id, depth, remaining, onMore }: { id: string; depth: number; remaining: number; onMore: () => void }) {
   const focusId = useContext(FocusCtx)
   return (
-    <div role="treeitem" data-tree-id={id} data-more="" aria-level={depth + 1} aria-selected={false} tabIndex={focusId === id ? 0 : -1} onClick={onMore} className="outline-none">
-      <div data-row className="flex h-7 cursor-pointer items-center rounded-[5px] pr-1 text-[12.5px] text-accent-text hover:bg-surface" style={{ paddingLeft: depth * INDENT + 24 }}>
-        Show {Math.min(remaining, TREE_PAGE).toLocaleString()} more
-        <span className="ml-1.5 text-subtle">({remaining.toLocaleString()} not shown)</span>
-      </div>
+    <div
+      role="treeitem"
+      data-tree-id={id}
+      data-more=""
+      aria-level={depth + 1}
+      aria-selected={false}
+      tabIndex={focusId === id ? 0 : -1}
+      onClick={onMore}
+      className="flex h-7 cursor-pointer items-center rounded-[5px] pr-1 text-[12.5px] text-accent-text hover:bg-surface focus-visible:outline-offset-[-2px]"
+      style={{ paddingLeft: depth * INDENT + 24 }}
+    >
+      Show {Math.min(remaining, TREE_PAGE).toLocaleString()} more
+      <span className="ml-1.5 text-subtle">({remaining.toLocaleString()} not shown)</span>
     </div>
   )
 }
@@ -168,9 +176,10 @@ function nodeError(error: unknown) {
 }
 
 /**
- * One tree item. Its children are rendered inside it (role="group") so the
- * hierarchy is exposed to assistive technology; keyboard handling lives on
- * the tree (see ExplorerTree).
+ * One tree item (the row) followed by its children in a role="group" that the
+ * item owns (aria-owns), so the hierarchy is exposed while the item's name and
+ * visible text stay its own label. Keyboard handling lives on the tree (see
+ * ExplorerTree).
  */
 function Row({
   id,
@@ -207,21 +216,22 @@ function Row({
 }) {
   const focusId = useContext(FocusCtx)
   const labelId = useId()
+  const trailingId = useId()
+  const groupId = useId()
+  const group = open && children != null && children !== false
   return (
-    <div
-      role="treeitem"
-      data-tree-id={id}
-      aria-level={depth + 1}
-      aria-expanded={expandable ? open : undefined}
-      aria-selected={active}
-      aria-labelledby={labelId}
-      tabIndex={focusId === id ? 0 : -1}
-      className="outline-none"
-    >
+    <div>
       <div
-        data-row
+        role="treeitem"
+        data-tree-id={id}
+        aria-level={depth + 1}
+        aria-expanded={expandable ? open : undefined}
+        aria-selected={active}
+        aria-labelledby={trailing ? `${labelId} ${trailingId}` : labelId}
+        aria-owns={group ? groupId : undefined}
+        tabIndex={focusId === id ? 0 : -1}
         className={cn(
-          'group relative flex items-center rounded-[5px] pr-1',
+          'group relative flex items-center rounded-[5px] pr-1 focus-visible:outline-offset-[-2px]',
           dense ? 'h-6 text-[12px]' : 'h-7 text-[13px]',
           active ? 'bg-accent-subtle text-accent-text' : 'text-fg hover:bg-surface',
         )}
@@ -242,10 +252,18 @@ function Row({
           <span id={labelId} className={cn('truncate', dense && 'font-mono', strong && 'font-semibold')}>
             {label}
           </span>
-          {trailing && <span className="ml-auto max-w-[45%] shrink-0 truncate pl-2 font-mono text-[11px] text-subtle">{trailing}</span>}
+          {trailing && (
+            <span id={trailingId} className="ml-auto max-w-[45%] shrink-0 truncate pl-2 font-mono text-[11px] text-subtle">
+              {trailing}
+            </span>
+          )}
         </Link>
       </div>
-      {open && children != null && children !== false && <div role="group">{children}</div>}
+      {group && (
+        <div role="group" id={groupId}>
+          {children}
+        </div>
+      )}
     </div>
   )
 }
@@ -370,7 +388,10 @@ export function ExplorerTree({ cluster }: { cluster: string }) {
       el.focus()
     }
     const expandedAttr = item.getAttribute('aria-expanded')
-    const toggleItem = () => item.querySelector<HTMLElement>(':scope > [data-row] [data-toggle]')?.click()
+    const toggleItem = () => item.querySelector<HTMLElement>('[data-toggle]')?.click()
+    const owned = item.getAttribute('aria-owns')
+    // The parent owns the group this item sits in.
+    const parentGroup = item.parentElement?.closest<HTMLElement>('[role="group"]')
     switch (e.key) {
       case 'ArrowDown':
         focus(items[i + 1])
@@ -386,11 +407,11 @@ export function ExplorerTree({ cluster }: { cluster: string }) {
         break
       case 'ArrowRight':
         if (expandedAttr === 'false') toggleItem()
-        else if (expandedAttr === 'true') focus(item.querySelector<HTMLElement>(':scope > [role="group"] [role="treeitem"]'))
+        else if (expandedAttr === 'true' && owned) focus(document.getElementById(owned)?.querySelector<HTMLElement>('[role="treeitem"]'))
         break
       case 'ArrowLeft':
         if (expandedAttr === 'true') toggleItem()
-        else focus(item.parentElement?.closest<HTMLElement>('[role="treeitem"]'))
+        else if (parentGroup?.id) focus(root.querySelector<HTMLElement>(`[role="treeitem"][aria-owns="${parentGroup.id}"]`))
         break
       case 'Enter':
         if (target.tagName === 'A') return // the focused link opens itself
@@ -398,7 +419,7 @@ export function ExplorerTree({ cluster }: { cluster: string }) {
           item.click()
           // Move to the first newly shown row, which takes the "Show more" row's place.
           window.setTimeout(() => focus(treeItems(root)[i]))
-        } else item.querySelector<HTMLElement>(':scope > [data-row] a')?.click()
+        } else item.querySelector<HTMLElement>('a')?.click()
         break
       default:
         return

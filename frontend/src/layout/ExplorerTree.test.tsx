@@ -83,9 +83,11 @@ describe('ExplorerTree keyboard navigation', () => {
     await user.keyboard('{ArrowRight}')
     expect(item('finance')).toHaveFocus()
     expect(item('finance')).toHaveAttribute('aria-level', '2')
-    // Children are owned by the parent through role="group".
-    expect(item('finance').parentElement).toHaveAttribute('role', 'group')
-    expect(item('finance').parentElement?.parentElement).toBe(item('analytics'))
+    // Children sit in a role="group" that the parent owns (aria-owns).
+    const group = item('finance').closest('[role="group"]')!
+    expect(group.id).not.toBe('')
+    expect(item('analytics')).toHaveAttribute('aria-owns', group.id)
+    expect(item('analytics')).not.toContainElement(item('finance'))
 
     await user.keyboard('{ArrowDown}{ArrowRight}')
     expect(item('sales')).toHaveAttribute('aria-expanded', 'true')
