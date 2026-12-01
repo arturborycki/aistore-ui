@@ -1,11 +1,39 @@
 import * as D from '@radix-ui/react-dialog'
 import { X } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { useRef, type ReactNode } from 'react'
 import { cn } from '@/lib/cn'
 
 export const Dialog = D.Root
 export const DialogTrigger = D.Trigger
 export const DialogClose = D.Close
+
+/**
+ * Focus return. Radix returns focus to whatever was focused when the dialog
+ * opened, but dialogs opened from a menu item (and mounted only while open)
+ * remember the menu item, which is gone by the time the dialog closes, so
+ * focus fell to <body>. We remember the control the user last pressed —
+ * for a menu item, the menu's trigger — and hand focus back to it.
+ */
+let lastPressed: { el: HTMLElement; at: number } | null = null
+
+function returnTarget(target: EventTarget | null): HTMLElement | null {
+  if (!(target instanceof Element)) return null
+  const menu = target.closest('[role="menu"]')
+  if (menu) {
+    const trigger = menu.getAttribute('aria-labelledby')
+    return trigger ? document.getElementById(trigger) : null
+  }
+  return target.closest<HTMLElement>('button, a[href], input, select, textarea, summary, [tabindex]')
+}
+
+if (typeof document !== 'undefined') {
+  const remember = (e: Event) => {
+    const el = returnTarget(e.target)
+    if (el) lastPressed = { el, at: Date.now() }
+  }
+  document.addEventListener('pointerdown', remember, true)
+  document.addEventListener('keydown', remember, true)
+}
 
 export function DialogContent({
   title,
@@ -20,10 +48,22 @@ export function DialogContent({
   className?: string
   wide?: boolean
 }) {
+  const returnTo = useRef<HTMLElement | null>(null)
   return (
     <D.Portal>
       <D.Overlay className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[1px] data-[state=open]:animate-fade-in" />
       <D.Content
+        onOpenAutoFocus={() => {
+          // Only a press that just happened can have opened this dialog.
+          returnTo.current = lastPressed && Date.now() - lastPressed.at < 2000 ? lastPressed.el : null
+        }}
+        onCloseAutoFocus={(e) => {
+          const el = returnTo.current
+          if (el?.isConnected) {
+            e.preventDefault()
+            el.focus()
+          }
+        }}
         className={cn(
           'fixed left-1/2 top-[12vh] z-50 w-[calc(100vw-2rem)] -translate-x-1/2 rounded-[var(--radius-modal)] border border-border bg-bg shadow-pop',
           'data-[state=open]:animate-pop-in focus:outline-none',
