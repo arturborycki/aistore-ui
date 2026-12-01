@@ -49,7 +49,7 @@ function TypePicker({ value, onChange, allowed, label, nested = true }: { value:
         aria-label={label}
         value={kind}
         onChange={(e) => onChange(makeType(e.target.value, value))}
-        className="h-7 rounded-[var(--radius-control)] border border-border bg-bg px-1.5 font-mono text-[12px]"
+        className="h-7 rounded-[var(--radius-control)] border border-border-control bg-bg px-1.5 font-mono text-[12px]"
       >
         {options.map((o) => (
           <option key={o} value={o}>
@@ -66,7 +66,7 @@ function TypePicker({ value, onChange, allowed, label, nested = true }: { value:
             max={38}
             value={dec[1]}
             onChange={(e) => onChange({ kind: 'primitive', name: `decimal(${e.target.value}, ${dec[2]})` })}
-            className="h-7 w-14 rounded-[var(--radius-control)] border border-border bg-bg px-1.5 font-mono text-[12px]"
+            className="h-7 w-14 rounded-[var(--radius-control)] border border-border-control bg-bg px-1.5 font-mono text-[12px]"
           />
           <input
             aria-label={`${label} scale`}
@@ -76,7 +76,7 @@ function TypePicker({ value, onChange, allowed, label, nested = true }: { value:
             value={dec[2]}
             disabled={!!allowed}
             onChange={(e) => onChange({ kind: 'primitive', name: `decimal(${dec[1]}, ${e.target.value})` })}
-            className="h-7 w-12 rounded-[var(--radius-control)] border border-border bg-bg px-1.5 font-mono text-[12px] disabled:opacity-50"
+            className="h-7 w-12 rounded-[var(--radius-control)] border border-border-control bg-bg px-1.5 font-mono text-[12px] disabled:opacity-50"
           />
         </>
       )}
@@ -87,7 +87,7 @@ function TypePicker({ value, onChange, allowed, label, nested = true }: { value:
           min={1}
           value={fix[1]}
           onChange={(e) => onChange({ kind: 'primitive', name: `fixed[${e.target.value}]` })}
-          className="h-7 w-16 rounded-[var(--radius-control)] border border-border bg-bg px-1.5 font-mono text-[12px]"
+          className="h-7 w-16 rounded-[var(--radius-control)] border border-border-control bg-bg px-1.5 font-mono text-[12px]"
         />
       )}
     </span>
@@ -148,7 +148,7 @@ function FieldRow({ field: f, depth, evolution, formatVersion, problems, onChang
               onChange={(e) => onChange({ ...f, name: e.target.value })}
               placeholder="column_name"
               spellCheck={false}
-              className={cn('h-7 w-full min-w-[140px] rounded-[var(--radius-control)] border border-transparent bg-transparent px-1.5 font-mono text-[12.5px] hover:border-border focus:border-accent focus:outline-none', f.dropped && 'line-through')}
+              className={cn('h-7 w-full min-w-[140px] rounded-[var(--radius-control)] border border-border-control bg-transparent px-1.5 font-mono text-[12.5px] hover:border-muted focus:border-accent focus:outline-none', f.dropped && 'line-through')}
             />
             {evolution && isNew && <Badge tone="success">new</Badge>}
             {renamed && <Tooltip content={`was ${f.origin!.name}`}><span><Badge tone="accent">renamed</Badge></span></Tooltip>}
@@ -190,7 +190,7 @@ function FieldRow({ field: f, depth, evolution, formatVersion, problems, onChang
               <Checkbox
                 checked={f.required}
                 onCheckedChange={(v) => onChange({ ...f, required: v })}
-                className={cn((f.dropped || (evolution && (isNew || !f.origin?.required))) && 'pointer-events-none opacity-40')}
+                disabled={f.dropped || (evolution && (isNew || !f.origin?.required))}
               />
             </span>
           </Tooltip>
@@ -202,7 +202,7 @@ function FieldRow({ field: f, depth, evolution, formatVersion, problems, onChang
             disabled={f.dropped}
             onChange={(e) => onChange({ ...f, doc: e.target.value })}
             placeholder="description"
-            className="h-7 w-full min-w-[120px] rounded-[var(--radius-control)] border border-transparent bg-transparent px-1.5 text-[12.5px] hover:border-border focus:border-accent focus:outline-none"
+            className="h-7 w-full min-w-[120px] rounded-[var(--radius-control)] border border-border-control bg-transparent px-1.5 text-[12.5px] hover:border-muted focus:border-accent focus:outline-none"
           />
         </td>
         <td className="whitespace-nowrap px-1 py-1 text-right">

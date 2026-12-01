@@ -98,7 +98,7 @@ function AddToModelDialog({ cluster, wh, ns, table, open, onOpenChange }: { clus
         <DialogBody>
           <Field label="Model">
             {(p) => (
-              <select {...p} value={target} onChange={(e) => setTarget(e.target.value)} className="h-8 rounded-[var(--radius-control)] border border-border bg-bg px-2 font-mono text-[12.5px]">
+              <select {...p} value={target} onChange={(e) => setTarget(e.target.value)} className="h-8 rounded-[var(--radius-control)] border border-border-control bg-bg px-2 font-mono text-[12.5px]">
                 <option value="__new">New model…</option>
                 {models.data?.models.map((m) => (
                   <option key={m.name} value={m.name}>

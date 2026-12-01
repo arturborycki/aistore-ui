@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Lock, Pencil, Plus, RotateCcw, Tag, Wrench, X } from 'lucide-react'
+import { Lock, Pencil, Plus, RotateCcw, Tag, X } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Field, Input, Label } from '@/components/ui/input'
@@ -401,8 +401,4 @@ export function MaintenanceSettings({
       ))}
     </div>
   )
-}
-
-export function MaintenanceIcon() {
-  return <Wrench className="size-4 text-muted" />
 }

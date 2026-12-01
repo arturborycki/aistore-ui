@@ -76,3 +76,57 @@ func TestRotateKeepsIndexTTL(t *testing.T) {
 		t.Fatalf("index TTL %s is shorter than session b's lifetime", ttl)
 	}
 }
+
+func TestRotateRaces(t *testing.T) {
+	for name, st := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			kr, _ := NewKeyring([]KeyMaterial{{ID: "k", Key: key(6)}})
+			m := NewManager(st, kr, 30*time.Minute, time.Hour)
+			s := &Session{User: User{Subject: "ldap:alice"}}
+			id, _ := m.Create(ctx, s)
+			// Two rotations of the same session: only one wins.
+			if _, err := m.Rotate(ctx, id, s); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := m.Rotate(ctx, id, s); err != ErrNotFound {
+				t.Fatalf("second rotation of the same session: %v", err)
+			}
+			// Revoked while a rotation was under way (after it claimed the
+			// old ID): the rotation must not leave a live session behind.
+			s2 := &Session{User: User{Subject: "ldap:bob"}}
+			id2, _ := m.Create(ctx, s2)
+			m.markEnded(ctx, s2.Handle)
+			if _, err := m.Rotate(ctx, id2, s2); err != ErrNotFound {
+				t.Fatalf("rotation of a revoked session: %v", err)
+			}
+			if list, _ := m.List(ctx, "ldap:bob", ""); len(list) != 0 {
+				t.Fatalf("the revoked session lives on: %+v", list)
+			}
+		})
+	}
+}
+
+// Touch must not write back a stale copy over a concurrent renewal.
+func TestTouchKeepsNewerCredentials(t *testing.T) {
+	ctx := context.Background()
+	st := NewMemoryStore()
+	defer st.Close()
+	kr, _ := NewKeyring([]KeyMaterial{{ID: "k", Key: key(7)}})
+	m := NewManager(st, kr, 30*time.Minute, time.Hour)
+	now := time.Now()
+	m.nowFunc = func() time.Time { return now }
+	id, _ := m.Create(ctx, &Session{User: User{Subject: "oidc:x"}, Creds: map[string]*Credentials{"a": {AccessKey: "old"}}})
+	stale, _ := m.Load(ctx, id)
+	fresh, _ := m.Load(ctx, id)
+	fresh.Creds["a"] = &Credentials{AccessKey: "new"}
+	_ = m.Update(ctx, id, fresh)
+	now = now.Add(2 * time.Minute)
+	if err := m.Touch(ctx, id, stale); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := m.Load(ctx, id)
+	if got.Creds["a"].AccessKey != "new" || !got.LastSeen.Equal(now) {
+		t.Fatalf("touch wrote a stale session: %+v %v", got.Creds["a"], got.LastSeen)
+	}
+}

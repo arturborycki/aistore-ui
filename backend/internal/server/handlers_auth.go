@@ -126,16 +126,28 @@ func (s *Server) establish(w http.ResponseWriter, r *http.Request, sess *session
 	return id, nil
 }
 
-// allowLoginFor limits sign-in attempts per account as well as per client IP,
-// so guessing one account's password from many addresses is slow too.
+// allowLoginFor refuses sign-in to an account that has had too many failed
+// attempts recently (3 × limits.loginPerMinute), so guessing one account's
+// password from many addresses is slow too. Only failures count (see
+// noteFailure): one address, limited by loginPerMinute itself, cannot lock
+// anyone out.
 func (s *Server) allowLoginFor(w http.ResponseWriter, r *http.Request, account string) bool {
-	if s.loginLimiter.allow(r.Context(), "acct:"+account) {
+	if !s.failLimiter.exhausted(r.Context(), "acct:"+account) {
 		return true
 	}
 	w.Header().Set("Retry-After", "10")
-	apierr.Write(w, http.StatusTooManyRequests, "RateLimited", "too many sign-in attempts; try again shortly")
+	apierr.Write(w, http.StatusTooManyRequests, "RateLimited", "too many failed sign-in attempts for this account; try again shortly")
 	return false
 }
+
+// noteFailure counts a rejected secret against account.
+func (s *Server) noteFailure(r *http.Request, account string) {
+	s.failLimiter.allow(r.Context(), "acct:"+account)
+}
+
+// ldapAccount is the limiter identity of a directory user: names are matched
+// case-insensitively and without surrounding spaces by directories.
+func ldapAccount(name string) string { return "ldap:" + strings.ToLower(strings.TrimSpace(name)) }
 
 func (s *Server) loginFailed(w http.ResponseWriter, r *http.Request, actor audit.Actor, op string, res exchangeResult) {
 	// The caller is not authenticated, so the record must not land in the
@@ -183,7 +195,7 @@ func (s *Server) handleLDAPLogin(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, http.StatusBadRequest, "ValidationError", "username and password are required")
 		return
 	}
-	if !s.allowLoginFor(w, r, "ldap:"+strings.ToLower(body.Username)) {
+	if !s.allowLoginFor(w, r, ldapAccount(body.Username)) {
 		return
 	}
 	actor := audit.Actor{Subject: "ldap:" + body.Username, Username: body.Username, Method: "ldap"}
@@ -192,6 +204,9 @@ func (s *Server) handleLDAPLogin(w http.ResponseWriter, r *http.Request) {
 	})
 	body.Password = ""
 	if len(res.creds) == 0 {
+		if res.authFailure {
+			s.noteFailure(r, ldapAccount(body.Username))
+		}
 		s.loginFailed(w, r, actor, "LoginLDAP", res)
 		return
 	}
@@ -229,6 +244,9 @@ func (s *Server) handleBuiltinLogin(w http.ResponseWriter, r *http.Request) {
 	})
 	body.SecretKey = "" // the long-lived secret is never stored
 	if len(res.creds) == 0 {
+		if res.authFailure {
+			s.noteFailure(r, "builtin:"+body.AccessKey)
+		}
 		s.loginFailed(w, r, actor, "LoginAccessKey", res)
 		return
 	}

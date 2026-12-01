@@ -46,6 +46,10 @@ type Server struct {
 	apiLimiter    rateLimiter
 	loginLimiter  rateLimiter
 	bearerLimiter rateLimiter
+	// failLimiter counts failed sign-ins per account (only failures, so a
+	// correct password is never refused because of someone else's guesses
+	// from a single address).
+	failLimiter rateLimiter
 	// servingIPLimiter runs before token verification on /ossie.
 	servingIPLimiter rateLimiter
 	stsCache         *stsCache
@@ -74,6 +78,8 @@ func New(o Options) (*Server, error) {
 		apiLimiter:    newLimiter(o.Config.Limits.RequestsPerMinute),
 		loginLimiter:  newLimiter(o.Config.Limits.LoginPerMinute),
 		bearerLimiter: newLimiter(o.Config.Semantic.Serving.RequestsPerMinute),
+		// Three addresses' worth, in rate and burst.
+		failLimiter: newLimiterBurst(3*o.Config.Limits.LoginPerMinute, 3*max(o.Config.Limits.LoginPerMinute/4, 5)),
 		// Several agents may share an address, so allow a few subjects' worth.
 		servingIPLimiter: newLimiter(4 * o.Config.Semantic.Serving.RequestsPerMinute),
 		stsCache:         newSTSCache(),
@@ -89,6 +95,7 @@ func New(o Options) (*Server, error) {
 	if o.Redis != nil {
 		s.apiLimiter = newRedisLimiter(o.Redis, "api", o.Config.Limits.RequestsPerMinute, o.Log)
 		s.loginLimiter = newRedisLimiter(o.Redis, "login", o.Config.Limits.LoginPerMinute, o.Log)
+		s.failLimiter = newRedisLimiter(o.Redis, "login-fail", 3*o.Config.Limits.LoginPerMinute, o.Log)
 		s.bearerLimiter = newRedisLimiter(o.Redis, "bearer", o.Config.Semantic.Serving.RequestsPerMinute, o.Log)
 		s.servingIPLimiter = newRedisLimiter(o.Redis, "serving-ip", 4*o.Config.Semantic.Serving.RequestsPerMinute, o.Log)
 	}
@@ -230,7 +237,9 @@ func (s *Server) credentials(r *http.Request, cluster string, force bool) (*sess
 		return nil, catalog.ErrCredentialsExpired
 	}
 
-	defer s.lock(st.id + "|" + cluster)()
+	// One renewal per session at a time, whatever the cluster: they share
+	// the refresh token, which the IdP may rotate (and revoke on reuse).
+	defer s.lock(st.id)()
 	// Another request may have renewed them while we waited; re-read from the
 	// store. A session that is gone was revoked or signed out: never revive it.
 	fresh, err := s.sessions.Load(r.Context(), st.id)

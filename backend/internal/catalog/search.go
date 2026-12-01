@@ -135,18 +135,57 @@ func (s *searcher) spawn(ctx context.Context, f func()) {
 	}()
 }
 
+// maxPages bounds how many pages of one listing a search follows.
+const maxPages = 10
+
+// pages calls page with each page of a listing, following next-page-token
+// within the search's request budget; a listing cut short marks the result
+// truncated.
+func (s *searcher) pages(ctx context.Context, segs []string, q url.Values, page func(body json.RawMessage)) {
+	q = cloneValues(q)
+	for i := 0; ; i++ {
+		var resp json.RawMessage
+		if !s.get(ctx, segs, q, &resp) {
+			return
+		}
+		page(resp)
+		var next struct {
+			Token string `json:"next-page-token"`
+		}
+		_ = json.Unmarshal(resp, &next)
+		if next.Token == "" {
+			return
+		}
+		if i+1 >= maxPages {
+			s.cut.Store(true)
+			return
+		}
+		q.Set("pageToken", next.Token)
+	}
+}
+
+func cloneValues(q url.Values) url.Values {
+	out := url.Values{}
+	for k, v := range q {
+		out[k] = append([]string(nil), v...)
+	}
+	return out
+}
+
 func (s *searcher) namespaces(ctx context.Context, wh string, parent []string) {
 	q := url.Values{"pageSize": {"1000"}}
 	if len(parent) > 0 {
 		q.Set("parent", strings.Join(parent, "\x1f"))
 	}
-	var resp struct {
-		Namespaces [][]string `json:"namespaces"`
-	}
-	if !s.get(ctx, []string{wh, "namespaces"}, q, &resp) {
-		return
-	}
-	for _, ns := range resp.Namespaces {
+	var all [][]string
+	s.pages(ctx, []string{wh, "namespaces"}, q, func(body json.RawMessage) {
+		var resp struct {
+			Namespaces [][]string `json:"namespaces"`
+		}
+		_ = json.Unmarshal(body, &resp)
+		all = append(all, resp.Namespaces...)
+	})
+	for _, ns := range all {
 		ns := ns
 		if len(ns) == 0 {
 			continue
@@ -170,28 +209,28 @@ type idList struct {
 }
 
 func (s *searcher) tables(ctx context.Context, wh string, ns []string) {
-	var resp idList
 	// AIStor filters table names server-side (case-insensitive substring).
-	if !s.get(ctx, []string{wh, "namespaces", strings.Join(ns, "\x1f"), "tables"}, url.Values{"search": {s.q}, "pageSize": {"200"}}, &resp) {
-		return
-	}
-	for _, id := range resp.Identifiers {
-		if strings.Contains(strings.ToLower(id.Name), s.q) {
-			s.add(SearchHit{Kind: "table", Warehouse: wh, Namespace: ns, Name: id.Name})
+	s.pages(ctx, []string{wh, "namespaces", strings.Join(ns, "\x1f"), "tables"}, url.Values{"search": {s.q}, "pageSize": {"200"}}, func(body json.RawMessage) {
+		var resp idList
+		_ = json.Unmarshal(body, &resp)
+		for _, id := range resp.Identifiers {
+			if strings.Contains(strings.ToLower(id.Name), s.q) {
+				s.add(SearchHit{Kind: "table", Warehouse: wh, Namespace: ns, Name: id.Name})
+			}
 		}
-	}
+	})
 }
 
 func (s *searcher) views(ctx context.Context, wh string, ns []string) {
-	var resp idList
-	if !s.get(ctx, []string{wh, "namespaces", strings.Join(ns, "\x1f"), "views"}, url.Values{"pageSize": {"1000"}}, &resp) {
-		return
-	}
-	for _, id := range resp.Identifiers {
-		if strings.Contains(strings.ToLower(id.Name), s.q) {
-			s.add(SearchHit{Kind: "view", Warehouse: wh, Namespace: ns, Name: id.Name})
+	s.pages(ctx, []string{wh, "namespaces", strings.Join(ns, "\x1f"), "views"}, url.Values{"pageSize": {"1000"}}, func(body json.RawMessage) {
+		var resp idList
+		_ = json.Unmarshal(body, &resp)
+		for _, id := range resp.Identifiers {
+			if strings.Contains(strings.ToLower(id.Name), s.q) {
+				s.add(SearchHit{Kind: "view", Warehouse: wh, Namespace: ns, Name: id.Name})
+			}
 		}
-	}
+	})
 }
 
 // Search walks the catalog for names containing q.

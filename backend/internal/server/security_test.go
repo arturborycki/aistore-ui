@@ -56,6 +56,12 @@ func TestAdminUsersNameTheMethod(t *testing.T) {
 	}
 }
 
+func TestLDAPAccountKey(t *testing.T) {
+	if ldapAccount(" Alice ") != ldapAccount("alice") {
+		t.Fatal("directory names differing in case or spaces are one account")
+	}
+}
+
 func TestForwardedFor(t *testing.T) {
 	cases := []struct {
 		h    []string
@@ -113,7 +119,8 @@ limits: { loginPerMinute: 2 }
 			limited++
 		}
 	}
-	if limited < 20 {
+	// The account allows three addresses' worth of failures (burst 15 here).
+	if limited < 10 {
 		t.Fatalf("only %d of 30 guesses at one account were limited", limited)
 	}
 }
@@ -237,5 +244,96 @@ func TestAccessKeySignInChecksTheSecretEveryTime(t *testing.T) {
 	}
 	if got := login("wrong-secret"); got != 401 {
 		t.Fatalf("wrong secret after the right one was accepted: %d", got)
+	}
+}
+
+func TestAccessLogNamesTheUser(t *testing.T) {
+	var buf strings.Builder
+	var mu sync.Mutex
+	fake := aistortest.New(&aistortest.User{AccessKey: "alice", LDAPPass: "alice-pw", Allowed: []string{"*"}})
+	defer fake.Close()
+	app := httptest.NewUnstartedServer(nil)
+	cfg, _ := config.Parse([]byte(`
+server: { publicUrl: "http://` + app.Listener.Addr().String() + `" }
+session: { keys: [{ id: k1, value: "0000000000000000000000000000000000000000000000000000000000000001" }] }
+auth: { ldap: { enabled: true } }
+clusters: [{ id: dev, endpoint: "` + fake.URL() + `" }]
+`))
+	log := slog.New(slog.NewJSONHandler(lockedWriter{&mu, &buf}, nil))
+	kr, _ := session.NewKeyring([]session.KeyMaterial{{ID: "k1", Key: cfg.Session.Keys[0].Bytes()}})
+	srv, _ := New(Options{Config: cfg, Log: log, Sessions: session.NewManager(session.NewMemoryStore(), kr, time.Hour, 2*time.Hour), Audit: audit.NewLogger(log, audit.NewMemoryStore(10), "")})
+	app.Config.Handler = srv.Handler()
+	app.Start()
+	defer app.Close()
+	b := (&env{t: t, app: app}).browser()
+	b.login("alice", "alice-pw")
+	b.do("GET", "/auth/me", "")
+	mu.Lock()
+	logged := buf.String()
+	mu.Unlock()
+	if !strings.Contains(logged, `"route":"/auth/me","status":200`) || !strings.Contains(logged, `"user":"alice"`) {
+		t.Fatalf("access log does not name the user:\n%s", logged)
+	}
+	// Unknown methods share one metric label.
+	req, _ := http.NewRequest("BREW", app.URL+"/x", nil)
+	if resp, err := http.DefaultClient.Do(req); err == nil {
+		resp.Body.Close()
+	}
+	rec := httptest.NewRecorder()
+	srv.Metrics().ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
+	if strings.Contains(rec.Body.String(), `method="BREW"`) || !strings.Contains(rec.Body.String(), `method="OTHER"`) {
+		t.Fatal("invented methods become metric labels")
+	}
+}
+
+type lockedWriter struct {
+	mu *sync.Mutex
+	w  io.Writer
+}
+
+func (l lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
+}
+
+// Wrong passwords from one address must not lock the account's owner out.
+func TestOneAddressCannotLockAnAccountOut(t *testing.T) {
+	fake := aistortest.New(&aistortest.User{AccessKey: "alice", LDAPPass: "alice-pw", Allowed: []string{"*"}})
+	defer fake.Close()
+	app := httptest.NewUnstartedServer(nil)
+	cfg, err := config.Parse([]byte(`
+server: { publicUrl: "http://` + app.Listener.Addr().String() + `", trustProxy: true }
+session: { keys: [{ id: k1, value: "0000000000000000000000000000000000000000000000000000000000000001" }] }
+auth: { ldap: { enabled: true } }
+clusters: [{ id: dev, endpoint: "` + fake.URL() + `" }]
+limits: { loginPerMinute: 2 }
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	kr, _ := session.NewKeyring([]session.KeyMaterial{{ID: "k1", Key: cfg.Session.Keys[0].Bytes()}})
+	srv, _ := New(Options{Config: cfg, Log: log, Sessions: session.NewManager(session.NewMemoryStore(), kr, time.Hour, 2*time.Hour), Audit: audit.NewLogger(log, audit.NewMemoryStore(10), "")})
+	app.Config.Handler = srv.Handler()
+	app.Start()
+	defer app.Close()
+	login := func(ip, user, pw string) int {
+		req, _ := http.NewRequest("POST", app.URL+"/auth/ldap/login", strings.NewReader(`{"username":"`+user+`","password":"`+pw+`"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", app.URL)
+		req.Header.Set("X-Forwarded-For", ip)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	for range 30 {
+		login("203.0.113.66", "alice", "guess")
+	}
+	if got := login("198.51.100.7", "alice", "alice-pw"); got != 200 {
+		t.Fatalf("the owner was locked out by one address: %d", got)
 	}
 }

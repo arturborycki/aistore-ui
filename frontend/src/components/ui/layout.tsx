@@ -38,13 +38,14 @@ export function CardHeader({ title, actions, description }: { title: ReactNode; 
 
 export function StatCard({ label, value, hint, icon, loading }: { label: string; value: ReactNode; hint?: ReactNode; icon?: ReactNode; loading?: boolean }) {
   return (
-    <Card className="px-4 py-3">
-      <div className="flex items-center justify-between text-[11px] font-medium uppercase tracking-wide text-subtle">
+    // Compact on small screens so a row of stats does not fill the first screen.
+    <Card className="min-w-0 px-3 py-2 sm:px-4 sm:py-3">
+      <div className="flex items-center justify-between gap-1 text-[10.5px] font-medium uppercase tracking-wide text-subtle sm:text-[11px]">
         {label}
         <span className="[&_svg]:size-4">{icon}</span>
       </div>
-      <div className="mt-1.5 text-[22px] font-semibold tracking-tight tabular">{loading ? <Skeleton className="h-7 w-20" /> : value}</div>
-      {hint && <div className="mt-0.5 text-[12px] text-muted">{hint}</div>}
+      <div className="mt-1 truncate text-[17px] font-semibold tracking-tight tabular sm:mt-1.5 sm:text-[22px]">{loading ? <Skeleton className="h-7 w-20" /> : value}</div>
+      {hint && <div className="mt-0.5 text-[12px] text-muted max-sm:hidden">{hint}</div>}
     </Card>
   )
 }

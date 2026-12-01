@@ -61,6 +61,30 @@ func (r *resolver) table(wh string, ns []string, name string) (*TableInfo, int, 
 	return t, st, nil
 }
 
+// pages calls page with each page of a listing, following next-page-token;
+// every page costs one unit of the request budget.
+func (r *resolver) pages(segments []string, q url.Values, page func(body []byte)) {
+	q2 := url.Values{}
+	for k, v := range q {
+		q2[k] = v
+	}
+	for r.budget > 0 {
+		r.budget--
+		st, body, err := r.get(segments, q2)
+		if err != nil || st != http.StatusOK {
+			return
+		}
+		page(body)
+		var next struct {
+			Token string `json:"next-page-token"`
+		}
+		if json.Unmarshal(body, &next) != nil || next.Token == "" {
+			return
+		}
+		q2.Set("pageToken", next.Token)
+	}
+}
+
 // findByUUID walks a warehouse (the preferred namespace first) looking for a
 // table with the given UUID, within the request budget.
 func (r *resolver) findByUUID(wh string, prefer []string, uuid string) *TableInfo {
@@ -68,23 +92,24 @@ func (r *resolver) findByUUID(wh string, prefer []string, uuid string) *TableInf
 		if r.budget <= 0 {
 			return nil
 		}
-		r.budget--
-		st, body, err := r.get([]string{wh, "namespaces", strings.Join(ns, "\x1f"), "tables"}, url.Values{"pageSize": {"1000"}})
-		if err != nil || st != http.StatusOK {
-			return nil
-		}
-		var ids struct {
-			Identifiers []struct {
-				Name string `json:"name"`
-			} `json:"identifiers"`
-		}
-		_ = json.Unmarshal(body, &ids)
-		for _, id := range ids.Identifiers {
+		var names []string
+		r.pages([]string{wh, "namespaces", strings.Join(ns, "\x1f"), "tables"}, url.Values{"pageSize": {"1000"}}, func(body []byte) {
+			var ids struct {
+				Identifiers []struct {
+					Name string `json:"name"`
+				} `json:"identifiers"`
+			}
+			_ = json.Unmarshal(body, &ids)
+			for _, id := range ids.Identifiers {
+				names = append(names, id.Name)
+			}
+		})
+		for _, name := range names {
 			if r.budget <= 0 {
 				return nil
 			}
 			r.budget--
-			if t, _, _ := r.table(wh, ns, id.Name); t != nil && t.UUID == uuid {
+			if t, _, _ := r.table(wh, ns, name); t != nil && t.UUID == uuid {
 				return t
 			}
 		}
@@ -103,16 +128,15 @@ func (r *resolver) findByUUID(wh string, prefer []string, uuid string) *TableInf
 		if len(parent) > 0 {
 			q.Set("parent", strings.Join(parent, "\x1f"))
 		}
-		r.budget--
-		st, body, err := r.get([]string{wh, "namespaces"}, q)
-		if err != nil || st != http.StatusOK {
-			continue
-		}
-		var nss struct {
-			Namespaces [][]string `json:"namespaces"`
-		}
-		_ = json.Unmarshal(body, &nss)
-		for _, ns := range nss.Namespaces {
+		var children [][]string
+		r.pages([]string{wh, "namespaces"}, q, func(body []byte) {
+			var nss struct {
+				Namespaces [][]string `json:"namespaces"`
+			}
+			_ = json.Unmarshal(body, &nss)
+			children = append(children, nss.Namespaces...)
+		})
+		for _, ns := range children {
 			if strings.Join(ns, "\x1f") != strings.Join(prefer, "\x1f") {
 				if t := check(ns); t != nil {
 					return t

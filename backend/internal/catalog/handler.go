@@ -264,8 +264,21 @@ func serve(w http.ResponseWriter, req *http.Request, rt *Route, d *Deps) {
 		finish(resp.StatusCode, "")
 		return
 	}
+	if resp.ContentLength > maxStreamedResponse {
+		finish(http.StatusBadGateway, "upstream response too large")
+		apierr.Write(w, http.StatusBadGateway, "UpstreamError", "catalog response too large")
+		return
+	}
 	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(w, io.LimitReader(resp.Body, maxStreamedResponse))
+	n, _ := io.Copy(w, io.LimitReader(resp.Body, maxStreamedResponse))
+	if n == maxStreamedResponse {
+		if extra, _ := resp.Body.Read(make([]byte, 1)); extra > 0 {
+			// The status line is gone; abort the connection so the client
+			// sees a failed transfer instead of a complete-looking response.
+			finish(resp.StatusCode, "response cut at the size limit")
+			panic(http.ErrAbortHandler)
+		}
+	}
 	finish(resp.StatusCode, "")
 }
 

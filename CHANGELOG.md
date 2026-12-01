@@ -40,6 +40,30 @@ All notable changes to this project are documented here. Versions follow
   agent users and MCP client settings. The TrueNAS YAML app has the two
   settings ready to uncomment.
 
+### Interface
+
+- **Large catalogs:** the explorer tree shows 200 entries per level with
+  "Show more"; the command palette ranks local matches and keeps the best
+  200; expanding a table no longer loads its whole snapshot history; the
+  snapshot timeline shows 100 at a time (very long histories used to fail).
+- **Keyboard and screen readers:** the explorer tree is a proper tree (one
+  tab stop, arrow keys, Home/End, Enter); table, view, namespace and
+  warehouse names are links (open in a new tab works); focus returns to
+  the control that opened a dialog; toasts pause on hover or focus and
+  errors stay until dismissed; page-level errors are announced.
+- Activity: "Load more" no longer duplicates or skips records while new
+  ones arrive; with more than one page loaded, new records are offered
+  instead of refreshing underneath you.
+- Namespace pickers list up to 500 namespaces, load them in parallel and
+  say when the list is cut. Search errors in the command palette are shown
+  as errors, not as "No results".
+- Layout: tab bars scroll with arrows instead of clipping, the schema grid
+  scrolls instead of cutting columns, phone breadcrumbs collapse to
+  "… › page", compact stat cards on phones, and form controls have a
+  border with at least 3:1 contrast in both themes.
+- The table header's totals and the Files tab's totals say where they come
+  from (snapshot summary versus manifests).
+
 ### Security
 
 - **Access-key sign-in could accept a wrong secret (affects 0.1.0–0.2.1).**
@@ -66,7 +90,9 @@ All notable changes to this project are documented here. Versions follow
 - With `server.trustProxy`, the client IP is the `X-Forwarded-For` entry
   added by the nearest trusted proxy (new: `server.proxyHops`, default 1),
   not the leftmost entry, which the client controls. Sign-in attempts are
-  also limited per account, not only per address.
+  also limited per account: an account that has had more than three
+  addresses' worth of failed attempts (3 × `limits.loginPerMinute`) waits a
+  moment. Only failures count, so a single address cannot lock anyone out.
 - Failed sign-ins no longer go into the activity of the user whose name was
   typed (anyone could fill it). Administrators still see them. The activity
   stores are bounded in the number of users they track.
@@ -80,9 +106,24 @@ All notable changes to this project are documented here. Versions follow
   server, objects are limited to 32 MiB, and the remaining reads stop at the
   first error.
 - A rare data race between parallel credential renewals in one request.
+  OIDC renewals for several clusters of one session no longer race for the
+  same refresh token, and a session's idle-timer update no longer writes
+  back older credentials.
+- A step-up that raced with a sign-out or an administrator's revoke could
+  keep the session alive under its new ID.
 
 ### Fixes
 
+- The access log names the signed-in user (the `user` field was always
+  empty), and API callers of `/ossie` by their key or token user.
+- Catalog search follows every page of namespaces, tables and views.
+  Finding a renamed table for a semantic model follows every page too.
+- A catalog response larger than the 256 MiB streaming limit ends in a
+  failed transfer instead of a complete-looking, cut-off response.
+- Shutdown delivers queued audit webhook records, cancels requests still
+  running when the 20-second window ends, and closes the Redis connection.
+- Unknown HTTP methods share one `OTHER` label in the metrics, and model
+  creation accepts at most 100 tables, as generation already did.
 - When a session ends (idle timeout, sign-out, revoke), the browser drops all
   data loaded for it; the next person to sign in on that browser no longer
   sees the previous user's catalog for a moment. The sign-in page says the

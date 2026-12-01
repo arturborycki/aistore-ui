@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { useInfiniteQuery } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { CircleCheck, CircleX, Download, LockKeyhole, RefreshCw, Search } from 'lucide-react'
 import { useMe } from '@/auth/AuthContext'
 import { Badge } from '@/components/ui/badge'
@@ -11,7 +11,7 @@ import { EmptyState, ErrorState } from '@/components/ui/states'
 import { Tooltip } from '@/components/ui/tooltip'
 import { cn } from '@/lib/cn'
 import { formatDateTime, formatNumber, formatRelative, humanize } from '@/lib/format'
-import { activityCsv, listActivity, listAllActivity, type ActivityFilter, type AuditRecord } from '@/lib/session'
+import { activityCsv, activityKey, listActivity, listAllActivity, mergeActivityPages, type ActivityFilter, type AuditRecord } from '@/lib/session'
 import { qk } from '@/lib/queryKeys'
 import { useToast } from '@/components/ui/toast'
 
@@ -44,6 +44,7 @@ const RANGES = [
   { id: '7d', label: 'Last 7 days', ms: 7 * 86_400_000 },
 ] as const
 const PAGE = 100
+const REFRESH_MS = 30_000
 
 /** Segmented control built from toggle buttons. */
 function Segmented<T extends string>({ label, value, options, onChange }: { label: string; value: T; options: readonly { id: T; label: string }[]; onChange: (v: T) => void }) {
@@ -90,15 +91,27 @@ export function ActivityPage() {
     [scope, outcome, kind, q, since],
   )
 
+  const listKey = [...qk.activity(scope), filter]
   const list = useInfiniteQuery({
-    queryKey: [...qk.activity(scope), filter],
+    queryKey: listKey,
     queryFn: ({ pageParam }) => listActivity(filter, pageParam, PAGE),
     initialPageParam: 0,
     getNextPageParam: (last) => (last.offset + last.records.length < last.total ? last.offset + last.records.length : undefined),
-    refetchInterval: 30_000,
+    // Pages are offset-based and new records shift them, so only a single page
+    // refreshes itself; with more loaded, the user decides when to refresh.
+    refetchInterval: (query) => ((query.state.data?.pages.length ?? 0) > 1 ? false : REFRESH_MS),
   })
-  const rows = useMemo(() => list.data?.pages.flatMap((p) => p.records) ?? [], [list.data])
+  const rows = useMemo(() => mergeActivityPages(list.data?.pages ?? []), [list.data])
   const first = list.data?.pages[0]
+  const paged = (list.data?.pages.length ?? 0) > 1
+  // While auto-refresh is paused, poll only the total to tell how many records arrived.
+  const head = useQuery({
+    queryKey: [...listKey, 'head'],
+    queryFn: () => listActivity(filter, 0, 1),
+    enabled: paged,
+    refetchInterval: REFRESH_MS,
+  })
+  const newRecords = paged && first && head.data ? Math.max(0, head.data.total - first.total) : 0
   const filtered = outcome !== 'all' || kind !== 'all' || range !== 'all' || q !== ''
 
   const exportCsv = async () => {
@@ -185,7 +198,7 @@ export function ActivityPage() {
           aria-label="Time range"
           value={range}
           onChange={(e) => pickRange(e.target.value as typeof range)}
-          className="h-8 rounded-[var(--radius-control)] border border-border bg-bg px-2 text-[12.5px]"
+          className="h-8 rounded-[var(--radius-control)] border border-border-control bg-bg px-2 text-[12.5px]"
         >
           {RANGES.map((r) => (
             <option key={r.id} value={r.id}>
@@ -202,10 +215,21 @@ export function ActivityPage() {
         <ErrorState error={list.error} onRetry={() => list.refetch()} />
       ) : (
         <>
+          {newRecords > 0 && (
+            <div role="status" className="flex flex-wrap items-center gap-2 rounded-[var(--radius-card)] border border-accent/30 bg-accent-subtle px-3 py-2 text-[12.5px] text-accent-text">
+              <span className="flex-1">
+                {formatNumber(newRecords)} new record{newRecords === 1 ? '' : 's'} since this list was loaded. Auto-refresh pauses while more than one page is shown.
+              </span>
+              <Button variant="outline" size="sm" onClick={() => list.refetch()} loading={list.isFetching && !list.isFetchingNextPage}>
+                <RefreshCw />
+                Show new records
+              </Button>
+            </div>
+          )}
           <DataTable
             columns={columns}
             rows={rows}
-            rowKey={(r) => `${r.requestId}-${r.time}-${r.operation}`}
+            rowKey={activityKey}
             loading={list.isPending}
             empty={<EmptyState title="No activity" className="m-3 border-0">{filtered ? 'Nothing matches the current filters.' : 'Nothing has been recorded yet.'}</EmptyState>}
           />

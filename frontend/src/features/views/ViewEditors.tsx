@@ -99,7 +99,7 @@ function RepsEditor({ reps, onChange }: { reps: Rep[]; onChange: (r: Rep[]) => v
               list="sql-dialects"
               value={r.dialect}
               onChange={(e) => onChange(reps.map((x, j) => (j === i ? { ...x, dialect: e.target.value.trim().toLowerCase() } : x)))}
-              className="h-7 w-32 rounded-[var(--radius-control)] border border-border bg-bg px-2 font-mono text-[12px]"
+              className="h-7 w-32 rounded-[var(--radius-control)] border border-border-control bg-bg px-2 font-mono text-[12px]"
             />
             <div className="flex-1" />
             {reps.length > 1 && (

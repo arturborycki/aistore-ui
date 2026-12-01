@@ -72,7 +72,7 @@ function LargestWarehouses({ cluster }: { cluster: string }) {
     staleTime: 60_000,
   })
   const rows = (q.data?.items ?? []).map((name) => ({ name, s: q.data!.stats[name] }))
-  const max = Math.max(1, ...rows.map((r) => r.s?.size ?? 0))
+  const max = rows.reduce((m, r) => Math.max(m, r.s?.size ?? 0), 1)
   return (
     <Card>
       <CardHeader

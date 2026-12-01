@@ -123,7 +123,7 @@ export function CreateTablePage() {
               </Field>
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="fv">Iceberg format version</Label>
-                <select id="fv" value={formatVersion} onChange={(e) => setFormatVersion(Number(e.target.value))} className="h-8 rounded-[var(--radius-control)] border border-border bg-bg px-2 text-[13px]">
+                <select id="fv" value={formatVersion} onChange={(e) => setFormatVersion(Number(e.target.value))} className="h-8 rounded-[var(--radius-control)] border border-border-control bg-bg px-2 text-[13px]">
                   <option value={2}>v2 (widest engine support)</option>
                   <option value={3}>v3 (row lineage, new types)</option>
                 </select>

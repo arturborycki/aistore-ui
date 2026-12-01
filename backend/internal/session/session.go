@@ -91,6 +91,8 @@ type Store interface {
 	// rotated in the meantime.
 	Replace(ctx context.Context, key string, value []byte, ttl time.Duration) error
 	Delete(ctx context.Context, key string) error
+	// Take deletes key and reports whether it existed.
+	Take(ctx context.Context, key string) (bool, error)
 	Ping(ctx context.Context) error
 
 	// IndexPut records handle → storage key for subject.
@@ -211,13 +213,20 @@ func (m *Manager) loadKey(ctx context.Context, key string) (*Session, error) {
 	return &s, nil
 }
 
-// Touch updates LastSeen (sliding idle window) at most once per minute to limit store writes.
+// Touch updates LastSeen (sliding idle window) at most once per minute to
+// limit store writes. It changes only LastSeen in the stored session, so it
+// cannot undo a concurrent request's renewed credentials.
 func (m *Manager) Touch(ctx context.Context, id string, s *Session) error {
 	if m.now().Sub(s.LastSeen) < time.Minute {
 		return nil
 	}
 	s.LastSeen = m.now()
-	return m.Update(ctx, id, s)
+	cur, err := m.Load(ctx, id)
+	if err != nil {
+		return err
+	}
+	cur.LastSeen = s.LastSeen
+	return m.Update(ctx, id, cur)
 }
 
 func (m *Manager) Delete(ctx context.Context, id string) error {
@@ -227,16 +236,34 @@ func (m *Manager) Delete(ctx context.Context, id string) error {
 // DeleteSession removes a session and its index entry (logout, revoke).
 func (m *Manager) DeleteSession(ctx context.Context, id string, s *Session) error {
 	if s != nil && s.Handle != "" {
+		m.markEnded(ctx, s.Handle)
 		_ = m.store.IndexDel(ctx, s.User.Subject, s.Handle)
 	}
 	return m.Delete(ctx, id)
 }
 
+func endedKey(handle string) string { return "aistor-ui:ended:" + handle }
+
+// markEnded records that the session with handle was signed out or revoked,
+// so a step-up rotation racing with it cannot carry it on under a new ID.
+func (m *Manager) markEnded(ctx context.Context, handle string) {
+	_ = m.store.Set(ctx, endedKey(handle), []byte{1}, m.absTTL)
+}
+
+func (m *Manager) ended(ctx context.Context, handle string) bool {
+	_, err := m.store.Get(ctx, endedKey(handle))
+	return err == nil
+}
+
 // Rotate moves a session to a new ID (e.g. on privilege change) and deletes the
 // old one. It reports ErrNotFound if the old session no longer exists.
 func (m *Manager) Rotate(ctx context.Context, oldID string, s *Session) (string, error) {
-	if _, err := m.store.Get(ctx, storageKey(oldID)); err != nil {
+	// Claim the old session first: of two racing rotations, or a rotation
+	// and a sign-out, only one proceeds.
+	if took, err := m.store.Take(ctx, storageKey(oldID)); err != nil {
 		return "", err
+	} else if !took {
+		return "", ErrNotFound
 	}
 	id := NewID()
 	if err := m.Save(ctx, id, s); err != nil {
@@ -248,8 +275,13 @@ func (m *Manager) Rotate(ctx context.Context, oldID string, s *Session) (string,
 		if err := m.store.IndexPut(ctx, s.User.Subject, s.Handle, storageKey(id), m.absTTL); err != nil {
 			return "", err
 		}
+		// Revoked or signed out while we rotated: end the new session too.
+		if m.ended(ctx, s.Handle) {
+			_ = m.store.IndexDel(ctx, s.User.Subject, s.Handle)
+			_ = m.Delete(ctx, id)
+			return "", ErrNotFound
+		}
 	}
-	_ = m.Delete(ctx, oldID)
 	return id, nil
 }
 
@@ -302,8 +334,19 @@ func (m *Manager) Revoke(ctx context.Context, subject, handle string) error {
 	if !ok {
 		return ErrNotFound
 	}
+	m.markEnded(ctx, handle)
 	_ = m.store.IndexDel(ctx, subject, handle)
-	return m.store.Delete(ctx, key)
+	if err := m.store.Delete(ctx, key); err != nil {
+		return err
+	}
+	// A step-up may have moved the session to a new key meanwhile.
+	if idx, err := m.store.IndexGet(ctx, subject); err == nil {
+		if k2, ok := idx[handle]; ok && k2 != key {
+			_ = m.store.IndexDel(ctx, subject, handle)
+			_ = m.store.Delete(ctx, k2)
+		}
+	}
+	return nil
 }
 
 func (m *Manager) Ping(ctx context.Context) error { return m.store.Ping(ctx) }

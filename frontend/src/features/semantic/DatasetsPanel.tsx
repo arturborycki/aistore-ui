@@ -11,9 +11,10 @@ import { EmptyState, InlineError } from '@/components/ui/states'
 import { Checkbox } from '@/components/ui/switch'
 import { TagInput } from '@/components/ui/tag-input'
 import { Tooltip } from '@/components/ui/tooltip'
-import { listAllNamespaces, listAllTables } from '@/lib/catalog'
+import { listAllTables } from '@/lib/catalog'
 import { cn } from '@/lib/cn'
 import type { Namespace } from '@/lib/namespace'
+import { useAllNamespaces } from '@/lib/useAllNamespaces'
 import {
   DATATYPES,
   datasetExt,
@@ -40,7 +41,7 @@ import {
 import { AIContextEditor } from './AIContextEditor'
 
 const cellInput =
-  'h-7 w-full rounded-[var(--radius-control)] border border-transparent bg-transparent px-1.5 text-[12.5px] hover:border-border focus:border-accent focus:outline-none'
+  'h-7 w-full rounded-[var(--radius-control)] border border-border-control bg-transparent px-1.5 text-[12.5px] hover:border-muted focus:border-accent focus:outline-none'
 
 /** Names are committed on blur so a rename cascades once, not per keystroke. */
 function NameInput({ value, onCommit, label, taken, className }: { value: string; onCommit: (v: string) => void; label: string; taken: string[]; className?: string }) {
@@ -115,7 +116,7 @@ function FieldRow({
             aria-label={`Datatype of ${f.name}`}
             value={f.datatype ?? ''}
             onChange={(e) => onChange({ ...f, datatype: (e.target.value || undefined) as Datatype | undefined })}
-            className="h-7 rounded-[var(--radius-control)] border border-border bg-bg px-1 text-[12px]"
+            className="h-7 rounded-[var(--radius-control)] border border-border-control bg-bg px-1 text-[12px]"
           >
             <option value="">—</option>
             {DATATYPES.map((t) => (
@@ -318,25 +319,10 @@ export function DatasetEditor({ model, ds, index, setDraft, problems }: { model:
   )
 }
 
-/** Namespaces of a warehouse, breadth-first (bounded). */
-async function allNamespaces(cluster: string, wh: string, limit = 200): Promise<Namespace[]> {
-  const out: Namespace[] = []
-  const queue: Namespace[] = [[]]
-  while (queue.length && out.length < limit) {
-    const parent = queue.shift()!
-    const kids = await listAllNamespaces(cluster, wh, parent.length ? parent : undefined)
-    for (const k of kids) {
-      out.push(k)
-      queue.push(k)
-    }
-  }
-  return out
-}
-
 function AddTablesDialog({ cluster, wh, ns, model, open, onOpenChange, onAdd }: { cluster: string; wh: string; ns: Namespace; model: OssieModel; open: boolean; onOpenChange: (v: boolean) => void; onAdd: (d: ODataset[]) => void }) {
   const [pickNs, setPickNs] = useState(ns.join('\u001f'))
   const [picked, setPicked] = useState<string[]>([])
-  const nss = useQuery({ queryKey: ['semantic-ns', cluster, wh], queryFn: () => allNamespaces(cluster, wh), enabled: open })
+  const nss = useAllNamespaces(cluster, wh, { enabled: open, include: ns })
   const current = pickNs.split('\u001f')
   const tables = useQuery({ queryKey: ['semantic-tables', cluster, wh, pickNs], queryFn: () => listAllTables(cluster, wh, current), enabled: open })
   const linked = new Set(model.datasets.map((d) => datasetExt(d)).filter(Boolean).map((x) => `${x!.namespace.join('\u001f')}/${x!.table}`))
@@ -367,9 +353,9 @@ function AddTablesDialog({ cluster, wh, ns, model, open, onOpenChange, onAdd }: 
                   setPickNs(e.target.value)
                   setPicked([])
                 }}
-                className="h-8 rounded-[var(--radius-control)] border border-border bg-bg px-2 font-mono text-[12.5px]"
+                className="h-8 rounded-[var(--radius-control)] border border-border-control bg-bg px-2 font-mono text-[12.5px]"
               >
-                {(nss.data ?? [ns]).map((n) => (
+                {nss.options.map((n) => (
                   <option key={n.join('\u001f')} value={n.join('\u001f')}>
                     {wh}.{n.join('.')}
                   </option>
@@ -377,6 +363,8 @@ function AddTablesDialog({ cluster, wh, ns, model, open, onOpenChange, onAdd }: 
               </select>
             )}
           </Field>
+          {nss.note && <p className="-mt-2 text-[12px] text-muted">{nss.note}</p>}
+          <InlineError error={nss.error} />
           <div className="grid max-h-60 grid-cols-2 gap-1 overflow-y-auto">
             {tables.isPending && <p className="text-[12.5px] text-muted">Loading tables…</p>}
             {tables.isError && <InlineError error={tables.error} />}

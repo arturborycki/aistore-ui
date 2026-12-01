@@ -5,9 +5,9 @@ import { cn } from '@/lib/cn'
 import { CopyButton } from './copy-button'
 import { Button } from './button'
 
-export function EmptyState({ icon, title, children, action, className }: { icon?: ReactNode; title: string; children?: ReactNode; action?: ReactNode; className?: string }) {
+export function EmptyState({ icon, title, children, action, className, role }: { icon?: ReactNode; title: string; children?: ReactNode; action?: ReactNode; className?: string; role?: 'alert' }) {
   return (
-    <div className={cn('flex flex-col items-center justify-center gap-2 rounded-[var(--radius-card)] border border-dashed border-border px-6 py-12 text-center', className)}>
+    <div role={role} className={cn('flex flex-col items-center justify-center gap-2 rounded-[var(--radius-card)] border border-dashed border-border px-6 py-12 text-center', className)}>
       {icon && <div className="mb-1 text-subtle [&_svg]:size-8 [&_svg]:stroke-[1.25]">{icon}</div>}
       <p className="text-[14px] font-medium">{title}</p>
       {children && <div className="max-w-md text-[12.5px] text-muted">{children}</div>}
@@ -32,7 +32,7 @@ export function ErrorState({ error, onRetry, className, compact }: { error: unkn
   const e = error instanceof ApiError ? error : null
   if (e?.isAccessDenied) {
     return (
-      <EmptyState icon={<LockKeyhole />} title="You don't have access" className={className}>
+      <EmptyState role="alert" icon={<LockKeyhole />} title="You don't have access" className={className}>
         <p>AIStor denied this request for your identity.</p>
         {e.action && (
           <div className="mt-3 flex flex-col items-stretch gap-1.5 text-left">
@@ -52,7 +52,7 @@ export function ErrorState({ error, onRetry, className, compact }: { error: unkn
   }
   if (e?.isNotFound) {
     return (
-      <EmptyState icon={<SearchX />} title="Not found" className={className}>
+      <EmptyState role="alert" icon={<SearchX />} title="Not found" className={className}>
         It may have been renamed or deleted by someone else.
       </EmptyState>
     )
@@ -61,7 +61,7 @@ export function ErrorState({ error, onRetry, className, compact }: { error: unkn
   const message = e?.message ?? (error instanceof Error ? error.message : 'Something went wrong')
   if (compact) {
     return (
-      <div className={cn('flex items-center gap-2 rounded-[var(--radius-control)] bg-danger-subtle px-3 py-2 text-[12.5px] text-danger', className)}>
+      <div role="alert" className={cn('flex items-center gap-2 rounded-[var(--radius-control)] bg-danger-subtle px-3 py-2 text-[12.5px] text-danger', className)}>
         <CircleAlert className="size-4 shrink-0" />
         <span className="min-w-0 flex-1">{message}</span>
         {onRetry && (
@@ -74,6 +74,7 @@ export function ErrorState({ error, onRetry, className, compact }: { error: unkn
   }
   return (
     <EmptyState
+      role="alert"
       icon={offline ? <WifiOff /> : <CircleAlert />}
       title={offline ? 'Catalog unavailable' : 'Request failed'}
       className={className}

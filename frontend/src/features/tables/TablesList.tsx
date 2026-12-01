@@ -58,7 +58,9 @@ export function TablesList({ cluster, wh, ns }: { cluster: string; wh: string; n
       cell: (r) => (
         <span className="flex items-center gap-2">
           <EntityIcon kind="table" />
-          <span className="font-mono text-[12.5px] font-medium">{r.id.name}</span>
+          <Link to={paths.table(cluster, wh, ns, r.id.name)} className="rounded-[3px] font-mono text-[12.5px] font-medium hover:text-accent-text hover:underline">
+            {r.id.name}
+          </Link>
         </span>
       ),
     },
@@ -148,7 +150,9 @@ export function ViewsList({ cluster, wh, ns }: { cluster: string; wh: string; ns
               cell: (r: TableIdentifier) => (
                 <span className="flex items-center gap-2">
                   <EntityIcon kind="view" />
-                  <span className="font-mono text-[12.5px] font-medium">{r.name}</span>
+                  <Link to={paths.view(cluster, wh, ns, r.name)} className="rounded-[3px] font-mono text-[12.5px] font-medium hover:text-accent-text hover:underline">
+                    {r.name}
+                  </Link>
                 </span>
               ),
             },

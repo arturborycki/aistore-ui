@@ -18,6 +18,8 @@
   --surface-hover: #ececef;
   --border: #e4e4e7;
   --border-strong: #d4d4d8;
+  /* Boundaries of form controls: ≥3:1 against bg, bg-subtle and surface (WCAG 1.4.11). */
+  --border-control: #86868f;
   --fg: #18181b;
   --fg-muted: #52525b;
   --fg-subtle: #686871;
@@ -57,6 +59,7 @@
   --surface-hover: #202024;
   --border: #27272a;
   --border-strong: #3f3f46;
+  --border-control: #6b6b74;
   --fg: #fafafa;
   --fg-muted: #a1a1aa;
   --fg-subtle: #8b8b94;
@@ -98,6 +101,7 @@
   --color-surface-hover: var(--surface-hover);
   --color-border: var(--border);
   --color-border-strong: var(--border-strong);
+  --color-border-control: var(--border-control);
   --color-fg: var(--fg);
   --color-muted: var(--fg-muted);
   --color-subtle: var(--fg-subtle);
@@ -161,8 +165,7 @@
   :focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 1px;
-  }
-  ::selection {
+  }  ::selection {
     background: var(--accent-subtle);
   }
   .tabular {

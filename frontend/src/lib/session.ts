@@ -90,6 +90,28 @@ export async function listActivity(f: ActivityFilter, offset = 0, limit = 100) {
   return (await api.get<ActivityPage>('/api/activity', { query: { ...rest, scope: scope === 'all' ? 'all' : undefined, offset, limit } })).data
 }
 
+/** A record's identity across pages (a request can log more than one operation). */
+export const activityKey = (r: AuditRecord) => `${r.requestId}|${r.time}|${r.operation}`
+
+/**
+ * Flattens offset-paged results. Records that arrive between two page loads
+ * shift the offsets, so the next page can repeat the tail of the previous
+ * one; keep the first occurrence of each record.
+ */
+export function mergeActivityPages(pages: ActivityPage[]): AuditRecord[] {
+  const seen = new Set<string>()
+  const out: AuditRecord[] = []
+  for (const p of pages) {
+    for (const r of p.records) {
+      const k = activityKey(r)
+      if (seen.has(k)) continue
+      seen.add(k)
+      out.push(r)
+    }
+  }
+  return out
+}
+
 /** Fetches every record matching the filter (for export), page by page. */
 export async function listAllActivity(f: ActivityFilter) {
   const out: AuditRecord[] = []

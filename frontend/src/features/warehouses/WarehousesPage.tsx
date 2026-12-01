@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useNavigate } from 'react-router'
+import { Link, useNavigate } from 'react-router'
 import { Ellipsis, Search, Trash2, Warehouse as WarehouseIcon } from 'lucide-react'
 import { DataTable, Pagination, type Column } from '@/components/ui/data-table'
 import { EntityIcon } from '@/components/ui/entity-icon'
@@ -37,7 +37,9 @@ export function WarehousesPage() {
       cell: (r) => (
         <span className="flex items-center gap-2">
           <EntityIcon kind="warehouse" />
-          <span className="font-mono text-[12.5px] font-medium">{r.name}</span>
+          <Link to={paths.warehouse(cluster, r.name)} className="rounded-[3px] font-mono text-[12.5px] font-medium hover:text-accent-text hover:underline">
+            {r.name}
+          </Link>
         </span>
       ),
     },

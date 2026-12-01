@@ -38,6 +38,7 @@ export function DataTable<T>({
   loading?: boolean
   sort?: SortState
   onSort?: (s: SortState) => void
+  /** mouse convenience: the row's name cell should also hold a real link (keyboard, new tab) */
   onRowClick?: (row: T) => void
   empty?: ReactNode
   rowActions?: (row: T) => ReactNode
@@ -105,7 +106,16 @@ export function DataTable<T>({
               return (
               <Fragment key={k}>
               <tr
-                onClick={onRowClick ? () => onRowClick(r) : undefined}
+                onClick={
+                  onRowClick
+                    ? (e) => {
+                        // Links and buttons inside the row handle their own clicks
+                        // (a name link also opens in a new tab with a modifier key).
+                        if ((e.target as Element).closest('a, button, input, select, textarea, label, [role="menuitem"]')) return
+                        onRowClick(r)
+                      }
+                    : undefined
+                }
                 className={cn('group border-b border-border last:border-0 hover:bg-bg-subtle', onRowClick && 'cursor-pointer', isOpen && 'border-b-0 bg-bg-subtle')}
               >
                 {columns.map((c, ci) => (

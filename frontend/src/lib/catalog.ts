@@ -4,7 +4,7 @@
  */
 import { api, type Query } from './api'
 import { toTransaction, type TableChange } from './commits'
-import { encodeNamespace, type Namespace } from './namespace'
+import { encodeNamespace, namespaceLabel, type Namespace } from './namespace'
 import type { LoadTableResult, LoadViewResult, TableIdentifier } from './iceberg'
 
 const c = (cluster: string) => `/api/c/${encodeURIComponent(cluster)}`
@@ -142,6 +142,65 @@ export async function listAllNamespaces(cluster: string, wh: string, parent?: Na
   return out
 }
 
+export interface NamespaceWalk {
+  namespaces: Namespace[]
+  /** true when the walk stopped at `limit` */
+  truncated: boolean
+  limit: number
+}
+
+/**
+ * Collects namespaces breadth-first, listing up to `concurrency` parents at a
+ * time, and stops after `limit` namespaces. Sub-namespaces that cannot be
+ * listed (e.g. no access) are skipped; failing to list the top level fails.
+ */
+export function collectNamespaces(
+  list: (parent: Namespace) => Promise<Namespace[]>,
+  { limit = 500, concurrency = 4 }: { limit?: number; concurrency?: number } = {},
+): Promise<NamespaceWalk> {
+  return new Promise((resolve, reject) => {
+    const out: Namespace[] = []
+    const queue: Namespace[] = [[]]
+    let active = 0
+    let truncated = false
+    let failed = false
+    const pump = () => {
+      while (!truncated && active < concurrency && queue.length) {
+        const parent = queue.shift()!
+        active++
+        list(parent).then(
+          (kids) => {
+            active--
+            for (const k of kids) {
+              if (out.length >= limit) {
+                truncated = true
+                break
+              }
+              out.push(k)
+              queue.push(k)
+            }
+            pump()
+          },
+          (err) => {
+            active--
+            if (parent.length === 0) {
+              failed = true
+              reject(err)
+            } else pump()
+          },
+        )
+      }
+      if (!failed && active === 0 && (truncated || queue.length === 0)) {
+        resolve({ namespaces: out.sort((a, b) => namespaceLabel(a).localeCompare(namespaceLabel(b))), truncated, limit })
+      }
+    }
+    pump()
+  })
+}
+
+/** All namespaces of a warehouse for pickers (bounded; see collectNamespaces). */
+export const allNamespaces = (cluster: string, wh: string, limit = 500) => collectNamespaces((parent) => listAllNamespaces(cluster, wh, parent), { limit })
+
 /** Stats are keyed by entry name; accept the forms a server may use. */
 export function namespaceStats(stats: Record<string, EntryStats>, ns: Namespace): EntryStats | undefined {
   return stats[ns.join('.')] ?? stats[ns[ns.length - 1]] ?? stats[ns.join('\u001f')]
@@ -219,29 +278,13 @@ async function listAllIdentifiers(path: string): Promise<TableIdentifier[]> {
 export const listAllTables = (cluster: string, wh: string, ns: Namespace) => listAllIdentifiers(`${n(cluster, wh, ns)}/tables`)
 export const listAllViews = (cluster: string, wh: string, ns: Namespace) => listAllIdentifiers(`${n(cluster, wh, ns)}/views`)
 
-export async function loadTable(cluster: string, wh: string, ns: Namespace, table: string) {
-  return (await api.get<LoadTableResult>(t(cluster, wh, ns, table), { query: { snapshots: 'all' } })).data
-}
-
-export async function commitTableProperties(
-  cluster: string,
-  wh: string,
-  ns: Namespace,
-  table: string,
-  tableUUID: string,
-  updates: Record<string, string>,
-  removals: string[],
-) {
-  const actions: Record<string, unknown>[] = []
-  if (Object.keys(updates).length) actions.push({ action: 'set-properties', updates })
-  if (removals.length) actions.push({ action: 'remove-properties', removals })
-  return (
-    await api.post<LoadTableResult>(t(cluster, wh, ns, table), {
-      identifier: { namespace: ns, name: table },
-      requirements: [{ type: 'assert-table-uuid', uuid: tableUUID }],
-      updates: actions,
-    })
-  ).data
+/**
+ * Loads a table's metadata. `refs` asks the catalog for only the snapshots a
+ * branch or tag points at, which keeps the response small for tables with a
+ * long history; use it where only the schema and current state are needed.
+ */
+export async function loadTable(cluster: string, wh: string, ns: Namespace, table: string, snapshots: 'all' | 'refs' = 'all') {
+  return (await api.get<LoadTableResult>(t(cluster, wh, ns, table), { query: { snapshots } })).data
 }
 
 export async function dropTable(cluster: string, wh: string, ns: Namespace, table: string, purge: boolean) {
