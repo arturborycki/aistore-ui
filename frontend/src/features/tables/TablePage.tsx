@@ -297,9 +297,9 @@ export function TablePage() {
     return (
       <div className="flex flex-col gap-5">
         {header}
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+        <div className="grid grid-cols-3 gap-2 sm:gap-3 xl:grid-cols-5">
           {Array.from({ length: 5 }).map((_, i) => (
-            <Skeleton key={i} className="h-[74px]" />
+            <Skeleton key={i} className="h-[58px] sm:h-[74px]" />
           ))}
         </div>
         <Skeleton className="h-80" />
@@ -312,6 +312,8 @@ export function TablePage() {
   const snap = view.snapshot
   // Totals are optional in Iceberg snapshot summaries; AIStor often omits them.
   const noTotals = !!snap && summaryNumber(snap, 'total-records') == null
+  // The Files tab counts the same totals from the manifests; say where each number comes from.
+  const summaryHint = noTotals ? 'Not recorded in the snapshot summary' : snap ? 'From the snapshot summary' : undefined
   const schema = currentSchema(md)!
   const names = fieldNames(schema)
   const spec = md['partition-specs'].find((s) => s['spec-id'] === md['default-spec-id'])
@@ -338,20 +340,20 @@ export function TablePage() {
           </Button>
         </div>
       )}
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
-        <StatCard label="Records" hint={noTotals ? 'Not recorded in the snapshot summary' : undefined} value={<span title={formatNumber(summaryNumber(snap, 'total-records'))}>{formatCompact(summaryNumber(snap, 'total-records') ?? (snap ? undefined : 0))}</span>} />
-        <StatCard label="Data files" hint={noTotals ? 'Not recorded in the snapshot summary' : undefined} value={formatNumber(summaryNumber(snap, 'total-data-files') ?? (snap ? undefined : 0))} />
-        <StatCard label="Size" hint={noTotals ? 'Not recorded in the snapshot summary' : undefined} value={formatBytes(summaryNumber(snap, 'total-files-size') ?? (snap ? undefined : 0))} />
+      <div className="grid grid-cols-3 gap-2 sm:gap-3 xl:grid-cols-5">
+        <StatCard label="Records" hint={summaryHint} value={<span title={formatNumber(summaryNumber(snap, 'total-records'))}>{formatCompact(summaryNumber(snap, 'total-records') ?? (snap ? undefined : 0))}</span>} />
+        <StatCard label="Data files" hint={summaryHint} value={formatNumber(summaryNumber(snap, 'total-data-files') ?? (snap ? undefined : 0))} />
+        <StatCard label="Size" hint={summaryHint} value={formatBytes(summaryNumber(snap, 'total-files-size') ?? (snap ? undefined : 0))} />
         <StatCard label="Snapshots" value={formatNumber(md.snapshots?.length ?? 0)} />
         {current ? (
-          <StatCard label="Last commit" value={<span className="text-[18px]">{formatRelative(md['last-updated-ms'])}</span>} hint={formatDateTime(md['last-updated-ms'])} />
+          <StatCard label="Last commit" value={<span className="text-[15px] sm:text-[18px]">{formatRelative(md['last-updated-ms'])}</span>} hint={formatDateTime(md['last-updated-ms'])} />
         ) : (
-          <StatCard label="Snapshot committed" value={<span className="text-[18px]">{formatRelative(snap?.['timestamp-ms'])}</span>} hint={formatDateTime(snap?.['timestamp-ms'])} />
+          <StatCard label="Snapshot committed" value={<span className="text-[15px] sm:text-[18px]">{formatRelative(snap?.['timestamp-ms'])}</span>} hint={formatDateTime(snap?.['timestamp-ms'])} />
         )}
       </div>
 
       <Tabs value={tab} onValueChange={(v) => setAt(at, v)}>
-        <TabsList className="overflow-x-auto">
+        <TabsList>
           <TabsTrigger value="overview" icon={<Info />}>Overview</TabsTrigger>
           <TabsTrigger value="preview" icon={<Rows3 />}>Preview</TabsTrigger>
           <TabsTrigger value="schema" icon={<ListTree />} count={(view.schema ?? schema).fields.length}>Schema</TabsTrigger>

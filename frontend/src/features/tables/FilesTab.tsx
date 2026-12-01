@@ -117,10 +117,13 @@ export function FilesTab({ q, location }: { q: { data?: InspectResult; error: un
 
   return (
     <div className="flex flex-col gap-4">
+      <p className="-mb-2 text-[12px] text-muted">
+        Counted from the manifests of this snapshot. The totals in the page header come from the snapshot summary written by the engine, so the two can differ.
+      </p>
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
-        <StatCard label="Records" value={<span title={formatNumber(s.records)}>{formatCompact(s.records)}</span>} />
+        <StatCard label="Records" hint="From the manifests" value={<span title={formatNumber(s.records)}>{formatCompact(s.records)}</span>} />
         <StatCard label="Data files" value={formatNumber(s.dataFiles)} hint={`average ${formatBytes(avg)}`} />
-        <StatCard label="Data size" value={formatBytes(s.dataSize)} />
+        <StatCard label="Data size" value={formatBytes(s.dataSize)} hint="From the manifests" />
         <StatCard label="Delete files" value={formatNumber(deletes)} hint={deletes ? `${formatCompact(s.deleteFileRecords)} deleted rows · ${formatBytes(s.deleteSize)}` : 'none'} />
         <StatCard label="Manifests" value={formatNumber(s.manifests)} hint={s.deleteManifests ? `${s.deleteManifests} for deletes` : undefined} />
         <StatCard label="Partitions" value={formatNumber(r.partitions.length)} />
