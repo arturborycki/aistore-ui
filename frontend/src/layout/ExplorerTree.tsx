@@ -1,19 +1,21 @@
-import { useEffect, useMemo, useState } from 'react'
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useParams } from 'react-router'
 import { ChevronRight, Columns3, KeyRound, LoaderCircle, LockKeyhole, RefreshCw, Search, TriangleAlert } from 'lucide-react'
-import { listAllNamespaces, listAllTables, listAllViews, listAllWarehouses, loadTable } from '@/lib/catalog'
+import { listAllNamespaces, listAllTables, listAllViews, listAllWarehouses } from '@/lib/catalog'
 import { currentSchema, typeLabel, type IcebergType, type NestedField } from '@/lib/iceberg'
-import { qk } from '@/lib/queryKeys'
 import { ApiError } from '@/lib/api'
 import { cn } from '@/lib/cn'
 import { decodeNamespaceParam, encodeNamespace, sameNamespace, type Namespace } from '@/lib/namespace'
 import { getPref, setPref } from '@/lib/prefs'
+import { useTableRefs } from '@/lib/useTableRefs'
 import { EntityIcon } from '@/components/ui/entity-icon'
 import { Tooltip } from '@/components/ui/tooltip'
 import { paths } from './paths'
 
 const INDENT = 14
+/** Rows rendered per level before a "Show more" row (large catalogs). */
+export const TREE_PAGE = 200
 
 export const treeKeys = {
   warehouses: (cluster: string) => ['tree', cluster, 'warehouses'] as const,
@@ -22,7 +24,9 @@ export const treeKeys = {
   views: (cluster: string, wh: string, ns: Namespace) => ['tree', cluster, 'views', wh, ns.join('\u001f')] as const,
 }
 
-/** Tables and views of an expanded namespace (leaf rows). */
+/** The tree item that is the tree's single tab stop (roving tabindex). */
+const FocusCtx = createContext<string | null>(null)
+
 /** Children of a nested type that can be shown as rows (struct fields, list/map of struct). */
 function nestedFields(t: IcebergType): NestedField[] | null {
   if (typeof t === 'string') return null
@@ -32,9 +36,32 @@ function nestedFields(t: IcebergType): NestedField[] | null {
   return null
 }
 
-/** Columns of an expanded table, from the same cache as the table page. */
+/** Renders `items` TREE_PAGE at a time, followed by a "Show more" tree item. */
+function Capped<T>({ items, depth, moreId, children }: { items: T[]; depth: number; moreId: string; children: (item: T) => ReactNode }) {
+  const [limit, setLimit] = useState(TREE_PAGE)
+  return (
+    <>
+      {(items.length > limit ? items.slice(0, limit) : items).map(children)}
+      {items.length > limit && <MoreRow id={moreId} depth={depth} remaining={items.length - limit} onMore={() => setLimit((l) => l + TREE_PAGE)} />}
+    </>
+  )
+}
+
+function MoreRow({ id, depth, remaining, onMore }: { id: string; depth: number; remaining: number; onMore: () => void }) {
+  const focusId = useContext(FocusCtx)
+  return (
+    <div role="treeitem" data-tree-id={id} data-more="" aria-level={depth + 1} aria-selected={false} tabIndex={focusId === id ? 0 : -1} onClick={onMore} className="outline-none">
+      <div data-row className="flex h-7 cursor-pointer items-center rounded-[5px] pr-1 text-[12.5px] text-accent-text hover:bg-surface" style={{ paddingLeft: depth * INDENT + 24 }}>
+        Show {Math.min(remaining, TREE_PAGE).toLocaleString()} more
+        <span className="ml-1.5 text-subtle">({remaining.toLocaleString()} not shown)</span>
+      </div>
+    </div>
+  )
+}
+
+/** Columns of an expanded table (current schema only: snapshots=refs). */
 function ColumnNodes({ cluster, wh, ns, table, depth, expanded, toggle }: { cluster: string; wh: string; ns: Namespace; table: string; depth: number; expanded: Set<string>; toggle: (id: string, open?: boolean) => void }) {
-  const q = useQuery({ queryKey: qk.table(cluster, wh, ns, table), queryFn: () => loadTable(cluster, wh, ns, table), staleTime: 60_000 })
+  const q = useTableRefs(cluster, wh, ns, table)
   if (q.isPending)
     return (
       <div className="flex h-6 items-center gap-1.5 text-[12px] text-subtle" style={{ paddingLeft: depth * INDENT + 24 }}>
@@ -45,63 +72,70 @@ function ColumnNodes({ cluster, wh, ns, table, depth, expanded, toggle }: { clus
   const schema = currentSchema(q.data.metadata)
   const idents = new Set(schema?.['identifier-field-ids'] ?? [])
   const base = paths.table(cluster, wh, ns, table, 'schema')
-  const render = (fields: NestedField[], d: number, prefix: string): React.ReactNode =>
+  const render = (fields: NestedField[], d: number, prefix: string): ReactNode =>
     fields.map((f) => {
       const kids = nestedFields(f.type)
       const id = `c:${wh}/${encodeNamespace(ns)}/${table}/${prefix}${f.id}`
       const open = expanded.has(id)
       return (
-        <div key={f.id}>
-          <Row
-            depth={d}
-            to={`${base}&col=${f.id}`}
-            active={false}
-            expandable={!!kids}
-            open={open}
-            onToggle={() => toggle(id)}
-            icon={idents.has(f.id) ? <KeyRound className="size-3.5 shrink-0 text-accent-text" aria-label="Row key" /> : <Columns3 className="size-3.5 shrink-0 text-subtle" aria-hidden />}
-            label={f.name}
-            trailing={typeLabel(f.type)}
-            strong={f.required}
-            dense
-          />
-          {kids && open && render(kids, d + 1, `${prefix}${f.id}.`)}
-        </div>
+        <Row
+          key={f.id}
+          id={id}
+          depth={d}
+          to={`${base}&col=${f.id}`}
+          active={false}
+          expandable={!!kids}
+          open={open}
+          onToggle={() => toggle(id)}
+          icon={idents.has(f.id) ? <KeyRound className="size-3.5 shrink-0 text-accent-text" aria-label="Row key" /> : <Columns3 className="size-3.5 shrink-0 text-subtle" aria-hidden />}
+          label={f.name}
+          trailing={typeLabel(f.type)}
+          strong={f.required}
+          dense
+        >
+          {kids && render(kids, d + 1, `${prefix}${f.id}.`)}
+        </Row>
       )
     })
-  return <div role="group">{render(schema?.fields ?? [], depth, '')}</div>
+  return <>{render(schema?.fields ?? [], depth, '')}</>
 }
 
+/** Tables and views of an expanded namespace (leaf rows). */
 function LeafNodes({ cluster, wh, ns, depth, expanded, toggle }: { cluster: string; wh: string; ns: Namespace; depth: number; expanded: Set<string>; toggle: (id: string, open?: boolean) => void }) {
   const params = useParams()
   const activeNs = decodeNamespaceParam(params.ns)
   const here = params.wh === wh && sameNamespace(activeNs, ns)
   const tables = useQuery({ queryKey: treeKeys.tables(cluster, wh, ns), queryFn: () => listAllTables(cluster, wh, ns), staleTime: 30_000 })
   const views = useQuery({ queryKey: treeKeys.views(cluster, wh, ns), queryFn: () => listAllViews(cluster, wh, ns), staleTime: 30_000 })
-  const row = (kind: 'table' | 'view', name: string) => {
-    const id = `t:${wh}/${encodeNamespace(ns)}/${name}`
-    const open = kind === 'table' && expanded.has(id)
-    return (
-      <div key={`${kind}:${name}`}>
-        <Row
-          depth={depth}
-          to={kind === 'table' ? paths.table(cluster, wh, ns, name) : paths.view(cluster, wh, ns, name)}
-          active={here && (kind === 'table' ? params.table === name : params.view === name)}
-          expandable={kind === 'table'}
-          open={open}
-          onToggle={() => toggle(id)}
-          icon={<EntityIcon kind={kind} />}
-          label={name}
-        />
-        {open && <ColumnNodes cluster={cluster} wh={wh} ns={ns} table={name} depth={depth + 1} expanded={expanded} toggle={toggle} />}
-      </div>
-    )
-  }
+  const leaves = useMemo(
+    () => [...(tables.data ?? []).map((t) => ({ kind: 'table' as const, name: t.name })), ...(views.data ?? []).map((v) => ({ kind: 'view' as const, name: v.name }))],
+    [tables.data, views.data],
+  )
   return (
     <>
       {tables.isError && <div style={{ paddingLeft: depth * INDENT + 24 }}>{nodeError(tables.error)}</div>}
-      {tables.data?.map((t) => row('table', t.name))}
-      {views.data?.map((v) => row('view', v.name))}
+      <Capped items={leaves} depth={depth} moreId={`more:leaves:${wh}/${encodeNamespace(ns)}`}>
+        {({ kind, name }) => {
+          const id = `${kind === 'table' ? 't' : 'v'}:${wh}/${encodeNamespace(ns)}/${name}`
+          const open = kind === 'table' && expanded.has(id)
+          return (
+            <Row
+              key={id}
+              id={id}
+              depth={depth}
+              to={kind === 'table' ? paths.table(cluster, wh, ns, name) : paths.view(cluster, wh, ns, name)}
+              active={here && (kind === 'table' ? params.table === name : params.view === name)}
+              expandable={kind === 'table'}
+              open={open}
+              onToggle={() => toggle(id)}
+              icon={<EntityIcon kind={kind} />}
+              label={name}
+            >
+              {open && <ColumnNodes cluster={cluster} wh={wh} ns={ns} table={name} depth={depth + 1} expanded={expanded} toggle={toggle} />}
+            </Row>
+          )
+        }}
+      </Capped>
     </>
   )
 }
@@ -133,7 +167,13 @@ function nodeError(error: unknown) {
   )
 }
 
+/**
+ * One tree item. Its children are rendered inside it (role="group") so the
+ * hierarchy is exposed to assistive technology; keyboard handling lives on
+ * the tree (see ExplorerTree).
+ */
 function Row({
+  id,
   depth,
   to,
   active,
@@ -146,61 +186,66 @@ function Row({
   trailing,
   strong,
   dense,
+  children,
 }: {
+  /** unique within the tree */
+  id: string
   depth: number
   to: string
   active: boolean
   expandable: boolean
   open: boolean
   onToggle: () => void
-  icon: React.ReactNode
+  icon: ReactNode
   label: string
   loading?: boolean
   /** secondary text on the right (e.g. a column type) */
   trailing?: string
   strong?: boolean
   dense?: boolean
+  children?: ReactNode
 }) {
+  const focusId = useContext(FocusCtx)
+  const labelId = useId()
   return (
     <div
       role="treeitem"
+      data-tree-id={id}
+      aria-level={depth + 1}
       aria-expanded={expandable ? open : undefined}
       aria-selected={active}
-      className={cn(
-        'group relative flex items-center rounded-[5px] pr-1',
-        dense ? 'h-6 text-[12px]' : 'h-7 text-[13px]',
-        active ? 'bg-accent-subtle text-accent-text' : 'text-fg hover:bg-surface',
-      )}
-      style={{ paddingLeft: depth * INDENT + 2 }}
+      aria-labelledby={labelId}
+      tabIndex={focusId === id ? 0 : -1}
+      className="outline-none"
     >
-      <button
-        type="button"
-        tabIndex={-1}
-        aria-label={open ? `Collapse ${label}` : `Expand ${label}`}
-        onClick={onToggle}
-        className={cn('flex size-5 shrink-0 items-center justify-center rounded text-subtle hover:text-fg', !expandable && 'invisible')}
+      <div
+        data-row
+        className={cn(
+          'group relative flex items-center rounded-[5px] pr-1',
+          dense ? 'h-6 text-[12px]' : 'h-7 text-[13px]',
+          active ? 'bg-accent-subtle text-accent-text' : 'text-fg hover:bg-surface',
+        )}
+        style={{ paddingLeft: depth * INDENT + 2 }}
       >
-        {loading ? <LoaderCircle className="size-3 animate-spin" /> : <ChevronRight className={cn('size-3.5 transition-transform duration-150', open && 'rotate-90')} />}
-      </button>
-      <Link
-        to={to}
-        onDoubleClick={onToggle}
-        className="flex min-w-0 flex-1 items-center gap-1.5 py-1 focus-visible:outline-offset-[-2px]"
-        onKeyDown={(e) => {
-          if (e.key === 'ArrowRight' && expandable && !open) {
-            e.preventDefault()
-            onToggle()
-          }
-          if (e.key === 'ArrowLeft' && expandable && open) {
-            e.preventDefault()
-            onToggle()
-          }
-        }}
-      >
-        {icon}
-        <span className={cn('truncate', dense && 'font-mono', strong && 'font-semibold')}>{label}</span>
-        {trailing && <span className="ml-auto max-w-[45%] shrink-0 truncate pl-2 font-mono text-[11px] text-subtle">{trailing}</span>}
-      </Link>
+        <button
+          type="button"
+          tabIndex={-1}
+          data-toggle
+          aria-label={open ? `Collapse ${label}` : `Expand ${label}`}
+          onClick={onToggle}
+          className={cn('flex size-5 shrink-0 items-center justify-center rounded text-subtle hover:text-fg', !expandable && 'invisible')}
+        >
+          {loading ? <LoaderCircle className="size-3 animate-spin" /> : <ChevronRight className={cn('size-3.5 transition-transform duration-150', open && 'rotate-90')} />}
+        </button>
+        <Link to={to} tabIndex={-1} onDoubleClick={onToggle} className="flex min-w-0 flex-1 items-center gap-1.5 py-1 focus-visible:outline-offset-[-2px]">
+          {icon}
+          <span id={labelId} className={cn('truncate', dense && 'font-mono', strong && 'font-semibold')}>
+            {label}
+          </span>
+          {trailing && <span className="ml-auto max-w-[45%] shrink-0 truncate pl-2 font-mono text-[11px] text-subtle">{trailing}</span>}
+        </Link>
+      </div>
+      {open && children != null && children !== false && <div role="group">{children}</div>}
     </div>
   )
 }
@@ -231,9 +276,9 @@ function NamespaceNodes({
     queryFn: () => listAllNamespaces(cluster, wh, parent),
     staleTime: 30_000,
   })
+  const items = useMemo(() => [...(q.data ?? [])].sort((a, b) => a[a.length - 1].localeCompare(b[b.length - 1])), [q.data])
   if (q.isPending) return null
   if (q.isError) return <div style={{ paddingLeft: depth * INDENT + 24 }}>{nodeError(q.error)}</div>
-  const items = [...q.data].sort((a, b) => a[a.length - 1].localeCompare(b[b.length - 1]))
   if (items.length === 0 && parent.length === 0) {
     return (
       <div className="flex h-6 items-center text-[12px] text-subtle" style={{ paddingLeft: depth * INDENT + 24 }}>
@@ -242,35 +287,38 @@ function NamespaceNodes({
     )
   }
   return (
-    <div role="group">
-      {items.map((ns) => {
+    <Capped items={items} depth={depth} moreId={`more:ns:${wh}/${encodeNamespace(parent)}`}>
+      {(ns) => {
         const id = `${wh}/${encodeNamespace(ns)}`
         const open = expanded.has(id)
         const active = activeWh === wh && sameNamespace(ns, activeNs) && !leafActive
         return (
-          <div key={id}>
-            <Row
-              depth={depth}
-              to={paths.namespace(cluster, wh, ns)}
-              active={active}
-              expandable
-              open={open}
-              onToggle={() => toggle(id)}
-              icon={<EntityIcon kind="namespace" open={open} />}
-              label={ns[ns.length - 1]}
-            />
+          <Row
+            key={id}
+            id={id}
+            depth={depth}
+            to={paths.namespace(cluster, wh, ns)}
+            active={active}
+            expandable
+            open={open}
+            onToggle={() => toggle(id)}
+            icon={<EntityIcon kind="namespace" open={open} />}
+            label={ns[ns.length - 1]}
+          >
             {open && (
               <>
                 <NamespaceNodes cluster={cluster} wh={wh} parent={ns} depth={depth + 1} expanded={expanded} toggle={toggle} activeWh={activeWh} activeNs={activeNs} />
                 <LeafNodes cluster={cluster} wh={wh} ns={ns} depth={depth + 1} expanded={expanded} toggle={toggle} />
               </>
             )}
-          </div>
+          </Row>
         )
-      })}
-    </div>
+      }}
+    </Capped>
   )
 }
+
+const treeItems = (root: HTMLElement) => Array.from(root.querySelectorAll<HTMLElement>('[role="treeitem"]'))
 
 export function ExplorerTree({ cluster }: { cluster: string }) {
   const params = useParams()
@@ -278,6 +326,8 @@ export function ExplorerTree({ cluster }: { cluster: string }) {
   const activeNs = useMemo(() => decodeNamespaceParam(params.ns), [params.ns])
   const { expanded, toggle } = useExpanded(cluster)
   const [filter, setFilter] = useState('')
+  const [focusId, setFocusId] = useState<string | null>(null)
+  const treeRef = useRef<HTMLDivElement>(null)
   const q = useQuery({ queryKey: treeKeys.warehouses(cluster), queryFn: () => listAllWarehouses(cluster), staleTime: 30_000 })
 
   // Reveal the current route in the tree (expand its warehouse and ancestors).
@@ -294,6 +344,67 @@ export function ExplorerTree({ cluster }: { cluster: string }) {
     const f = filter.trim().toLowerCase()
     return (q.data ?? []).filter((w) => !f || w.toLowerCase().includes(f)).sort()
   }, [q.data, filter])
+
+  // Keep exactly one tab stop: if the roving item is gone (collapsed, filtered
+  // out, not loaded yet), fall back to the selected item or the first one.
+  useLayoutEffect(() => {
+    const root = treeRef.current
+    if (!root) return
+    const items = treeItems(root)
+    if (focusId && items.some((el) => el.dataset.treeId === focusId)) return
+    const next = (items.find((el) => el.getAttribute('aria-selected') === 'true') ?? items[0])?.dataset.treeId ?? null
+    if (next !== focusId) setFocusId(next)
+  }, [focusId, expanded, warehouses])
+
+  /** ARIA tree keyboard model: arrows, Home/End, Enter opens. */
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    const root = treeRef.current
+    const target = e.target as HTMLElement
+    const item = target.closest<HTMLElement>('[role="treeitem"]')
+    if (!root || !item || e.altKey || e.ctrlKey || e.metaKey) return
+    const items = treeItems(root)
+    const i = items.indexOf(item)
+    const focus = (el?: HTMLElement | null) => {
+      if (!el) return
+      setFocusId(el.dataset.treeId ?? null)
+      el.focus()
+    }
+    const expandedAttr = item.getAttribute('aria-expanded')
+    const toggleItem = () => item.querySelector<HTMLElement>(':scope > [data-row] [data-toggle]')?.click()
+    switch (e.key) {
+      case 'ArrowDown':
+        focus(items[i + 1])
+        break
+      case 'ArrowUp':
+        focus(items[i - 1])
+        break
+      case 'Home':
+        focus(items[0])
+        break
+      case 'End':
+        focus(items[items.length - 1])
+        break
+      case 'ArrowRight':
+        if (expandedAttr === 'false') toggleItem()
+        else if (expandedAttr === 'true') focus(item.querySelector<HTMLElement>(':scope > [role="group"] [role="treeitem"]'))
+        break
+      case 'ArrowLeft':
+        if (expandedAttr === 'true') toggleItem()
+        else focus(item.parentElement?.closest<HTMLElement>('[role="treeitem"]'))
+        break
+      case 'Enter':
+        if (target.tagName === 'A') return // the focused link opens itself
+        if (item.dataset.more != null) {
+          item.click()
+          // Move to the first newly shown row, which takes the "Show more" row's place.
+          window.setTimeout(() => focus(treeItems(root)[i]))
+        } else item.querySelector<HTMLElement>(':scope > [data-row] a')?.click()
+        break
+      default:
+        return
+    }
+    e.preventDefault()
+  }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -322,36 +433,51 @@ export function ExplorerTree({ cluster }: { cluster: string }) {
           />
         </div>
       </div>
-      <div role="tree" aria-label="Catalog explorer" className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
-        {q.isPending &&
-          Array.from({ length: 4 }).map((_, i) => (
-            <div key={i} className="flex h-7 items-center gap-2 pl-6">
-              <div className="h-3 w-24 animate-pulse rounded bg-surface" />
-            </div>
-          ))}
-        {q.isError && <div className="px-2">{nodeError(q.error)}</div>}
-        {q.isSuccess && warehouses.length === 0 && (
-          <p className="px-2 py-2 text-[12px] text-subtle">{filter ? 'No matching warehouses' : 'No warehouses you can access'}</p>
-        )}
-        {warehouses.map((wh) => {
-          const open = expanded.has(wh)
-          return (
-            <div key={wh}>
-              <Row
-                depth={0}
-                to={paths.warehouse(cluster, wh)}
-                active={activeWh === wh && activeNs.length === 0}
-                expandable
-                open={open}
-                onToggle={() => toggle(wh)}
-                icon={<EntityIcon kind="warehouse" />}
-                label={wh}
-              />
-              {open && <NamespaceNodes cluster={cluster} wh={wh} parent={[]} depth={1} expanded={expanded} toggle={toggle} activeWh={activeWh} activeNs={activeNs} />}
-            </div>
-          )
-        })}
-      </div>
+      <FocusCtx.Provider value={focusId}>
+        <div
+          ref={treeRef}
+          role="tree"
+          aria-label="Catalog explorer"
+          className="min-h-0 flex-1 overflow-y-auto px-2 pb-3"
+          onKeyDown={onKeyDown}
+          onFocus={(e) => {
+            const id = (e.target as HTMLElement).closest<HTMLElement>('[role="treeitem"]')?.dataset.treeId
+            if (id && id !== focusId) setFocusId(id)
+          }}
+        >
+          {q.isPending &&
+            Array.from({ length: 4 }).map((_, i) => (
+              <div key={i} className="flex h-7 items-center gap-2 pl-6">
+                <div className="h-3 w-24 animate-pulse rounded bg-surface" />
+              </div>
+            ))}
+          {q.isError && <div className="px-2">{nodeError(q.error)}</div>}
+          {q.isSuccess && warehouses.length === 0 && (
+            <p className="px-2 py-2 text-[12px] text-subtle">{filter ? 'No matching warehouses' : 'No warehouses you can access'}</p>
+          )}
+          <Capped items={warehouses} depth={0} moreId="more:warehouses">
+            {(wh) => {
+              const open = expanded.has(wh)
+              return (
+                <Row
+                  key={wh}
+                  id={wh}
+                  depth={0}
+                  to={paths.warehouse(cluster, wh)}
+                  active={activeWh === wh && activeNs.length === 0}
+                  expandable
+                  open={open}
+                  onToggle={() => toggle(wh)}
+                  icon={<EntityIcon kind="warehouse" />}
+                  label={wh}
+                >
+                  {open && <NamespaceNodes cluster={cluster} wh={wh} parent={[]} depth={1} expanded={expanded} toggle={toggle} activeWh={activeWh} activeNs={activeNs} />}
+                </Row>
+              )
+            }}
+          </Capped>
+        </div>
+      </FocusCtx.Provider>
     </div>
   )
 }
