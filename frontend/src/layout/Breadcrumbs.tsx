@@ -1,13 +1,16 @@
 import { Fragment, type ReactNode } from 'react'
-import { Link, useLocation, useParams } from 'react-router'
-import { ChevronRight } from 'lucide-react'
+import { Link, useLocation, useNavigate, useParams } from 'react-router'
+import { ChevronRight, Ellipsis } from 'lucide-react'
+import { cn } from '@/lib/cn'
 import { decodeNamespaceParam } from '@/lib/namespace'
+import { Menu, MenuContent, MenuItem, MenuTrigger } from '@/components/ui/dropdown'
 import { EntityIcon } from '@/components/ui/entity-icon'
 import { paths } from './paths'
 
 export function Breadcrumbs({ cluster }: { cluster: string }) {
   const { wh, ns, table, view, model } = useParams()
   const location = useLocation()
+  const navigate = useNavigate()
   const levels = decodeNamespaceParam(ns)
   const crumbs: { to: string; label: ReactNode }[] = []
 
@@ -63,15 +66,39 @@ export function Breadcrumbs({ cluster }: { cluster: string }) {
     }
   }
 
+  // On small screens deep paths collapse to "… › current page"; the "…" menu lists the ancestors.
+  const collapse = crumbs.length > 2
+  const ancestors = crumbs.slice(0, -1)
   return (
     <nav aria-label="Breadcrumb" className="min-w-0">
       <ol className="flex min-w-0 items-center gap-1 text-[13px]">
+        {collapse && (
+          <li className="shrink-0 sm:hidden">
+            <Menu>
+              <MenuTrigger asChild>
+                <button type="button" aria-label={`Show ${ancestors.length} parent levels`} className="flex h-6 items-center rounded px-1.5 text-muted hover:bg-surface hover:text-fg">
+                  <Ellipsis className="size-4" />
+                </button>
+              </MenuTrigger>
+              <MenuContent align="start">
+                {ancestors.map((c, i) => (
+                  <MenuItem key={i} onSelect={() => navigate(c.to)}>
+                    <span className="truncate" style={{ paddingLeft: i * 10 }}>
+                      {c.label}
+                    </span>
+                  </MenuItem>
+                ))}
+              </MenuContent>
+            </Menu>
+          </li>
+        )}
         {crumbs.map((c, i) => {
           const last = i === crumbs.length - 1
+          const hideSmall = collapse && !last
           return (
             <Fragment key={i}>
-              {i > 0 && <ChevronRight className="size-3.5 shrink-0 text-subtle" aria-hidden />}
-              <li className="min-w-0">
+              {i > 0 && <ChevronRight className={cn('size-3.5 shrink-0 text-subtle', hideSmall && 'max-sm:hidden')} aria-hidden />}
+              <li className={cn('min-w-0', hideSmall && 'max-sm:hidden')}>
                 {last ? (
                   <span aria-current="page" className="block truncate font-medium text-fg">
                     {c.label}

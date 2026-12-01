@@ -3,6 +3,7 @@ import { ArrowDownUp, ChevronRight, ChevronsDownUp, ChevronsUpDown, KeyRound, La
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { ScrollX } from '@/components/ui/scroll-x'
 import { Tooltip } from '@/components/ui/tooltip'
 import { TypeChip } from '@/components/ui/type-chip'
 import { cn } from '@/lib/cn'
@@ -141,7 +142,7 @@ export function SchemaTree({
             <select
               value={schema['schema-id']}
               onChange={(e) => setSelectedId(Number(e.target.value))}
-              className="h-7 rounded-[var(--radius-control)] border border-border bg-bg px-2 font-mono text-[12px] text-fg"
+              className="h-7 rounded-[var(--radius-control)] border border-border-control bg-bg px-2 font-mono text-[12px] text-fg"
               aria-label="Schema version"
             >
               {[...ordered].reverse().map((s) => (
@@ -171,8 +172,8 @@ export function SchemaTree({
         </div>
       )}
 
-      <div className="overflow-x-auto rounded-[var(--radius-card)] border border-border">
-        <table className="w-full border-collapse text-[13px]" role="treegrid" aria-label="Schema">
+      <ScrollX className="rounded-[var(--radius-card)] border border-border">
+        <table className="w-full border-collapse whitespace-nowrap text-[13px]" role="treegrid" aria-label="Schema">
           <thead className="bg-bg-subtle">
             <tr className="border-b border-border text-left text-[11.5px] font-medium text-muted">
               <th className="h-8 w-14 px-3 text-right">ID</th>
@@ -272,7 +273,7 @@ export function SchemaTree({
             )}
           </tbody>
         </table>
-      </div>
+      </ScrollX>
     </div>
   )
 }
