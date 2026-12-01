@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useNavigate } from 'react-router'
+import { Link, useNavigate } from 'react-router'
 import { Ellipsis, FolderOpen, Search, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { DataTable, Pagination, type Column } from '@/components/ui/data-table'
@@ -35,7 +35,9 @@ export function NamespacesTable({ cluster, warehouse, parent, readOnly }: { clus
       cell: (r) => (
         <span className="flex items-center gap-2">
           <EntityIcon kind="namespace" />
-          <span className="font-mono text-[12.5px] font-medium">{r.ns[r.ns.length - 1]}</span>
+          <Link to={paths.namespace(cluster, warehouse, r.ns)} className="rounded-[3px] font-mono text-[12.5px] font-medium hover:text-accent-text hover:underline">
+            {r.ns[r.ns.length - 1]}
+          </Link>
         </span>
       ),
     },
