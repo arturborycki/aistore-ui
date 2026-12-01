@@ -131,6 +131,19 @@ func decodeDoc(version string, raw []byte) (*Model, error) {
 	return &m, nil
 }
 
+// unrepresentable reports content that m's version has no place for.
+func unrepresentable(m *Model) []Problem {
+	var ps []Problem
+	if m.Version == Version02 {
+		for i, r := range m.Relationships {
+			if r.Cardinality != "" {
+				ps = append(ps, errorAt(fmt.Sprintf("relationships[%d].cardinality", i), "cardinality needs spec %s; upgrade the model or remove it", Version03))
+			}
+		}
+	}
+	return ps
+}
+
 // ParseModelJSON reads a model in the internal JSON shape (as the UI sends
 // it), and validates it as the document of its version it would be stored as.
 func ParseModelJSON(raw []byte, lim Limits) (*Model, []Problem, error) {
@@ -142,6 +155,11 @@ func ParseModelJSON(raw []byte, lim Limits) (*Model, []Problem, error) {
 	}
 	if !Supported(m.Version) {
 		return nil, []Problem{errorAt("version", "version must be one of %s, not %q", strings.Join(SupportedVersions, ", "), m.Version)}, nil
+	}
+	// What the document of this version cannot hold would be dropped on the
+	// way; report it instead.
+	if ps := unrepresentable(&m); len(ps) > 0 {
+		return nil, ps, nil
 	}
 	doc, err := MarshalJSON(&m)
 	if err != nil {

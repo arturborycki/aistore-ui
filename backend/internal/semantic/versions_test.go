@@ -171,3 +171,14 @@ func problemText(ps []Problem) string {
 	}
 	return b.String()
 }
+
+// The UI sends models in the internal shape; a 0.2 model must not lose
+// what 0.2 cannot hold on its way to the document.
+func TestCardinalityOn02FromTheUI(t *testing.T) {
+	raw := `{"version":"0.2.0.dev0","name":"x","datasets":[{"name":"a","source":"w.n.a"},{"name":"b","source":"w.n.b"}],
+"relationships":[{"name":"ab","from":"a","to":"b","from_columns":["x"],"to_columns":["y"],"cardinality":"OneToMany"}]}`
+	_, ps, err := ParseModelJSON([]byte(raw), DefaultLimits)
+	if err != nil || !strings.Contains(problemText(ps), "cardinality needs spec 0.3.0.dev0") {
+		t.Fatalf("cardinality on a 0.2 model: %v %v", err, ps)
+	}
+}
