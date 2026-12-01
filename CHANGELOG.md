@@ -4,7 +4,70 @@ All notable changes to this project are documented here. Versions follow
 [Semantic Versioning](https://semver.org/). Container images are published as
 `ghcr.io/arturborycki/aistore-ui:<version>`.
 
-## [Unreleased]
+## [0.3.0] - 2026-12-01
+
+Security update with new features. **Upgrade soon if access-key sign-in
+(`auth.builtin`) is enabled**, as in the TrueNAS apps: see the first
+Security item.
+
+**Before upgrading, check:**
+- `auth.adminUsers`: with more than one sign-in method enabled, write
+  entries as `ldap:alice`, `builtin:ACCESSKEY` or `oidc:alice`. Bare names
+  are then ignored (and logged at startup).
+- `clusters[].stsDuration` must be at least 15 minutes.
+- Only `${VAR}` is expanded in the configuration file; `$VAR` is kept as
+  written, and `$$` is a literal `$`.
+- New semantic models are Ossie 0.3.0.dev0. Existing models keep their
+  version until you upgrade them; `semantic.specVersion: 0.2.0.dev0` keeps
+  new models on 0.2.
+
+### Security
+
+- **Access-key sign-in could accept a wrong secret (affects 0.1.0–0.2.1).**
+  The SigV4 signer caches the key it derives from a secret by access key
+  and day, without the secret. A signer was shared, so after a correct
+  access-key sign-in, the same access key with any secret was signed with
+  the cached key and accepted by AIStor, until another access-key sign-in
+  replaced it; the same applied to the password step-up. In the other
+  order, a wrong secret sent first made the right one fail. Every request
+  now gets its own signer. LDAP and OIDC sign-in were not affected.
+  **Upgrade if access-key sign-in (`auth.builtin`) is enabled**, as it is
+  in the TrueNAS apps.
+- **`auth.adminUsers` entries name the sign-in method:** `ldap:alice`,
+  `builtin:ACCESSKEY` or `oidc:<username or subject>`. Before, a bare
+  `alice` also matched an access key named `alice`. A bare name still works
+  when a single sign-in method is enabled; with several, it is ignored and
+  logged at startup. **Check `adminUsers` before upgrading** if you enable
+  more than one sign-in method.
+- A session that was signed out or revoked while one of its requests was
+  renewing OIDC credentials could come back, without appearing in the
+  session lists. Session writes now only update sessions that still exist.
+- Admin rights follow group changes at the identity provider when OIDC
+  credentials are renewed, instead of lasting until the session ends.
+- With `server.trustProxy`, the client IP is the `X-Forwarded-For` entry
+  added by the nearest trusted proxy (new: `server.proxyHops`, default 1),
+  not the leftmost entry, which the client controls. Sign-in attempts are
+  also limited per account: an account that has had more than three
+  addresses' worth of failed attempts (3 × `limits.loginPerMinute`) waits a
+  moment. Only failures count, so a single address cannot lock anyone out.
+- Failed sign-ins no longer go into the activity of the user whose name was
+  typed (anyone could fill it). Administrators still see them. The activity
+  stores are bounded in the number of users they track.
+- The logout URL no longer carries the ID token. Providers that need it can
+  have it back with `auth.oidc.endSessionIdTokenHint`.
+- An SSO step-up needs the identity provider to report when the user signed
+  in (`auth_time`); a silent single sign-on no longer counts.
+- Requests to `/ossie` are limited per address before the token is checked,
+  and a failing identity provider is not queried again for 10 seconds.
+- Reading manifests (Files tab, column statistics) is bounded for the whole
+  server, objects are limited to 32 MiB, and the remaining reads stop at the
+  first error.
+- A rare data race between parallel credential renewals in one request.
+  OIDC renewals for several clusters of one session no longer race for the
+  same refresh token, and a session's idle-timer update no longer writes
+  back older credentials.
+- A step-up that raced with a sign-out or an administrator's revoke could
+  keep the session alive under its new ID.
 
 ### Apache Ossie 0.3.0.dev0
 
@@ -63,54 +126,6 @@ All notable changes to this project are documented here. Versions follow
   border with at least 3:1 contrast in both themes.
 - The table header's totals and the Files tab's totals say where they come
   from (snapshot summary versus manifests).
-
-### Security
-
-- **Access-key sign-in could accept a wrong secret (affects 0.1.0–0.2.1).**
-  The SigV4 signer caches the key it derives from a secret by access key
-  and day, without the secret. A signer was shared, so after a correct
-  access-key sign-in, the same access key with any secret was signed with
-  the cached key and accepted by AIStor, until another access-key sign-in
-  replaced it; the same applied to the password step-up. In the other
-  order, a wrong secret sent first made the right one fail. Every request
-  now gets its own signer. LDAP and OIDC sign-in were not affected.
-  **Upgrade if access-key sign-in (`auth.builtin`) is enabled**, as it is
-  in the TrueNAS apps.
-- **`auth.adminUsers` entries name the sign-in method:** `ldap:alice`,
-  `builtin:ACCESSKEY` or `oidc:<username or subject>`. Before, a bare
-  `alice` also matched an access key named `alice`. A bare name still works
-  when a single sign-in method is enabled; with several, it is ignored and
-  logged at startup. **Check `adminUsers` before upgrading** if you enable
-  more than one sign-in method.
-- A session that was signed out or revoked while one of its requests was
-  renewing OIDC credentials could come back, without appearing in the
-  session lists. Session writes now only update sessions that still exist.
-- Admin rights follow group changes at the identity provider when OIDC
-  credentials are renewed, instead of lasting until the session ends.
-- With `server.trustProxy`, the client IP is the `X-Forwarded-For` entry
-  added by the nearest trusted proxy (new: `server.proxyHops`, default 1),
-  not the leftmost entry, which the client controls. Sign-in attempts are
-  also limited per account: an account that has had more than three
-  addresses' worth of failed attempts (3 × `limits.loginPerMinute`) waits a
-  moment. Only failures count, so a single address cannot lock anyone out.
-- Failed sign-ins no longer go into the activity of the user whose name was
-  typed (anyone could fill it). Administrators still see them. The activity
-  stores are bounded in the number of users they track.
-- The logout URL no longer carries the ID token. Providers that need it can
-  have it back with `auth.oidc.endSessionIdTokenHint`.
-- An SSO step-up needs the identity provider to report when the user signed
-  in (`auth_time`); a silent single sign-on no longer counts.
-- Requests to `/ossie` are limited per address before the token is checked,
-  and a failing identity provider is not queried again for 10 seconds.
-- Reading manifests (Files tab, column statistics) is bounded for the whole
-  server, objects are limited to 32 MiB, and the remaining reads stop at the
-  first error.
-- A rare data race between parallel credential renewals in one request.
-  OIDC renewals for several clusters of one session no longer race for the
-  same refresh token, and a session's idle-timer update no longer writes
-  back older credentials.
-- A step-up that raced with a sign-out or an administrator's revoke could
-  keep the session alive under its new ID.
 
 ### Fixes
 
@@ -261,7 +276,7 @@ First release.
 - `-healthcheck auto` probes the server's own listener.
 - Light, dark and system themes. WCAG 2.1 AA contrast is checked in CI.
 
-[Unreleased]: https://github.com/arturborycki/aistore-ui/compare/v0.2.1...HEAD
+[0.3.0]: https://github.com/arturborycki/aistore-ui/releases/tag/v0.3.0
 [0.2.1]: https://github.com/arturborycki/aistore-ui/releases/tag/v0.2.1
 [0.2.0]: https://github.com/arturborycki/aistore-ui/releases/tag/v0.2.0
 [0.1.1]: https://github.com/arturborycki/aistore-ui/releases/tag/v0.1.1
