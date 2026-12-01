@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Navigate, useSearchParams, useNavigate } from 'react-router'
 import { CircleAlert, KeyRound, LogIn, ShieldCheck } from 'lucide-react'
@@ -39,10 +39,13 @@ export function LoginPage() {
   const [error, setError] = useState<unknown>(null)
 
   // Popup used for SSO step-up landed here after a failure: report back and close.
-  if (window.opener && params.get('error') === 'stepup') {
-    window.opener.postMessage({ type: 'aistor-stepup', ok: false }, window.location.origin)
-    window.close()
-  }
+  const stepUpFailed = params.get('error') === 'stepup'
+  useEffect(() => {
+    if (window.opener && stepUpFailed) {
+      window.opener.postMessage({ type: 'aistor-stepup', ok: false }, window.location.origin)
+      window.close()
+    }
+  }, [stepUpFailed])
   if (me) return <Navigate to={returnTo} replace />
 
   const p = providers.data

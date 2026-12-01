@@ -27,8 +27,12 @@ export function StepUpProvider({ children }: { children: ReactNode }) {
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<unknown>(null)
   const resolver = useRef<((ok: boolean) => void) | null>(null)
+  // Stops listening to a pending SSO popup (and closes it when cancelled).
+  const stopSSO = useRef<((closePopup: boolean) => void) | null>(null)
 
   const finish = useCallback((ok: boolean) => {
+    stopSSO.current?.(!ok)
+    stopSSO.current = null
     resolver.current?.(ok)
     resolver.current = null
     setOpen(false)
@@ -47,7 +51,10 @@ export function StepUpProvider({ children }: { children: ReactNode }) {
           setOpen(true)
         }),
     )
-    return () => registerStepUpHandler(null)
+    return () => {
+      registerStepUpHandler(null)
+      stopSSO.current?.(true)
+    }
   }, [])
 
   const method = me?.user.method
@@ -73,11 +80,17 @@ export function StepUpProvider({ children }: { children: ReactNode }) {
       window.location.assign(`/auth/oidc/login?stepUp=1&returnTo=${encodeURIComponent(location.pathname + location.search)}`)
       return
     }
+    stopSSO.current?.(false)
     setPending(true)
-    const onMessage = (ev: MessageEvent) => {
-      if (ev.origin !== window.location.origin || ev.data?.type !== 'aistor-stepup') return
+    const stop = (closePopup: boolean) => {
       window.removeEventListener('message', onMessage)
       window.clearInterval(timer)
+      if (closePopup && !popup.closed) popup.close()
+      if (stopSSO.current === stop) stopSSO.current = null
+    }
+    const onMessage = (ev: MessageEvent) => {
+      if (ev.origin !== window.location.origin || ev.data?.type !== 'aistor-stepup') return
+      stop(false)
       if (ev.data.ok) finish(true)
       else {
         setPending(false)
@@ -86,12 +99,12 @@ export function StepUpProvider({ children }: { children: ReactNode }) {
     }
     const timer = window.setInterval(() => {
       if (popup.closed) {
-        window.clearInterval(timer)
-        window.removeEventListener('message', onMessage)
+        stop(false)
         setPending(false)
       }
     }, 500)
     window.addEventListener('message', onMessage)
+    stopSSO.current = stop
   }
 
   return (
