@@ -22,7 +22,7 @@ export function sourceColumns(s: StructType | { fields: NestedField[] }): Source
   return out
 }
 
-const selectCls = 'h-7 rounded-[var(--radius-control)] border border-border bg-bg px-1.5 font-mono text-[12px]'
+const selectCls = 'h-7 rounded-[var(--radius-control)] border border-border-control bg-bg px-1.5 font-mono text-[12px]'
 
 function transformValue(t: string): { base: string; arg: string } {
   const m = /^(bucket|truncate)\[(\d+)\]$/.exec(t)

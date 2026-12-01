@@ -198,7 +198,7 @@ export function ActivityPage() {
           aria-label="Time range"
           value={range}
           onChange={(e) => pickRange(e.target.value as typeof range)}
-          className="h-8 rounded-[var(--radius-control)] border border-border bg-bg px-2 text-[12.5px]"
+          className="h-8 rounded-[var(--radius-control)] border border-border-control bg-bg px-2 text-[12.5px]"
         >
           {RANGES.map((r) => (
             <option key={r.id} value={r.id}>

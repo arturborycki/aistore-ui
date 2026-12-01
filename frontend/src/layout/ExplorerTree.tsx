@@ -429,7 +429,7 @@ export function ExplorerTree({ cluster }: { cluster: string }) {
             onChange={(e) => setFilter(e.target.value)}
             placeholder="Filter warehouses"
             aria-label="Filter warehouses"
-            className="h-7 w-full rounded-[var(--radius-control)] border border-border bg-bg pl-7 pr-2 text-[12.5px] placeholder:text-subtle focus:border-accent focus:outline-none"
+            className="h-7 w-full rounded-[var(--radius-control)] border border-border-control bg-bg pl-7 pr-2 text-[12.5px] placeholder:text-subtle focus:border-accent focus:outline-none"
           />
         </div>
       </div>

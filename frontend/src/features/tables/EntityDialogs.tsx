@@ -70,7 +70,7 @@ export function RenameDialog({
                 id="rename-ns"
                 value={target}
                 onChange={(e) => setTarget(e.target.value)}
-                className="h-8 rounded-[var(--radius-control)] border border-border bg-bg px-2 font-mono text-[12.5px]"
+                className="h-8 rounded-[var(--radius-control)] border border-border-control bg-bg px-2 font-mono text-[12.5px]"
                 disabled={nss.isPending}
               >
                 {nss.options.map((o) => (

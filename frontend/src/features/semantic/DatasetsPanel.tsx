@@ -41,7 +41,7 @@ import {
 import { AIContextEditor } from './AIContextEditor'
 
 const cellInput =
-  'h-7 w-full rounded-[var(--radius-control)] border border-transparent bg-transparent px-1.5 text-[12.5px] hover:border-border focus:border-accent focus:outline-none'
+  'h-7 w-full rounded-[var(--radius-control)] border border-border-control bg-transparent px-1.5 text-[12.5px] hover:border-muted focus:border-accent focus:outline-none'
 
 /** Names are committed on blur so a rename cascades once, not per keystroke. */
 function NameInput({ value, onCommit, label, taken, className }: { value: string; onCommit: (v: string) => void; label: string; taken: string[]; className?: string }) {
@@ -116,7 +116,7 @@ function FieldRow({
             aria-label={`Datatype of ${f.name}`}
             value={f.datatype ?? ''}
             onChange={(e) => onChange({ ...f, datatype: (e.target.value || undefined) as Datatype | undefined })}
-            className="h-7 rounded-[var(--radius-control)] border border-border bg-bg px-1 text-[12px]"
+            className="h-7 rounded-[var(--radius-control)] border border-border-control bg-bg px-1 text-[12px]"
           >
             <option value="">—</option>
             {DATATYPES.map((t) => (
@@ -353,7 +353,7 @@ function AddTablesDialog({ cluster, wh, ns, model, open, onOpenChange, onAdd }: 
                   setPickNs(e.target.value)
                   setPicked([])
                 }}
-                className="h-8 rounded-[var(--radius-control)] border border-border bg-bg px-2 font-mono text-[12.5px]"
+                className="h-8 rounded-[var(--radius-control)] border border-border-control bg-bg px-2 font-mono text-[12.5px]"
               >
                 {nss.options.map((n) => (
                   <option key={n.join('\u001f')} value={n.join('\u001f')}>

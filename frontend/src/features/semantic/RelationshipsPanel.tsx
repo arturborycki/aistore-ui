@@ -78,7 +78,7 @@ function ColumnsPicker({ fields, value, onChange, label }: { fields: string[]; v
             aria-label={`${label} ${i + 1}`}
             value={c}
             onChange={(e) => onChange(value.map((x, j) => (j === i ? e.target.value : x)))}
-            className="h-8 flex-1 rounded-[var(--radius-control)] border border-border bg-bg px-2 font-mono text-[12.5px]"
+            className="h-8 flex-1 rounded-[var(--radius-control)] border border-border-control bg-bg px-2 font-mono text-[12.5px]"
           >
             {!fields.includes(c) && <option value={c}>{c || '—'}</option>}
             {fields.map((f) => (
@@ -110,7 +110,7 @@ function RelationshipDialog({ model, value, onSave, onOpenChange }: { model: Oss
             <div className="flex flex-col gap-2">
               <Field label="From (many side)">
                 {(p) => (
-                  <select {...p} value={r.from} onChange={(e) => setR({ ...r, from: e.target.value, from_columns: r.to_columns.map(() => '') })} className="h-8 rounded-[var(--radius-control)] border border-border bg-bg px-2 font-mono text-[12.5px]">
+                  <select {...p} value={r.from} onChange={(e) => setR({ ...r, from: e.target.value, from_columns: r.to_columns.map(() => '') })} className="h-8 rounded-[var(--radius-control)] border border-border-control bg-bg px-2 font-mono text-[12.5px]">
                     {model.datasets.map((d) => (
                       <option key={d.name}>{d.name}</option>
                     ))}
@@ -130,7 +130,7 @@ function RelationshipDialog({ model, value, onSave, onOpenChange }: { model: Oss
                       const pk = keyOf(e.target.value)
                       setR({ ...r, to: e.target.value, to_columns: pk.length ? pk : [''], from_columns: (pk.length ? pk : ['']).map((c, i) => r.from_columns[i] ?? (fieldsOf(r.from).includes(c) ? c : '')) })
                     }}
-                    className="h-8 rounded-[var(--radius-control)] border border-border bg-bg px-2 font-mono text-[12.5px]"
+                    className="h-8 rounded-[var(--radius-control)] border border-border-control bg-bg px-2 font-mono text-[12.5px]"
                   >
                     {model.datasets.map((d) => (
                       <option key={d.name}>{d.name}</option>
@@ -156,7 +156,7 @@ function RelationshipDialog({ model, value, onSave, onOpenChange }: { model: Oss
                   const c = e.target.value as Cardinality
                   setR({ ...r, cardinality: c === 'ManyToOne' ? undefined : c })
                 }}
-                className="h-8 w-56 rounded-[var(--radius-control)] border border-border bg-bg px-2 text-[12.5px]"
+                className="h-8 w-56 rounded-[var(--radius-control)] border border-border-control bg-bg px-2 text-[12.5px]"
               >
                 {CARDINALITIES.map((c) => (
                   <option key={c} value={c}>

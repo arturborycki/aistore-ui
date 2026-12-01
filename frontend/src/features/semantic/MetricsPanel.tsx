@@ -133,7 +133,7 @@ function MetricEditor({ model, metric, onChange, onRemove, serverProblems }: { m
         </Field>
         <Field label="Datatype">
           {(p) => (
-            <select {...p} value={metric.datatype ?? ''} onChange={(e) => onChange({ ...metric, datatype: (e.target.value || undefined) as Datatype | undefined })} className="h-8 rounded-[var(--radius-control)] border border-border bg-bg px-2 text-[12.5px]">
+            <select {...p} value={metric.datatype ?? ''} onChange={(e) => onChange({ ...metric, datatype: (e.target.value || undefined) as Datatype | undefined })} className="h-8 rounded-[var(--radius-control)] border border-border-control bg-bg px-2 text-[12.5px]">
               <option value="">—</option>
               {DATATYPES.map((t) => (
                 <option key={t}>{t}</option>
@@ -162,7 +162,7 @@ function MetricEditor({ model, metric, onChange, onRemove, serverProblems }: { m
                 aria-label={`Dialect ${i + 1}`}
                 value={d.dialect}
                 onChange={(e) => setOthers((xs) => xs.map((x) => (x === d ? { ...x, dialect: e.target.value } : x)))}
-                className="h-8 rounded-[var(--radius-control)] border border-border bg-bg px-2 text-[12px]"
+                className="h-8 rounded-[var(--radius-control)] border border-border-control bg-bg px-2 text-[12px]"
               >
                 {DATALECTS_EXTRA.map((x) => (
                   <option key={x}>{x}</option>

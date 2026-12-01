@@ -2,8 +2,8 @@ import { forwardRef, useId, type InputHTMLAttributes, type ReactNode, type Texta
 import { cn } from '@/lib/cn'
 
 const base =
-  'w-full rounded-[var(--radius-control)] border border-border bg-bg px-2.5 text-[13px] text-fg placeholder:text-subtle ' +
-  'transition-colors hover:border-border-strong focus:border-accent focus:outline-none focus:ring-2 focus:ring-ring/40 ' +
+  'w-full rounded-[var(--radius-control)] border border-border-control bg-bg px-2.5 text-[13px] text-fg placeholder:text-subtle ' +
+  'transition-colors hover:border-muted focus:border-accent focus:outline-none focus:ring-2 focus:ring-ring/40 ' +
   'disabled:opacity-60 aria-[invalid=true]:border-danger aria-[invalid=true]:focus:ring-danger/30'
 
 export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement>>(({ className, ...props }, ref) => (
