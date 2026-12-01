@@ -6,7 +6,7 @@ import { Field, Input, Textarea } from '@/components/ui/input'
 import { Card, CardHeader } from '@/components/ui/layout'
 import { EmptyState } from '@/components/ui/states'
 import { cn } from '@/lib/cn'
-import { completions, DATATYPES, DIALECTS, metricProblems, sqlOf, uniqueName, withSql, type Datatype, type OMetric, type OssieModel, type Problem } from '@/lib/ossie'
+import { completions, DATATYPES, DIALECTS, metricProblems, otherDialects, sqlOf, uniqueName, withOtherDialects, withSql, type Datatype, type DialectExpression, type OMetric, type OssieModel, type Problem } from '@/lib/ossie'
 
 const DATALECTS_EXTRA = DIALECTS.filter((d) => d !== 'ANSI_SQL')
 import { AIContextEditor } from './AIContextEditor'
@@ -97,7 +97,9 @@ export function SqlEditor({ model, value, onChange, label }: { model: OssieModel
 function MetricEditor({ model, metric, onChange, onRemove, serverProblems }: { model: OssieModel; metric: OMetric; onChange: (m: OMetric) => void; onRemove: () => void; serverProblems: Problem[] }) {
   const sql = sqlOf(metric.expression)
   const live = metricProblems(model, sql)
-  const others = metric.expression.dialects.filter((d) => d.dialect !== 'ANSI_SQL')
+  const others = otherDialects(metric.expression)
+  const setOthers = (f: (ds: DialectExpression[]) => DialectExpression[]) => onChange({ ...metric, expression: withOtherDialects(metric.expression, f(others)) })
+  const portable = metric.expression.sql != null || !(metric.expression.nonportable_dialects ?? []).length
   // The editor stays mounted when the selection moves to another metric (e.g.
   // after a removal), so follow the name it shows.
   const [nameText, setNameText] = useState(metric.name)
@@ -143,7 +145,7 @@ function MetricEditor({ model, metric, onChange, onRemove, serverProblems }: { m
           <Field label="Description">{(p) => <Textarea {...p} rows={2} value={metric.description ?? ''} onChange={(e) => onChange({ ...metric, description: e.target.value || undefined })} />}</Field>
         </div>
         <div className="flex flex-col gap-1.5 md:col-span-2">
-          <span className="text-[12px] font-medium">Expression (ANSI SQL)</span>
+          <span className="text-[12px] font-medium">{portable ? 'Expression (SQL)' : 'Expression (ANSI SQL)'}</span>
           <SqlEditor model={model} label={`Expression of ${metric.name}`} value={sql} onChange={(v) => onChange({ ...metric, expression: withSql(metric.expression, v) })} />
           <p className="text-[11.5px] text-muted">Reference fields as dataset.field. Type a dataset name and a dot for its fields.</p>
           {[...live, ...serverProblems.map((p) => p.message)].filter((v, i, a) => a.indexOf(v) === i).map((m) => (
@@ -159,7 +161,7 @@ function MetricEditor({ model, metric, onChange, onRemove, serverProblems }: { m
               <select
                 aria-label={`Dialect ${i + 1}`}
                 value={d.dialect}
-                onChange={(e) => onChange({ ...metric, expression: { dialects: metric.expression.dialects.map((x) => (x === d ? { ...x, dialect: e.target.value } : x)) } })}
+                onChange={(e) => setOthers((xs) => xs.map((x) => (x === d ? { ...x, dialect: e.target.value } : x)))}
                 className="h-8 rounded-[var(--radius-control)] border border-border bg-bg px-2 text-[12px]"
               >
                 {DATALECTS_EXTRA.map((x) => (
@@ -172,9 +174,9 @@ function MetricEditor({ model, metric, onChange, onRemove, serverProblems }: { m
                 value={d.expression}
                 spellCheck={false}
                 className="font-mono text-[12.5px]"
-                onChange={(e) => onChange({ ...metric, expression: { dialects: metric.expression.dialects.map((x) => (x === d ? { ...x, expression: e.target.value } : x)) } })}
+                onChange={(e) => setOthers((xs) => xs.map((x) => (x === d ? { ...x, expression: e.target.value } : x)))}
               />
-              <Button size="icon-sm" variant="ghost" aria-label={`Remove ${d.dialect} expression`} onClick={() => onChange({ ...metric, expression: { dialects: metric.expression.dialects.filter((x) => x !== d) } })}>
+              <Button size="icon-sm" variant="ghost" aria-label={`Remove ${d.dialect} expression`} onClick={() => setOthers((xs) => xs.filter((x) => x !== d))}>
                 <Trash2 />
               </Button>
             </div>
@@ -184,9 +186,9 @@ function MetricEditor({ model, metric, onChange, onRemove, serverProblems }: { m
               size="sm"
               variant="ghost"
               onClick={() => {
-                const used = new Set(metric.expression.dialects.map((d) => d.dialect))
+                const used = new Set((metric.expression.nonportable_dialects ?? []).map((d) => d.dialect))
                 const next = DATALECTS_EXTRA.find((d) => !used.has(d))
-                if (next) onChange({ ...metric, expression: { dialects: [...metric.expression.dialects, { dialect: next, expression: sql }] } })
+                if (next) setOthers((xs) => [...xs, { dialect: next, expression: sql }])
               }}
             >
               <Plus /> Add dialect
@@ -210,7 +212,9 @@ export function MetricsPanel({ model, setDraft, problems, selected, onSelect }: 
     setMetrics((m) => [...m, { name, expression: withSql(undefined, '') }])
     onSelect(metrics.length)
   }
+  const scoped = model.datasets.flatMap((d) => (d.metrics ?? []).map((m) => ({ dataset: d.name, metric: m })))
   return (
+    <div className="flex flex-col gap-4">
     <div className="grid gap-4 lg:grid-cols-[260px_minmax(0,1fr)]">
       <Card className="self-start">
         <CardHeader
@@ -250,6 +254,23 @@ export function MetricsPanel({ model, setDraft, problems, selected, onSelect }: 
         <EmptyState icon={<Sigma />} title="No metrics yet" action={<Button onClick={add}><Plus /> Add metric</Button>}>
           Metrics are aggregates such as SUM(orders.amount), and may combine datasets.
         </EmptyState>
+      )}
+    </div>
+      {scoped.length > 0 && (
+        <Card>
+          <CardHeader title={`Dataset metrics (${scoped.length})`} description="Metrics that belong to one dataset and use its fields by plain name. Edit them in the YAML tab; model metrics can use them as AGG(dataset.metric)." />
+          <ul className="divide-y divide-border" aria-label="Dataset metrics">
+            {scoped.map(({ dataset, metric }) => (
+              <li key={`${dataset}.${metric.name}`} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-4 py-2 text-[12.5px]">
+                <span className="font-mono">
+                  {dataset}.{metric.name}
+                </span>
+                <code className="min-w-0 break-all font-mono text-[12px] text-muted">{sqlOf(metric.expression)}</code>
+                {metric.description && <span className="w-full text-[12px] text-muted">{metric.description}</span>}
+              </li>
+            ))}
+          </ul>
+        </Card>
       )}
     </div>
   )

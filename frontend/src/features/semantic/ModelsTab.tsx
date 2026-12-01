@@ -14,7 +14,7 @@ import { Checkbox } from '@/components/ui/switch'
 import { Tooltip } from '@/components/ui/tooltip'
 import { listAllTables } from '@/lib/catalog'
 import { formatDateTime, formatRelative } from '@/lib/format'
-import { MODEL_NAME_RE, ModelError, ossie, semanticKeys, type ModelSummary, type Problem } from '@/lib/ossie'
+import { MODEL_NAME_RE, ModelError, ossie, semanticKeys, SPEC_VERSION, type ModelSummary, type Problem } from '@/lib/ossie'
 import type { Namespace } from '@/lib/namespace'
 import { paths } from '@/layout/paths'
 import { ProblemList } from './ProblemList'
@@ -203,7 +203,7 @@ export function ImportModelDialog({ cluster, wh, ns, open, onOpenChange }: { clu
             <NameField value={name} onChange={setName} />
             <Field label="Document">
               {(p) => (
-                <Textarea {...p} value={raw} onChange={(e) => setRaw(e.target.value)} rows={12} spellCheck={false} className="font-mono text-[12px]" placeholder={'version: "0.2.0.dev0"\nname: …\ndatasets:\n  - name: …'} />
+                <Textarea {...p} value={raw} onChange={(e) => setRaw(e.target.value)} rows={12} spellCheck={false} className="font-mono text-[12px]" placeholder={`version: "${SPEC_VERSION}"\nname: …\ndatasets:\n  - name: …`} />
               )}
             </Field>
             <label className="flex items-center gap-2 text-[12.5px] text-muted">

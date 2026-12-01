@@ -132,6 +132,29 @@ semantic: { enabled: true, bucket: models, serving: { enabled: true, requestsPer
 	if resp, b := call("GET", idx.Models[0].URL, bob, "", nil); resp.StatusCode != 403 || resp.Header.Get("X-Aistor-Action") != "s3:GetObject" {
 		t.Fatalf("bob read: %d %s", resp.StatusCode, b)
 	}
+	// A 0.2.0.dev0 model is served as stored, or converted with ?spec=.
+	legacy := strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(string(y), "version: "+semantic.SpecVersion, "version: 0.2.0.dev0"), "name: retail", "name: legacy"), "nonportable_", "")
+	fake.Objects.Put("models", "shop/sales/legacy.ossie.yaml", []byte(legacy))
+	if resp, b := call("GET", "/ossie/v1/models/dev/shop/sales/legacy", alice, "", nil); resp.StatusCode != 200 || !strings.Contains(string(b), "version: 0.2.0.dev0") {
+		t.Fatalf("0.2 model: %d %s", resp.StatusCode, b)
+	}
+	resp, b = call("GET", "/ossie/v1/models/dev/shop/sales/legacy?spec=0.3.0.dev0", alice, "", nil)
+	if resp.StatusCode != 200 || !strings.Contains(string(b), "version: 0.3.0.dev0") || !strings.Contains(string(b), "35a2ea37e0d8") {
+		t.Fatalf("0.2 model as 0.3: %d %s", resp.StatusCode, b)
+	}
+	if r2, _ := call("GET", "/ossie/v1/models/dev/shop/sales/legacy?spec=0.3.0.dev0", alice, "", map[string]string{"If-None-Match": resp.Header.Get("ETag")}); r2.StatusCode != 304 {
+		t.Fatalf("conditional GET of a conversion: %d", r2.StatusCode)
+	}
+	if resp, _ := call("GET", "/ossie/v1/models/dev/shop/sales/legacy?spec=9.9", alice, "", nil); resp.StatusCode != 400 {
+		t.Fatalf("unknown spec: %d", resp.StatusCode)
+	}
+	if resp, b := call("GET", "/ossie/v1/schema?version=0.2.0.dev0", "", "", nil); resp.StatusCode != 200 || !strings.Contains(string(b), `"const": "0.2.0.dev0"`) {
+		t.Fatalf("0.2 schema: %d", resp.StatusCode)
+	}
+	if _, b := call("GET", "/ossie/v1/models", alice, "", nil); !strings.Contains(string(b), `"specVersion":"0.2.0.dev0"`) {
+		t.Fatalf("index lacks per-model versions: %s", b)
+	}
+
 	// Cross-origin browser requests are refused (DNS rebinding protection).
 	if resp, _ := call("GET", "/ossie/v1/models", alice, "", map[string]string{"Origin": "https://evil.example"}); resp.StatusCode != 403 {
 		t.Fatalf("foreign origin accepted: %d", resp.StatusCode)
@@ -163,6 +186,10 @@ semantic: { enabled: true, bucket: models, serving: { enabled: true, requestsPer
 	res := got["result"].(map[string]any)
 	if res["isError"] != false || !strings.Contains(res["content"].([]any)[0].(map[string]any)["text"].(string), "SUM(orders.amount)") {
 		t.Fatalf("get_model: %v", got)
+	}
+	conv := rpc(alice, `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"get_model","arguments":{"cluster":"dev","warehouse":"shop","namespace":["sales"],"model":"legacy","format":"json","spec":"0.3.0.dev0"}}}`)
+	if !strings.Contains(toJSON(conv["result"].(map[string]any)["structuredContent"]), `"version":"0.3.0.dev0"`) {
+		t.Fatalf("get_model with spec: %v", conv)
 	}
 	s := rpc(alice, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"search_semantics","arguments":{"query":"revenue"}}}`)
 	if !strings.Contains(toJSON(s["result"].(map[string]any)["structuredContent"]), `"kind":"metric"`) {

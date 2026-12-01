@@ -6,24 +6,36 @@
 import { api, buildQuery } from './api'
 import { encodeNamespace, type Namespace } from './namespace'
 
-export const SPEC_VERSION = '0.2.0.dev0'
+/** Ossie versions the server reads and writes, newest first. */
+export const SPEC_VERSIONS = ['0.3.0.dev0', '0.2.0.dev0'] as const
+export const SPEC_VERSION = SPEC_VERSIONS[0]
 export const VENDOR = 'AISTOR_CATALOG'
 export const DIALECTS = ['ANSI_SQL', 'SNOWFLAKE', 'DATABRICKS', 'BIGQUERY', 'OSSIE_SQL_2026', 'TABLEAU', 'MDX', 'DAX', 'MAQL', 'SIGMA', 'THOUGHTSPOT'] as const
 export const DATATYPES = ['String', 'Integer', 'Decimal', 'Float', 'Boolean', 'Date', 'Time', 'DateTime', 'DateTimeTz', 'Opaque'] as const
 export type Datatype = (typeof DATATYPES)[number]
+/** Relationship cardinality (0.3.0.dev0); absent means ManyToOne. */
+export const CARDINALITIES = ['ManyToOne', 'OneToOne', 'OneToMany'] as const
+export type Cardinality = (typeof CARDINALITIES)[number]
 
 export type AIContext = string | { instructions?: string; synonyms?: string[]; examples?: string[]; [k: string]: unknown }
 
+/**
+ * Models come from the server in one shape whatever their spec version (the
+ * 0.3.0.dev0 names); the server writes 0.2.0.dev0 documents in their own
+ * shape. Extension data is an object, or a string read from a 0.2 document.
+ */
 export interface Extension {
   vendor_name: string
-  data: string
+  data: Record<string, unknown> | string
 }
 export interface DialectExpression {
   dialect: string
   expression: string
 }
 export interface Expression {
-  dialects: DialectExpression[]
+  /** the portable expression (OSSIE_SQL_2026) */
+  sql?: string
+  nonportable_dialects?: DialectExpression[]
 }
 export interface OField {
   name: string
@@ -33,7 +45,7 @@ export interface OField {
   description?: string
   datatype?: Datatype
   ai_context?: AIContext
-  custom_extensions?: Extension[]
+  nonportable_extensions?: Extension[]
 }
 export interface ODataset {
   name: string
@@ -43,7 +55,9 @@ export interface ODataset {
   description?: string
   ai_context?: AIContext
   fields?: OField[]
-  custom_extensions?: Extension[]
+  /** dataset-scoped metrics: plain field names, or source.column */
+  metrics?: OMetric[]
+  nonportable_extensions?: Extension[]
 }
 export interface ORelationship {
   name: string
@@ -51,8 +65,9 @@ export interface ORelationship {
   to: string
   from_columns: string[]
   to_columns: string[]
+  cardinality?: Cardinality
   ai_context?: AIContext
-  custom_extensions?: Extension[]
+  nonportable_extensions?: Extension[]
 }
 export interface OMetric {
   name: string
@@ -60,7 +75,7 @@ export interface OMetric {
   description?: string
   datatype?: Datatype
   ai_context?: AIContext
-  custom_extensions?: Extension[]
+  nonportable_extensions?: Extension[]
 }
 export interface OssieModel {
   version: string
@@ -70,7 +85,7 @@ export interface OssieModel {
   datasets: ODataset[]
   relationships?: ORelationship[]
   metrics?: OMetric[]
-  custom_extensions?: Extension[]
+  nonportable_extensions?: Extension[]
 }
 
 export interface Problem {
@@ -240,15 +255,60 @@ export const semanticKeys = {
 
 export const MODEL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
 
-export function sqlOf(e: Expression | undefined): string {
-  if (!e) return ''
-  return (e.dialects.find((d) => d.dialect === 'ANSI_SQL') ?? e.dialects[0])?.expression ?? ''
+const SQL_DIALECTS = ['ANSI_SQL', 'OSSIE_SQL_2026', 'DATABRICKS', 'SNOWFLAKE', 'BIGQUERY']
+
+/** The SQL dialect sqlOf edits in place of sql (models written before sql existed), if any. */
+function editedDialect(e: Expression | undefined): string | undefined {
+  if (!e || e.sql != null) return undefined
+  const ds = e.nonportable_dialects ?? []
+  return SQL_DIALECTS.find((d) => ds.some((x) => x.dialect === d))
 }
 
-/** Sets the ANSI_SQL expression, keeping other dialects. */
+/**
+ * The expression the editor shows: the portable sql, or else (in models
+ * written before sql existed) the first SQL dialect, ANSI_SQL preferred.
+ */
+export function sqlOf(e: Expression | undefined): string {
+  if (!e) return ''
+  if (e.sql != null) return e.sql
+  const d = editedDialect(e)
+  return e.nonportable_dialects?.find((x) => x.dialect === d)?.expression ?? ''
+}
+
+/** Sets the expression sqlOf shows, keeping the other dialects. */
 export function withSql(e: Expression | undefined, sql: string): Expression {
-  const others = (e?.dialects ?? []).filter((d) => d.dialect !== 'ANSI_SQL')
-  return { dialects: [{ dialect: 'ANSI_SQL', expression: sql }, ...others] }
+  const d = editedDialect(e)
+  if (!d) return { ...e, sql }
+  return { ...e, nonportable_dialects: (e?.nonportable_dialects ?? []).map((x) => (x.dialect === d ? { ...x, expression: sql } : x)) }
+}
+
+/** Dialect expressions other than the one sqlOf shows. */
+export function otherDialects(e: Expression | undefined): DialectExpression[] {
+  const d = editedDialect(e)
+  return (e?.nonportable_dialects ?? []).filter((x) => x.dialect !== d)
+}
+
+/** Replaces the dialects otherDialects returns. */
+export function withOtherDialects(e: Expression | undefined, others: DialectExpression[]): Expression {
+  const d = editedDialect(e)
+  const all = [...(e?.nonportable_dialects ?? []).filter((x) => x.dialect === d), ...others]
+  const next: Expression = { ...e }
+  if (all.length) next.nonportable_dialects = all
+  else delete next.nonportable_dialects
+  return next
+}
+
+/** Every expression text (sql and dialects), for reference checks. */
+export function allExpressions(e: Expression | undefined): string[] {
+  if (!e) return []
+  return [...(e.sql != null ? [e.sql] : []), ...(e.nonportable_dialects ?? []).map((d) => d.expression)]
+}
+
+function mapExpression(e: Expression, f: (sql: string) => string): Expression {
+  const next: Expression = { ...e }
+  if (e.sql != null) next.sql = f(e.sql)
+  if (e.nonportable_dialects) next.nonportable_dialects = e.nonportable_dialects.map((d) => ({ ...d, expression: f(d.expression) }))
+  return next
 }
 
 export function aiObject(v: AIContext | undefined): Exclude<AIContext, string> {
@@ -290,6 +350,7 @@ export interface DatasetExt {
 function ext<T>(exts: Extension[] | undefined): T | undefined {
   const x = exts?.find((e) => e.vendor_name === VENDOR)
   if (!x) return undefined
+  if (typeof x.data !== 'string') return x.data as T
   try {
     return JSON.parse(x.data) as T
   } catch {
@@ -297,8 +358,8 @@ function ext<T>(exts: Extension[] | undefined): T | undefined {
   }
 }
 
-export const fieldExt = (f: OField) => ext<FieldExt>(f.custom_extensions)
-export const datasetExt = (d: ODataset) => ext<DatasetExt>(d.custom_extensions)
+export const fieldExt = (f: OField) => ext<FieldExt>(f.nonportable_extensions)
+export const datasetExt = (d: ODataset) => ext<DatasetExt>(d.nonportable_extensions)
 
 /** Effective time-dimension flag (the spec's default depends on the datatype). */
 export function isTime(f: OField): boolean {
@@ -567,10 +628,7 @@ export function replaceRefs(sql: string, f: (parts: string[]) => string[] | null
 }
 
 function mapMetricSql(m: OssieModel, f: (parts: string[]) => string[] | null): OMetric[] | undefined {
-  return m.metrics?.map((mt) => ({
-    ...mt,
-    expression: { dialects: mt.expression.dialects.map((d) => ({ ...d, expression: replaceRefs(d.expression, f) })) },
-  }))
+  return m.metrics?.map((mt) => ({ ...mt, expression: mapExpression(mt.expression, (sql) => replaceRefs(sql, f)) }))
 }
 
 /** Renames a dataset and every relationship and metric reference to it. */
@@ -612,7 +670,7 @@ export function renameField(m: OssieModel, ds: string, from: string, to: string)
 /** Metrics whose SQL references a dataset (or one of its fields). */
 export function metricsUsing(m: OssieModel, ds: string, field?: string): string[] {
   return (m.metrics ?? [])
-    .filter((mt) => mt.expression.dialects.some((d) => refs(d.expression).some((r) => r.parts.length >= 2 && r.parts[0] === ds && (!field || r.parts[1] === field))))
+    .filter((mt) => allExpressions(mt.expression).some((sql) => refs(sql).some((r) => r.parts.length >= 2 && r.parts[0] === ds && (!field || r.parts[1] === field))))
     .map((mt) => mt.name)
 }
 

@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
+  allExpressions,
   completions,
+  otherDialects,
+  sqlOf,
+  withOtherDialects,
   layoutDiagram,
   metricProblems,
   metricsUsing,
@@ -17,7 +21,7 @@ import {
   type OssieModel,
 } from './ossie'
 
-const f = (name: string, datatype?: string) => ({ name, expression: { dialects: [{ dialect: 'ANSI_SQL', expression: name }] }, datatype }) as never
+const f = (name: string, datatype?: string) => ({ name, expression: { sql: name }, datatype }) as never
 
 const model = (): OssieModel => ({
   version: '0.2.0.dev0',
@@ -28,12 +32,12 @@ const model = (): OssieModel => ({
     { name: 'regions', source: 'shop.crm.regions', primary_key: ['id'], fields: [f('id', 'Integer')] },
   ],
   relationships: [{ name: 'oc', from: 'orders', to: 'customers', from_columns: ['customer_id'], to_columns: ['customer_id'] }],
-  metrics: [{ name: 'revenue', expression: { dialects: [{ dialect: 'ANSI_SQL', expression: "SUM(orders.amount) + 0 -- orders.x\n + COUNT(DISTINCT customers.customer_id) + 'orders.amount'" }] } }],
+  metrics: [{ name: 'revenue', expression: { nonportable_dialects: [{ dialect: 'ANSI_SQL', expression: "SUM(orders.amount) + 0 -- orders.x\n + COUNT(DISTINCT customers.customer_id) + 'orders.amount'" }] } }],
 })
 
 describe('ossie references', () => {
   it('finds qualified references outside strings and comments', () => {
-    const got = refs(model().metrics![0].expression.dialects[0].expression).filter((r) => !r.call && r.parts.length > 1).map((r) => r.parts.join('.'))
+    const got = refs(model().metrics![0].expression.nonportable_dialects![0].expression).filter((r) => !r.call && r.parts.length > 1).map((r) => r.parts.join('.'))
     expect(got).toEqual(['orders.amount', 'customers.customer_id'])
   })
 
@@ -59,8 +63,8 @@ describe('cascading edits', () => {
   it('renames a dataset everywhere', () => {
     const m = renameDataset(model(), 'orders', 'sales')
     expect(m.relationships![0].from).toBe('sales')
-    expect(m.metrics![0].expression.dialects[0].expression).toContain('SUM(sales.amount)')
-    expect(m.metrics![0].expression.dialects[0].expression).toContain("'orders.amount'") // string literal untouched
+    expect(m.metrics![0].expression.nonportable_dialects![0].expression).toContain('SUM(sales.amount)')
+    expect(m.metrics![0].expression.nonportable_dialects![0].expression).toContain("'orders.amount'") // string literal untouched
   })
 
   it('renames a field in keys, joins and metrics', () => {
@@ -68,7 +72,7 @@ describe('cascading edits', () => {
     expect(m.datasets[1].primary_key).toEqual(['cust_id'])
     expect(m.relationships![0].to_columns).toEqual(['cust_id'])
     expect(m.relationships![0].from_columns).toEqual(['customer_id'])
-    expect(m.metrics![0].expression.dialects[0].expression).toContain('customers.cust_id')
+    expect(m.metrics![0].expression.nonportable_dialects![0].expression).toContain('customers.cust_id')
     expect(metricsUsing(m, 'customers', 'cust_id')).toEqual(['revenue'])
   })
 
@@ -78,9 +82,23 @@ describe('cascading edits', () => {
     expect(m.datasets[0].fields!.map((x) => x.name)).toEqual(['order_id', 'amount'])
   })
 
+  it('edits sql, or the ANSI_SQL dialect of older models, keeping the others', () => {
+    const legacy = { nonportable_dialects: [{ dialect: 'DAX', expression: 'd' }, { dialect: 'ANSI_SQL', expression: 'a' }] }
+    expect(sqlOf(legacy)).toBe('a')
+    expect(withSql(legacy, 'b').nonportable_dialects).toEqual([{ dialect: 'DAX', expression: 'd' }, { dialect: 'ANSI_SQL', expression: 'b' }])
+    expect(otherDialects(legacy)).toEqual([{ dialect: 'DAX', expression: 'd' }])
+    expect(withOtherDialects(legacy, []).nonportable_dialects).toEqual([{ dialect: 'ANSI_SQL', expression: 'a' }])
+    const portable = { sql: 's', nonportable_dialects: [{ dialect: 'ANSI_SQL', expression: 'a' }] }
+    expect(sqlOf(portable)).toBe('s')
+    expect(withSql(portable, 't')).toEqual({ sql: 't', nonportable_dialects: [{ dialect: 'ANSI_SQL', expression: 'a' }] })
+    expect(otherDialects(portable)).toHaveLength(1)
+    expect(withOtherDialects(portable, [])).toEqual({ sql: 's' })
+    expect(allExpressions(portable)).toEqual(['s', 'a'])
+  })
+
   it('keeps other dialects when editing SQL and applies is_time defaults', () => {
-    const e = withSql({ dialects: [{ dialect: 'DAX', expression: 'x' }] }, 'a')
-    expect(e.dialects.map((d) => d.dialect)).toEqual(['ANSI_SQL', 'DAX'])
+    const e = withSql({ nonportable_dialects: [{ dialect: 'DAX', expression: 'x' }] }, 'a')
+    expect(e).toEqual({ sql: 'a', nonportable_dialects: [{ dialect: 'DAX', expression: 'x' }] })
     const ts = { name: 'ts', expression: e, datatype: 'DateTime' as const }
     expect(isTime(ts)).toBe(true)
     expect(withTime(ts, true).dimension).toBeUndefined()

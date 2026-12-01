@@ -6,7 +6,9 @@ import { Field, Input } from '@/components/ui/input'
 import { Card, CardHeader } from '@/components/ui/layout'
 import { EmptyState } from '@/components/ui/states'
 import { cn } from '@/lib/cn'
-import { layoutDiagram, suggestRelationships, uniqueName, type ORelationship, type OssieModel, type Problem } from '@/lib/ossie'
+import { CARDINALITIES, layoutDiagram, SPEC_VERSION, suggestRelationships, uniqueName, type Cardinality, type ORelationship, type OssieModel, type Problem } from '@/lib/ossie'
+
+const CARDINALITY_LABEL: Record<Cardinality, string> = { ManyToOne: 'Many to one (default)', OneToOne: 'One to one', OneToMany: 'One to many' }
 import { AIContextEditor } from './AIContextEditor'
 
 /** Datasets as boxes (key columns listed), relationships as many→one arrows. */
@@ -144,6 +146,26 @@ function RelationshipDialog({ model, value, onSave, onOpenChange }: { model: Oss
               <Plus /> Add column pair (composite key)
             </Button>
           </div>
+          <Field label="Cardinality" hint={model.version === SPEC_VERSION ? 'How many rows match on each side. Informational: it does not change how tools join.' : `Needs Ossie ${SPEC_VERSION}; upgrade the model on the Overview tab.`}>
+            {(p) => (
+              <select
+                {...p}
+                value={r.cardinality ?? 'ManyToOne'}
+                disabled={model.version !== SPEC_VERSION && !r.cardinality}
+                onChange={(e) => {
+                  const c = e.target.value as Cardinality
+                  setR({ ...r, cardinality: c === 'ManyToOne' ? undefined : c })
+                }}
+                className="h-8 w-56 rounded-[var(--radius-control)] border border-border bg-bg px-2 text-[12.5px]"
+              >
+                {CARDINALITIES.map((c) => (
+                  <option key={c} value={c}>
+                    {CARDINALITY_LABEL[c]}
+                  </option>
+                ))}
+              </select>
+            )}
+          </Field>
           <AIContextEditor subject={r.name || 'this relationship'} value={r.ai_context} onChange={(v) => setR({ ...r, ai_context: v })} examples={false} />
         </DialogBody>
         <DialogFooter>
@@ -232,6 +254,7 @@ export function RelationshipsPanel({ model, setDraft, problems }: { model: Ossie
                   <tr key={i} className={cn('border-t border-border', p && 'bg-warning-subtle/50')} onMouseEnter={() => setHighlight(i)} onMouseLeave={() => setHighlight(undefined)}>
                     <td className="px-4 py-2 font-mono">
                       {r.name}
+                      {r.cardinality && r.cardinality !== 'ManyToOne' && <span className="ml-2 font-sans text-[11.5px] text-muted">{CARDINALITY_LABEL[r.cardinality].toLowerCase()}</span>}
                       {p && <div className="font-sans text-[11.5px] text-warning">{p.message}</div>}
                     </td>
                     <td className="px-2 font-mono">

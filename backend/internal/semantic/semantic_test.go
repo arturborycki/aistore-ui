@@ -47,7 +47,13 @@ func TestSchemaAndSafetyChecks(t *testing.T) {
 		"missing datasets":   "version: \"0.2.0.dev0\"\nname: x\n",
 		"wrong version":      "version: \"0.1.1\"\nname: x\ndatasets: [{name: a, source: a.b.c}]\n",
 		"unknown key":        "version: \"0.2.0.dev0\"\nname: x\nowner: me\ndatasets: [{name: a, source: a.b.c}]\n",
-		"bad dialect":        "version: \"0.2.0.dev0\"\nname: x\ndatasets: [{name: a, source: a.b.c, fields: [{name: f, expression: {dialects: [{dialect: SPARK, expression: f}]}}]}]\n",
+		"empty dialect":      "version: \"0.2.0.dev0\"\nname: x\ndatasets: [{name: a, source: a.b.c, fields: [{name: f, expression: {dialects: [{dialect: \"\", expression: f}]}}]}]\n",
+		"0.2 names in 0.3":   "version: \"0.3.0.dev0\"\nname: x\ndatasets: [{name: a, source: a.b.c, fields: [{name: f, expression: {dialects: [{dialect: ANSI_SQL, expression: f}]}}]}]\n",
+		"0.3 names in 0.2":   "version: \"0.2.0.dev0\"\nname: x\ndatasets: [{name: a, source: a.b.c, nonportable_extensions: [{vendor_name: v, data: {}}]}]\n",
+		"string data in 0.3": "version: \"0.3.0.dev0\"\nname: x\ndatasets: [{name: a, source: a.b.c, nonportable_extensions: [{vendor_name: v, data: \"{}\"}]}]\n",
+		"bad cardinality":    "version: \"0.3.0.dev0\"\nname: x\ndatasets: [{name: a, source: a.b.c}]\nrelationships: [{name: r, from: a, to: a, from_columns: [x], to_columns: [y], cardinality: ManyToMany}]\n",
+		"repeated key field": "version: \"0.3.0.dev0\"\nname: x\ndatasets: [{name: a, source: a.b.c, primary_key: [x, x]}]\n",
+		"0.1 document":       "version: \"0.1.1\"\nsemantic_model: [{name: x, datasets: [{name: a, source: a.b.c}]}]\n",
 		"numeric version":    "version: 0.2\nname: x\ndatasets: [{name: a, source: a.b.c}]\n",
 		"bad datatype":       "version: \"0.2.0.dev0\"\nname: x\ndatasets: [{name: a, source: a.b.c, fields: [{name: f, datatype: Text, expression: {dialects: [{dialect: ANSI_SQL, expression: f}]}}]}]\n",
 		"empty dialect list": "version: \"0.2.0.dev0\"\nname: x\ndatasets: [{name: a, source: a.b.c, fields: [{name: f, expression: {dialects: []}}]}]\n",
@@ -146,7 +152,7 @@ func TestGenerateAndValidate(t *testing.T) {
 	if strings.Join(names, " ") != "order_id:Integer customer_id:Integer ts:DateTimeTz amount:Decimal shipping_city:String tags:Opaque" {
 		t.Fatalf("fields: %v", names)
 	}
-	if e := d.Field("shipping_city").Expression.Dialects[0].Expression; e != "shipping.city" {
+	if e := d.Field("shipping_city").Expression.Portable; e != "shipping.city" {
 		t.Fatalf("struct leaf expression: %s", e)
 	}
 	m.Relationships = []Relationship{{Name: "orders_customer", From: "orders", To: "customers", FromColumns: []string{"customer_id"}, ToColumns: []string{"customer_id"}}}
@@ -172,7 +178,7 @@ func TestGenerateAndValidate(t *testing.T) {
 		}
 	}
 	all := strings.Join(msgs, "\n")
-	for _, want := range []string{`metric name "revenue" is already used`, `orders has no field "amt"`, `unknown dataset "nope"`, "missing )", `no dataset named "ghost"`, "same number of columns", `field name "ORDER_ID" is already used`} {
+	for _, want := range []string{`metric name "revenue" is already used`, `orders has no field or metric "amt"`, `unknown dataset "nope"`, "missing )", `no dataset named "ghost"`, "same number of columns", `field name "ORDER_ID" is already used`} {
 		if !strings.Contains(all, want) {
 			t.Errorf("missing error %q in:\n%s", want, all)
 		}
@@ -217,7 +223,7 @@ func TestDriftDetectionAndFixes(t *testing.T) {
 	if d.Field("ts") != nil || d.Field("channel") == nil {
 		t.Fatalf("fields not fixed: %+v", d.Fields)
 	}
-	if e := d.Field("amount").Expression.Dialects[0].Expression; e != "total" {
+	if e := d.Field("amount").Expression.Portable; e != "total" {
 		t.Fatalf("rename not applied: %s", e)
 	}
 	if d.Field("customer_id").Datatype != "String" || strings.Join(d.PrimaryKey, ",") != "order_id,customer_id" {

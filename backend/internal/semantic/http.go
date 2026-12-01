@@ -34,6 +34,14 @@ func NewAPI(cfg config.Semantic, deps *catalog.Deps, editor func(*http.Request) 
 	return &API{Cfg: cfg, Deps: deps, Store: &Store{Bucket: cfg.Bucket, Deps: deps}, Editor: editor}
 }
 
+// newVersion is the spec version of new models.
+func (a *API) newVersion() string {
+	if Supported(a.Cfg.SpecVersion) {
+		return a.Cfg.SpecVersion
+	}
+	return SpecVersion
+}
+
 func (a *API) limits() Limits {
 	l := DefaultLimits
 	l.MaxBytes = a.Cfg.MaxModelBytes
@@ -178,11 +186,13 @@ func (a *API) readModel(w http.ResponseWriter, req *http.Request) (*Model, []Pro
 	ct, _, _ := mime.ParseMediaType(req.Header.Get("Content-Type"))
 	switch ct {
 	case "application/json":
+		// {"model": …} is the model as the UI holds it (the internal shape);
+		// anything else is an Ossie document.
 		var env struct {
 			Model json.RawMessage `json:"model"`
 		}
 		if json.Unmarshal(raw, &env) == nil && len(env.Model) > 0 {
-			raw = env.Model
+			return ParseModelJSON(env.Model, a.limits())
 		}
 	case "application/yaml", "application/x-yaml", "text/yaml":
 	default:
@@ -401,7 +411,10 @@ func (a *API) handleCreate(w http.ResponseWriter, req *http.Request) {
 		m = parsed
 	}
 	if m == nil {
-		m = &Model{Version: SpecVersion, Name: body.Name, Description: body.Description}
+		m = &Model{Version: a.newVersion(), Name: body.Name, Description: body.Description}
+	}
+	if m.Version == "" {
+		m.Version = a.newVersion()
 	}
 	m.Name = body.Name
 	r := a.newResolver(req, t.cluster, t.client)
@@ -443,9 +456,16 @@ func (a *API) handlePut(w http.ResponseWriter, req *http.Request) {
 	a.save(w, req, t, m, ifMatch, http.StatusOK, "SaveSemanticModel")
 }
 
-// save validates, canonicalizes and writes a model.
+// save validates, canonicalizes and writes a model, in the spec version it
+// declares (a model keeps its version until someone upgrades it).
 func (a *API) save(w http.ResponseWriter, req *http.Request, t *target, m *Model, ifMatch string, okStatus int, op string) {
-	m.Version = SpecVersion
+	if m.Version == "" {
+		m.Version = a.newVersion()
+	}
+	if !Supported(m.Version) {
+		a.writeErr(w, badRequest(fmt.Sprintf("version must be one of %s", strings.Join(SupportedVersions, ", "))))
+		return
+	}
 	b, err := MarshalYAML(m)
 	if err != nil {
 		a.writeErr(w, err)
@@ -584,6 +604,9 @@ func (a *API) handleRender(w http.ResponseWriter, req *http.Request) {
 	if err := json.NewDecoder(io.LimitReader(req.Body, int64(a.Cfg.MaxModelBytes)*2)).Decode(&body); err != nil || body.Model == nil {
 		a.writeErr(w, badRequest("send {model: {...}}"))
 		return
+	}
+	if body.Model.Version == "" {
+		body.Model.Version = a.newVersion()
 	}
 	b, err := MarshalYAML(body.Model)
 	if err != nil {
@@ -785,8 +808,11 @@ func (a *API) handleUsage(w http.ResponseWriter, req *http.Request) {
 					u.Relationships = append(u.Relationships, r.Name)
 				}
 			}
+			for _, mt := range d.Metrics {
+				u.Metrics = append(u.Metrics, mt.Name)
+			}
 			for _, mt := range s.Model.Metrics {
-				for _, de := range mt.Expression.Dialects {
+				for _, de := range mt.Expression.All() {
 					uses := false
 					for _, r := range Refs(de.Expression) {
 						if len(r.Parts) >= 2 && r.Parts[0] == d.Name {
@@ -865,6 +891,12 @@ func SearchModels(models []scanned, q string, limit int) []SearchHit {
 				h := base
 				h.Kind, h.Name, h.Dataset = "field", f.Name, d.Name
 				r, mt, ok := matchText(q, f.Name, append([]string{f.Description}, Synonyms(f.AIContext)...)...)
+				add(h, r, mt, ok)
+			}
+			for _, x := range d.Metrics {
+				h := base
+				h.Kind, h.Name, h.Dataset = "metric", x.Name, d.Name
+				r, mt, ok := matchText(q, x.Name, append([]string{x.Description}, Synonyms(x.AIContext)...)...)
 				add(h, r, mt, ok)
 			}
 		}

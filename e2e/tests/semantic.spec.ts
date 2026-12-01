@@ -122,7 +122,7 @@ test('relationships from suggestions, metrics with autocomplete, YAML and histor
   await toast(page, /Saved retail/)
   await page.getByRole('button', { name: 'YAML', exact: true }).click()
   const yaml = page.getByLabel('Model YAML')
-  await expect(yaml).toContainText('version: 0.2.0.dev0')
+  await expect(yaml).toContainText('version: 0.3.0.dev0')
   await expect(yaml).toContainText('name: revenue')
   await expect(yaml).toContainText('vendor_name: AISTOR_CATALOG')
 
@@ -188,7 +188,7 @@ test('table Semantics tab, schema evolution warning and catalog sync', async ({ 
   await expect(page.getByText('Column amount was renamed to total.')).toBeVisible()
   await shot(page, '34-semantic-sync')
   await page.getByRole('button', { name: /Apply 1 fix/ }).click()
-  await expect(page.getByLabel('Changes since the saved version')).toContainText('expression: total')
+  await expect(page.getByLabel('Changes since the saved version')).toContainText('sql: total')
   await page.getByRole('button', { name: 'Save model' }).click()
   await toast(page, /Saved retail/)
   await page.getByRole('tab', { name: /^Catalog sync/ }).click()
@@ -220,6 +220,27 @@ test('semantic search, import, download and accessibility', async ({ page }) => 
   await expect(page).toHaveURL(/\/m\/copy/)
   await page.goto(`${NS}?tab=semantic`)
   await expect(page.getByRole('link', { name: 'copy' })).toBeVisible()
+  // A 0.2.0.dev0 document keeps its version until it is upgraded.
+  await page.getByRole('button', { name: 'Import YAML' }).click()
+  await dlg.getByLabel('Model name').fill('legacy')
+  await dlg
+    .getByLabel('Document')
+    .fill(
+      'version: "0.2.0.dev0"\nname: legacy\ndatasets:\n  - name: t\n    source: analytics.semantic_e2e.orders\n    custom_extensions: [{vendor_name: OTHER, data: \'{"k": 1}\'}]\n    fields: [{name: x, expression: {dialects: [{dialect: ANSI_SQL, expression: x}]}}]\n',
+    )
+  await dlg.getByRole('button', { name: 'Import' }).click()
+  await expect(page).toHaveURL(/\/m\/legacy/)
+  await page.getByRole('tab', { name: /^Overview/ }).click()
+  await expect(page.getByText('Apache Ossie 0.2.0.dev0')).toBeVisible()
+  await page.getByRole('button', { name: 'Upgrade to 0.3.0.dev0' }).click()
+  await page.getByRole('tab', { name: /^YAML/ }).click()
+  const changes = page.getByLabel('Changes since the saved version')
+  await expect(changes).toContainText('version: 0.3.0.dev0')
+  await expect(changes).toContainText('nonportable_extensions')
+  await page.getByRole('button', { name: 'Save model' }).click()
+  await toast(page, /Saved legacy/)
+  await page.goto(`${NS}?tab=semantic`)
+
   // Invalid documents are rejected with located problems.
   await page.getByRole('button', { name: 'Import YAML' }).click()
   await dlg.getByLabel('Model name').fill('broken')

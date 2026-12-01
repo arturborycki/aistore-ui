@@ -47,6 +47,9 @@ type Semantic struct {
 	CatalogAliases map[string]string `yaml:"catalogAliases"`
 	// MaxScan bounds how many model objects a search, usage check or index reads.
 	MaxScan int `yaml:"maxScan"`
+	// SpecVersion is the Apache Ossie version of new models: 0.3.0.dev0
+	// (default) or 0.2.0.dev0. Existing models keep the version they have.
+	SpecVersion string `yaml:"specVersion"`
 	// Serving exposes read-only /ossie/v1 and an MCP endpoint to tools and
 	// agents authenticating with OIDC bearer tokens.
 	Serving SemanticServing `yaml:"serving"`
@@ -412,6 +415,10 @@ func (c *Config) validate() error {
 		}
 		if c.Semantic.MaxModelBytes < 1024 || c.Semantic.MaxModelBytes > 16<<20 {
 			errs = append(errs, errors.New("semantic.maxModelBytes must be between 1 KiB and 16 MiB"))
+		}
+		// Keep in step with semantic.SupportedVersions.
+		if v := c.Semantic.SpecVersion; v != "" && v != "0.3.0.dev0" && v != "0.2.0.dev0" {
+			errs = append(errs, fmt.Errorf("semantic.specVersion must be 0.3.0.dev0 or 0.2.0.dev0, not %q", v))
 		}
 	}
 	if c.Semantic.Serving.Enabled {

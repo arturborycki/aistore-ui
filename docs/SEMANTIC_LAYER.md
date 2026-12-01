@@ -17,22 +17,27 @@ that BI tools, semantic layers and AI agents can consume.
 Interchange*, OSI) is a vendor-neutral specification for exchanging semantic
 models. The spec is in `core-spec/` of
 [apache/ossie](https://github.com/apache/ossie): `spec.md`, `spec.yaml` and
-`ossie-schema.json`. The current version is **`0.2.0.dev0`**; it is still
-pre-1.0 and changing.
+`ossie-schema.json`. The UI reads and writes **`0.3.0.dev0`** (the current
+development version, the default for new models) and **`0.2.0.dev0`** (which
+it replaces; upstream will not release 0.2.0). Neither is released, so each
+schema is pinned to an upstream commit (see §12). The table below uses the
+0.3.0.dev0 names; 0.2.0.dev0 calls `nonportable_extensions`
+`custom_extensions` and `nonportable_dialects` `dialects`, stores extension
+`data` as a string, and has no relationship `cardinality`.
 
 A model is one document:
 
 | Element | Key properties |
 |---|---|
-| **model** (top level) | `version`, `name`, `description`, `ai_context`, `datasets[]`, `relationships[]`, `metrics[]`, `custom_extensions[]` |
-| **dataset** (a logical table) | `name`, `source` (`db.schema.table` or a query), `primary_key[]`, `unique_keys[][]`, `description`, `ai_context`, `fields[]`, `custom_extensions[]` |
-| **field** (row-level attribute) | `name`, `expression.dialects[]` (required), `dimension.is_time`, `label`, `description`, `datatype`, `ai_context`, `custom_extensions[]` |
-| **relationship** (FK join) | `name`, `from` (many side), `to` (one side), `from_columns[]`, `to_columns[]`, `ai_context` |
+| **model** (top level) | `version`, `name`, `description`, `ai_context`, `datasets[]`, `relationships[]`, `metrics[]`, `nonportable_extensions[]` |
+| **dataset** (a logical table) | `name`, `source` (`db.schema.table` or a query), `primary_key[]`, `unique_keys[][]`, `description`, `ai_context`, `fields[]`, `metrics[]` (dataset-scoped), `nonportable_extensions[]` |
+| **field** (row-level attribute) | `name`, `expression` (required), `dimension.is_time`, `label`, `description`, `datatype`, `ai_context`, `nonportable_extensions[]` |
+| **relationship** (FK join) | `name`, `from`, `to`, `from_columns[]`, `to_columns[]`, `cardinality` (`ManyToOne` by default, `OneToOne`, `OneToMany`), `ai_context` |
 | **metric** (aggregate, may span datasets) | `name`, `expression.dialects[]`, `description`, `datatype`, `ai_context` |
-| **expression** | `dialects: [{dialect, expression}]`. `dialect` is one of `ANSI_SQL` (default), `SNOWFLAKE`, `DATABRICKS`, `BIGQUERY`, `TABLEAU`, `MDX`, `DAX`, `MAQL`, `SIGMA`, `THOUGHTSPOT`, `OSSIE_SQL_2026` |
+| **expression** | `sql` (portable, OSSIE_SQL_2026) and/or `nonportable_dialects: [{dialect, expression}]`, where `dialect` is any name (`ANSI_SQL`, `DAX`, …) |
 | **datatype** | `String`, `Integer`, `Decimal`, `Float`, `Boolean`, `Date`, `Time`, `DateTime`, `DateTimeTz`, `Opaque` |
 | **ai_context** | a string, or `{instructions, synonyms[], examples[], …}` |
-| **custom_extension** | `{vendor_name, data}` (`data` is an opaque string) |
+| **nonportable_extension** | `{vendor_name, data}` (`data` is an object) |
 
 What Ossie does **not** define matters for this design: storage, access control,
 versioning, and a serving API. It is an interchange format only.
@@ -97,7 +102,7 @@ semantic:
   enabled: true
   bucket: aistor-semantics        # created by the admin, with versioning enabled
   maxModelBytes: 1048576          # 1 MiB
-  specVersion: "0.2.0.dev0"       # the pinned schema the BFF validates against
+  specVersion: "0.3.0.dev0"       # version of new models (0.3.0.dev0 or 0.2.0.dev0)
   sourceFormat: "{warehouse}.{namespace}.{table}"   # how `source` is written (§4.2)
 ```
 
@@ -139,7 +144,7 @@ Example, generated from the seeded `analytics.sales.orders` table:
 
 ```yaml
 # yaml-language-server: $schema=https://…/ossie-schema.json
-version: "0.2.0.dev0"
+version: "0.3.0.dev0"
 name: retail
 description: Orders and customers for retail reporting
 ai_context:
@@ -152,28 +157,28 @@ datasets:
     ai_context: { synonyms: [purchases, sales orders] }
     fields:
       - name: order_id
-        expression: { dialects: [{ dialect: ANSI_SQL, expression: order_id }] }
+        expression: { sql: order_id }
         datatype: Integer
         description: Unique order identifier
-        custom_extensions:
+        nonportable_extensions:
           - vendor_name: AISTOR_CATALOG
-            data: '{"fieldId":1,"icebergType":"long"}'
+            data: { fieldId: 1, icebergType: long }
       - name: order_ts
-        expression: { dialects: [{ dialect: ANSI_SQL, expression: order_ts }] }
+        expression: { sql: order_ts }
         datatype: DateTimeTz
         dimension: { is_time: true }
-        custom_extensions:
-          - { vendor_name: AISTOR_CATALOG, data: '{"fieldId":3,"icebergType":"timestamptz"}' }
+        nonportable_extensions:
+          - { vendor_name: AISTOR_CATALOG, data: { fieldId: 3, icebergType: timestamptz } }
       - name: shipping_country
-        expression: { dialects: [{ dialect: ANSI_SQL, expression: shipping.country }] }
+        expression: { sql: shipping.country }
         datatype: String
         label: filter
         ai_context: { synonyms: [destination country] }
-        custom_extensions:
-          - { vendor_name: AISTOR_CATALOG, data: '{"fieldId":9,"icebergType":"string"}' }
-    custom_extensions:
+        nonportable_extensions:
+          - { vendor_name: AISTOR_CATALOG, data: { fieldId: 9, icebergType: string } }
+    nonportable_extensions:
       - vendor_name: AISTOR_CATALOG
-        data: '{"tableUuid":"4f0c…","warehouse":"analytics","namespace":["sales"],"table":"orders","schemaId":2}'
+        data: { tableUuid: "4f0c…", warehouse: analytics, namespace: [sales], table: orders, schemaId: 2 }
 relationships:
   - name: orders_customer
     from: orders
@@ -185,9 +190,7 @@ metrics:
     description: Order amount minus returned amount
     datatype: Decimal
     expression:
-      dialects:
-        - dialect: ANSI_SQL
-          expression: SUM(orders.amount) - COALESCE(SUM(returns.amount), 0)
+      sql: SUM(orders.amount) - COALESCE(SUM(returns.amount), 0)
 ```
 
 ---
@@ -196,7 +199,7 @@ metrics:
 
 Ossie refers to columns by name, but in Iceberg a column can be renamed.
 Each generated element therefore carries a small, spec-compliant
-**`AISTOR_CATALOG` custom extension**:
+**`AISTOR_CATALOG` non-portable extension**:
 
 - datasets record `tableUuid`, `warehouse`, `namespace`, `table` and `schemaId`;
 - fields record `fieldId` and `icebergType`.
@@ -398,9 +401,8 @@ S1–S2 are useful on their own: documented tables, published as standard Ossie 
 
 ## 11. Open questions
 
-1. **Spec stability.** Ossie is at `0.2.0.dev0`. We pin one version, embed its
-   schema, and write `version` accordingly. Later we add a migration step when
-   the spec moves. Which version should v1 of this feature target?
+1. **Spec stability.** Ossie is pre-release (`0.3.0.dev0` replaced `0.2.0.dev0`).
+   Both are supported, each pinned to an upstream commit; see §12.
 2. **Model scope.** Per namespace (proposed), per warehouse, or free-form folders?
 3. **Conditional writes.** Confirm that the AIStor release in use honours
    `If-Match` / `If-None-Match` on `PutObject`. If not, fall back to comparing
@@ -431,4 +433,12 @@ S1–S2 are useful on their own: documented tables, published as standard Ossie 
 - **Two helper endpoints** keep previews exact: `POST /semantic/render` (canonical YAML of a draft, as `{"yaml": …}`) and `POST /semantic/parse` (YAML to model, for the YAML editor and repairs).
 - **Relationship suggestions** match a field to another dataset's single-column primary key by name (`customer_id`, or `id` ↔ `<dataset>_id`) and type.
 - **Not implemented (open question 6):** writing a pointer property into Iceberg tables. Usage is found by scanning models (`semantic.maxScan`), which is enough for the table Semantics tab and the schema-evolution warning.
-- **Upstream conformance:** the official `ossie-schema.json` and the TPC-DS example are vendored under `backend/internal/semantic/`. A unit test imports the example and checks that the canonical output round-trips.
+- **Spec versions (0.2.0.dev0 and 0.3.0.dev0):**
+  - Each document is validated against the schema of the version it declares. A 0.2.0.dev0 document passes if either the final 0.2.0.dev0 schema or the September 2026 one (used up to UI 0.2.1) accepts it. 0.1 documents (`semantic_model` lists) are refused with a hint.
+  - The server keeps one internal model in the 0.3.0.dev0 shape; the UI API always uses that shape. Stored files and the serving API use the shape of the document's own version, and a save keeps the version.
+  - **Upgrading** (the Overview tab's "Upgrade to 0.3.0.dev0", then Save) renames the lists and turns extension data into objects: a string holding a JSON object becomes that object, any other string becomes `{"value": …}`.
+  - Downgrading (serving only) fails when a relationship has a cardinality other than `ManyToOne`.
+  - The serving API converts on read: `GET /ossie/v1/models/…?spec=0.3.0.dev0`, and the MCP `get_model` tool's `spec` argument. `/ossie/v1/schema?version=…` returns either schema; the index lists each model's `specVersion`.
+  - New expressions use the portable `sql`. Models written before keep their `ANSI_SQL` dialect, which the editor keeps editing.
+  - Dataset-scoped metrics are validated (they reference their own fields, or `source.column`, and share names with the dataset's fields), searched and shown; they are edited in the YAML tab. Cardinality is edited in the relationship dialog.
+- **Upstream conformance:** the official schemas and the TPC-DS example are vendored under `backend/internal/semantic/`. A unit test imports the example, checks that the canonical output round-trips, and upgrades it to 0.3.0.dev0.
