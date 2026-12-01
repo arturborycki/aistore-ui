@@ -76,7 +76,7 @@ func New(o Options) (*Server, error) {
 		bearerLimiter: newLimiter(o.Config.Semantic.Serving.RequestsPerMinute),
 		// Several agents may share an address, so allow a few subjects' worth.
 		servingIPLimiter: newLimiter(4 * o.Config.Semantic.Serving.RequestsPerMinute),
-		stsCache:         &stsCache{m: map[string]*session.Credentials{}},
+		stsCache:         newSTSCache(),
 		refreshing:       map[string]*refLock{},
 	}
 	for _, cl := range o.Config.Clusters {
@@ -114,7 +114,7 @@ func (s *Server) Handler() http.Handler {
 
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	r.Get("/readyz", s.handleReady)
-	if s.cfg.Semantic.Serving.Enabled && s.oidc != nil {
+	if s.cfg.Semantic.Serving.Enabled && (s.oidc != nil || s.cfg.Semantic.Serving.AccessKeys) {
 		s.mountOssie(r)
 	}
 

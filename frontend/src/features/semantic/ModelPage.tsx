@@ -76,7 +76,7 @@ function OverviewPanel({ model, setDraft, cluster, wh, ns, name, doc }: { model:
                   ),
                 },
                 { label: 'Last saved', value: <span title={formatDateTime(doc.lastModified)}>{formatRelative(doc.lastModified)}{doc.editor ? ` by ${doc.editor}` : ''}</span> },
-                ...(serving ? [{ label: 'Read API (bearer token)', value: <CopyText value={apiPath} /> }, { label: 'MCP endpoint', value: <CopyText value={`${window.location.origin}/ossie/mcp`} /> }] : []),
+                ...(serving ? [{ label: 'Read API', value: <CopyText value={apiPath} /> }, { label: 'MCP endpoint', value: <CopyText value={`${window.location.origin}/ossie/mcp`} /> }] : []),
               ]}
             />
             {model.version !== SPEC_VERSION && (

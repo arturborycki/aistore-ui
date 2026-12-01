@@ -51,15 +51,19 @@ type Semantic struct {
 	// (default) or 0.2.0.dev0. Existing models keep the version they have.
 	SpecVersion string `yaml:"specVersion"`
 	// Serving exposes read-only /ossie/v1 and an MCP endpoint to tools and
-	// agents authenticating with OIDC bearer tokens.
+	// agents authenticating with OIDC bearer tokens or AIStor access keys.
 	Serving SemanticServing `yaml:"serving"`
 }
 
 type SemanticServing struct {
 	Enabled bool `yaml:"enabled"`
+	// AccessKeys accepts AIStor access keys (HTTP Basic, over HTTPS): each is
+	// exchanged with STS AssumeRole like the access-key sign-in, so the
+	// key's own policy decides what it may read.
+	AccessKeys bool `yaml:"accessKeys"`
 	// Audiences accepted in bearer tokens (default: the OIDC client ID).
 	Audiences []string `yaml:"audiences"`
-	// RequestsPerMinute per token subject (default 120).
+	// RequestsPerMinute per token subject or access key (default 120).
 	RequestsPerMinute int `yaml:"requestsPerMinute"`
 }
 
@@ -425,8 +429,8 @@ func (c *Config) validate() error {
 		if !c.Semantic.Enabled {
 			errs = append(errs, errors.New("semantic.serving requires semantic.enabled"))
 		}
-		if !c.Auth.OIDC.Enabled {
-			errs = append(errs, errors.New("semantic.serving authenticates bearer tokens from the OIDC provider; enable auth.oidc"))
+		if !c.Auth.OIDC.Enabled && !c.Semantic.Serving.AccessKeys {
+			errs = append(errs, errors.New("semantic.serving needs a way to authenticate callers: enable auth.oidc (bearer tokens) or semantic.serving.accessKeys"))
 		}
 	}
 	if c.Server.PublicURL == "" {
@@ -442,6 +446,10 @@ func (c *Config) validate() error {
 				errs = append(errs, errors.New("server.publicUrl must use https unless it is a loopback address"))
 			}
 		}
+	}
+	if c.Semantic.Serving.Enabled && c.Semantic.Serving.AccessKeys && c.Server.publicURL != nil &&
+		c.Server.publicURL.Scheme != "https" && !isLoopback(c.Server.publicURL.Hostname()) {
+		errs = append(errs, errors.New("semantic.serving.accessKeys sends secret keys with every request, so server.publicUrl must use https"))
 	}
 	// Forms may hand over "https://nas:30443/"; the Origin header never has a
 	// path or a default port.

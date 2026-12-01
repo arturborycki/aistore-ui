@@ -31,6 +31,11 @@ services:
       # Semantic models (Apache Ossie): a bucket with versioning enabled.
       AISTOR_UI_SEMANTIC_ENABLED: "true"
       AISTOR_UI_SEMANTIC_BUCKET: "aistor-semantics"
+      # Read API and MCP endpoint for tools and agents (/ossie), which sign
+      # in with an AIStor access key (version 0.3.0 and later). Uncomment to
+      # turn it on; see docs/SERVING.md for a read-only agent user.
+      # AISTOR_UI_SEMANTIC_SERVING_ENABLED: "true"
+      # AISTOR_UI_SEMANTIC_SERVING_ACCESS_KEYS: "true"
       # Any other setting can be added as AISTOR_UI_<setting path>, for example
       # AISTOR_UI_SESSION_IDLE_TIMEOUT: "45m" (see the README's Configuration).
 

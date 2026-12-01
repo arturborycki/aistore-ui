@@ -28,6 +28,18 @@ All notable changes to this project are documented here. Versions follow
 - Ossie 0.1 documents (a `semantic_model` list) are refused with a hint on
   how to convert them.
 
+### Serving models to tools and agents
+
+- The read API and MCP endpoint (`/ossie`) accept **AIStor access keys**
+  (HTTP Basic over HTTPS) with `semantic.serving.accessKeys`, so they work
+  without an OIDC provider, for example on TrueNAS. Each key is exchanged
+  with STS `AssumeRole` like the access-key sign-in, and AIStor's policy for
+  the key decides what it may read. Failed attempts are limited per key and
+  per address and recorded in the activity log.
+- New guide: [docs/SERVING.md](docs/SERVING.md), with a read-only policy for
+  agent users and MCP client settings. The TrueNAS YAML app has the two
+  settings ready to uncomment.
+
 ### Security
 
 - **Access-key sign-in could accept a wrong secret (affects 0.1.0–0.2.1).**

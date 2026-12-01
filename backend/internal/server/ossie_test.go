@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -208,5 +209,135 @@ semantic: { enabled: true, bucket: models, serving: { enabled: true, requestsPer
 	// Serving never touches sessions, and the UI API still requires a session.
 	if resp, _ := call("GET", "/api/c/dev/semantic/wh/shop/ns/sales/models", alice, "", nil); resp.StatusCode != 401 {
 		t.Fatalf("bearer token opened the session API: %d", resp.StatusCode)
+	}
+}
+
+func TestOssieServingWithAccessKeys(t *testing.T) {
+	fake := aistortest.New(
+		&aistortest.User{AccessKey: "agent", SecretKey: "agent-secret-key", Allowed: []string{"*"}},
+		&aistortest.User{AccessKey: "other", SecretKey: "other-secret-key", Allowed: []string{"GET /warehouses"}},
+	)
+	defer fake.Close()
+	cat := aistortest.NewCatalog()
+	cat.Seed("shop", nil, map[string][3]int64{"sales": {1, 10, 10}})
+	fake.Handler = func(w http.ResponseWriter, r *http.Request, _ string) { cat.Handle(w, r) }
+	fake.Objects = aistortest.NewObjectStore()
+	fake.Objects.CreateBucket("models", true)
+	m := &semantic.Model{Version: semantic.SpecVersion, Name: "retail", Datasets: []semantic.Dataset{{Name: "orders", Source: "shop.sales.orders", Fields: []semantic.Field{{Name: "amount", Expression: semantic.Simple("amount")}}}}}
+	y, _ := semantic.MarshalYAML(m)
+	fake.Objects.Put("models", "shop/sales/retail.ossie.yaml", y)
+
+	app := httptest.NewUnstartedServer(nil)
+	cfg, err := config.Parse([]byte(`
+server: { publicUrl: "http://` + app.Listener.Addr().String() + `" }
+session: { keys: [{ id: k1, value: "0000000000000000000000000000000000000000000000000000000000000001" }] }
+auth: { builtin: { enabled: true } }
+clusters: [{ id: dev, endpoint: "` + fake.URL() + `" }]
+limits: { loginPerMinute: 3 }
+semantic: { enabled: true, bucket: models, serving: { enabled: true, accessKeys: true, requestsPerMinute: 1000 } }
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	kr, _ := session.NewKeyring([]session.KeyMaterial{{ID: "k1", Key: cfg.Session.Keys[0].Bytes()}})
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	astore := audit.NewMemoryStore(10)
+	srv, err := New(Options{Config: cfg, Log: log, Sessions: session.NewManager(session.NewMemoryStore(), kr, cfg.Session.IdleTimeout, cfg.Session.AbsoluteTTL), Audit: audit.NewLogger(log, astore, "")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.Config.Handler = srv.Handler()
+	app.Start()
+	defer app.Close()
+
+	get := func(path string, set func(*http.Request)) (*http.Response, string) {
+		t.Helper()
+		req, _ := http.NewRequest("GET", app.URL+path, nil)
+		if set != nil {
+			set(req)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp, string(b)
+	}
+	basic := func(ak, sk string) func(*http.Request) { return func(r *http.Request) { r.SetBasicAuth(ak, sk) } }
+
+	resp, _ := get("/ossie/v1/models", nil)
+	if resp.StatusCode != 401 || !strings.HasPrefix(resp.Header.Get("WWW-Authenticate"), "Basic ") {
+		t.Fatalf("no credentials: %d %v", resp.StatusCode, resp.Header)
+	}
+	if resp, _ := get("/ossie/v1/models", func(r *http.Request) { r.Header.Set("Authorization", "Bearer x.y.z") }); resp.StatusCode != 401 {
+		t.Fatalf("bearer without OIDC: %d", resp.StatusCode)
+	}
+	if resp, _ := get("/.well-known/oauth-protected-resource", nil); resp.StatusCode == 200 {
+		t.Fatal("OAuth metadata without OIDC")
+	}
+	if resp, _ := get("/ossie/v1/models", basic("agent", "wrong-secret")); resp.StatusCode != 401 {
+		t.Fatalf("wrong secret: %d", resp.StatusCode)
+	}
+	resp, body := get("/ossie/v1/models", basic("agent", "agent-secret-key"))
+	if resp.StatusCode != 200 || !strings.Contains(body, `"name":"retail"`) {
+		t.Fatalf("index: %d %s", resp.StatusCode, body)
+	}
+	calls := fake.STSCalls["AssumeRole"]
+	if resp, body := get("/ossie/v1/models/dev/shop/sales/retail?format=json", basic("agent", "agent-secret-key")); resp.StatusCode != 200 || !strings.Contains(body, `"sql": "amount"`) {
+		t.Fatalf("model: %d %s", resp.StatusCode, body)
+	}
+	if fake.STSCalls["AssumeRole"] != calls {
+		t.Fatal("cached credentials were exchanged again")
+	}
+	// Cached credentials are found by key and secret together.
+	if resp, _ := get("/ossie/v1/models", basic("agent", "not-the-secret")); resp.StatusCode != 401 {
+		t.Fatalf("a wrong secret for a cached key: %d", resp.StatusCode)
+	}
+	// AIStor's policy for the key decides: "other" may not read model objects.
+	if resp, _ := get("/ossie/v1/models/dev/shop/sales/retail", basic("other", "other-secret-key")); resp.StatusCode != 403 {
+		t.Fatalf("other: %d", resp.StatusCode)
+	}
+	// Guessing a key's secret is limited, and the right secret does not open
+	// a key whose cached credentials belong to another secret.
+	limited := false
+	for i := range 6 {
+		if resp, _ := get("/ossie/v1/models", basic("other", "guess-"+strings.Repeat("x", i))); resp.StatusCode == 429 {
+			limited = true
+		}
+	}
+	if !limited {
+		t.Fatal("secret guessing is not limited")
+	}
+	recs, _ := astore.List(context.Background(), "", 100)
+	if !strings.Contains(toJSON(recs), "ServingAccessKey") {
+		t.Fatal("failed access-key attempts are not audited")
+	}
+}
+
+func TestServingAccessKeysNeedHTTPS(t *testing.T) {
+	base := `
+session: { keys: [{ id: k1, value: "0000000000000000000000000000000000000000000000000000000000000001" }] }
+auth: { builtin: { enabled: true } }
+clusters: [{ id: dev, endpoint: "http://aistor:9000" }]
+`
+	if _, err := config.Parse([]byte(base + `server: { publicUrl: "http://nas.example:8080" }
+semantic: { enabled: true, bucket: models, serving: { enabled: true, accessKeys: true } }`)); err == nil || !strings.Contains(err.Error(), "https") {
+		t.Fatalf("access keys over plain HTTP: %v", err)
+	}
+	if _, err := config.Parse([]byte(base + `server: { publicUrl: "https://nas.example" }
+semantic: { enabled: true, bucket: models, serving: { enabled: true } }`)); err == nil {
+		t.Fatal("serving with no way to authenticate must be an error")
+	}
+}
+
+func TestSTSCacheIsKeyed(t *testing.T) {
+	a, b := newSTSCache(), newSTSCache()
+	if len(a.key) != 32 || a.accessKeyID("k", "s") == b.accessKeyID("k", "s") {
+		t.Fatal("access-key cache identities must use a random per-process key")
+	}
+	srv, _ := oidcServer(t)
+	if len(srv.stsCache.key) != 32 {
+		t.Fatal("the server's STS cache has no HMAC key")
 	}
 }
