@@ -1,19 +1,17 @@
-import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router'
 import { KeyRound, Layers } from 'lucide-react'
 import { Skeleton } from '@/components/ui/skeleton'
 import { ErrorState } from '@/components/ui/states'
 import { TypeChip } from '@/components/ui/type-chip'
-import { loadTable } from '@/lib/catalog'
 import { cn } from '@/lib/cn'
 import { currentSchema, flattenSchema } from '@/lib/iceberg'
 import type { Namespace } from '@/lib/namespace'
-import { qk } from '@/lib/queryKeys'
+import { useTableRefs } from '@/lib/useTableRefs'
 import { paths } from '@/layout/paths'
 
 /** A table's columns shown inline (e.g. under a row of a table list). */
 export function InlineColumns({ cluster, wh, ns, table }: { cluster: string; wh: string; ns: Namespace; table: string }) {
-  const q = useQuery({ queryKey: qk.table(cluster, wh, ns, table), queryFn: () => loadTable(cluster, wh, ns, table), staleTime: 60_000 })
+  const q = useTableRefs(cluster, wh, ns, table)
   if (q.isPending) return <Skeleton className="h-16" />
   if (q.isError) return <ErrorState error={q.error} compact />
   const md = q.data.metadata

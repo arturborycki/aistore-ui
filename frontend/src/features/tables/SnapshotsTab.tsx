@@ -14,6 +14,17 @@ import { formatBytes, formatCompact, formatDateTime, formatNumber, formatRelativ
 import { shortId, snapshotTimeline, summaryNumber, type SnapshotRef, type TableMetadata } from '@/lib/iceberg'
 
 const opTone: Record<string, Tone> = { append: 'success', overwrite: 'warning', delete: 'danger', replace: 'info' }
+/** History entries rendered at a time; long histories grow on demand. */
+export const HISTORY_PAGE = 100
+/** Most points drawn by the records chart (more do not fit its width anyway). */
+const CHART_POINTS = 400
+
+/** Evenly thins a series to at most `max` points, always keeping the first and last. */
+export function downsample<T>(points: T[], max: number): T[] {
+  if (points.length <= max) return points
+  const step = (points.length - 1) / (max - 1)
+  return Array.from({ length: max }, (_, i) => points[Math.round(i * step)])
+}
 
 function duration(ms?: number) {
   if (ms == null) return '—'
@@ -22,7 +33,7 @@ function duration(ms?: number) {
 }
 
 /** Single-series line chart of total records over time, with a crosshair tooltip. */
-function RecordsChart({ points }: { points: { t: number; v: number; id: string }[] }) {
+function RecordsChart({ points, total }: { points: { t: number; v: number; id: string }[]; total: number }) {
   const ref = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(600)
   const [hover, setHover] = useState<number | null>(null)
@@ -37,7 +48,8 @@ function RecordsChart({ points }: { points: { t: number; v: number; id: string }
   const m = { l: 52, r: 16, t: 12, b: 26 }
   const t0 = points[0]?.t ?? 0
   const t1 = points[points.length - 1]?.t ?? 1
-  const vmax = Math.max(1, ...points.map((p) => p.v))
+  // reduce, not Math.max(...spread): spreading thousands of values overflows the call stack.
+  const vmax = points.reduce((m, p) => (p.v > m ? p.v : m), 1)
   const nice = Math.pow(10, Math.floor(Math.log10(vmax)))
   const ymax = Math.ceil(vmax / nice) * nice
   const x = (t: number) => m.l + ((t - t0) / Math.max(1, t1 - t0)) * (width - m.l - m.r)
@@ -53,7 +65,7 @@ function RecordsChart({ points }: { points: { t: number; v: number; id: string }
         width={width}
         height={H}
         role="img"
-        aria-label={`Total records over ${points.length} snapshots, from ${formatNumber(points[0]?.v)} to ${formatNumber(points[points.length - 1]?.v)}`}
+        aria-label={`Total records over ${total} snapshots, from ${formatNumber(points[0]?.v)} to ${formatNumber(points[points.length - 1]?.v)}`}
         onMouseLeave={() => setHover(null)}
         onMouseMove={(e) => {
           const px = e.nativeEvent.offsetX
@@ -123,6 +135,8 @@ export function SnapshotsTab({ md, actions }: { md: TableMetadata; actions?: Sna
   const [open, setOpen] = useState<string | null>(null)
   const [selecting, setSelecting] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [shown, setShown] = useState(HISTORY_PAGE)
+  const visible = timeline.length > shown ? timeline.slice(0, shown) : timeline
   // Snapshots a branch or tag points at (including main's current one) cannot be expired.
   const pinned = useMemo(() => new Set([...Object.values(md.refs ?? {}).map((r) => String(r['snapshot-id'])), String(md['current-snapshot-id'])]), [md])
   const expirable = timeline.filter(({ snapshot: s }) => !pinned.has(String(s['snapshot-id'])))
@@ -153,7 +167,7 @@ export function SnapshotsTab({ md, actions }: { md: TableMetadata; actions?: Sna
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
         <Card>
           <CardHeader title="Total records" description={`Across ${points.length} snapshots`} />
-          <div className="px-3 pb-2 pt-3">{points.length > 1 ? <RecordsChart points={points} /> : <p className="p-4 text-[12.5px] text-subtle">Needs at least two snapshots.</p>}</div>
+          <div className="px-3 pb-2 pt-3">{points.length > 1 ? <RecordsChart points={downsample(points, CHART_POINTS)} total={points.length} /> : <p className="p-4 text-[12.5px] text-subtle">Needs at least two snapshots.</p>}</div>
         </Card>
         <Card>
           <CardHeader title="Branches & tags" description="Named references to snapshots" />
@@ -233,7 +247,7 @@ export function SnapshotsTab({ md, actions }: { md: TableMetadata; actions?: Sna
           }
         />
         <ol className="relative py-2" aria-label="Snapshot history">
-          {timeline.map(({ snapshot: s, refs: rs }, i) => {
+          {visible.map(({ snapshot: s, refs: rs }, i) => {
             const id = String(s['snapshot-id'])
             const isOpen = open === id
             const op = s.summary?.operation ?? 'unknown'
@@ -258,7 +272,7 @@ export function SnapshotsTab({ md, actions }: { md: TableMetadata; actions?: Sna
                   </span>
                 )}
                 <div className="relative min-w-0 flex-1">
-                <span className={cn('absolute left-[27px] w-px bg-border', i === 0 ? 'top-5' : 'top-0', i === timeline.length - 1 ? 'h-5' : 'h-full')} aria-hidden />
+                <span className={cn('absolute left-[27px] w-px bg-border', i === 0 ? 'top-5' : 'top-0', i === visible.length - 1 ? 'h-5' : 'h-full')} aria-hidden />
                 <button
                   type="button"
                   onClick={() => setOpen(isOpen ? null : id)}
@@ -331,6 +345,16 @@ export function SnapshotsTab({ md, actions }: { md: TableMetadata; actions?: Sna
             )
           })}
         </ol>
+        {timeline.length > visible.length && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-2.5 text-[12px] text-muted">
+            <span aria-live="polite">
+              Showing {formatNumber(visible.length)} of {formatNumber(timeline.length)} snapshots
+            </span>
+            <Button size="sm" variant="outline" onClick={() => setShown((n) => n + HISTORY_PAGE)}>
+              Show {formatNumber(Math.min(HISTORY_PAGE, timeline.length - visible.length))} older
+            </Button>
+          </div>
+        )}
       </Card>
     </div>
   )

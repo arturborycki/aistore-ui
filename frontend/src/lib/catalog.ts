@@ -219,8 +219,13 @@ async function listAllIdentifiers(path: string): Promise<TableIdentifier[]> {
 export const listAllTables = (cluster: string, wh: string, ns: Namespace) => listAllIdentifiers(`${n(cluster, wh, ns)}/tables`)
 export const listAllViews = (cluster: string, wh: string, ns: Namespace) => listAllIdentifiers(`${n(cluster, wh, ns)}/views`)
 
-export async function loadTable(cluster: string, wh: string, ns: Namespace, table: string) {
-  return (await api.get<LoadTableResult>(t(cluster, wh, ns, table), { query: { snapshots: 'all' } })).data
+/**
+ * Loads a table's metadata. `refs` asks the catalog for only the snapshots a
+ * branch or tag points at, which keeps the response small for tables with a
+ * long history; use it where only the schema and current state are needed.
+ */
+export async function loadTable(cluster: string, wh: string, ns: Namespace, table: string, snapshots: 'all' | 'refs' = 'all') {
+  return (await api.get<LoadTableResult>(t(cluster, wh, ns, table), { query: { snapshots } })).data
 }
 
 export async function commitTableProperties(
