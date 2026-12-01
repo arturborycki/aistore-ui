@@ -61,7 +61,7 @@ Semantic models describe the data in business terms: dataset and field descripti
 - **Kept in sync.** Datasets record the table UUID and fields record the Iceberg field ID (in an `AISTOR_CATALOG` non-portable extension, which other tools ignore).
   - Renamed tables and columns, dropped columns, type changes, new columns and row-key changes are detected and fixed in one click.
   - The schema evolution dialog warns when a column you change is used by a model.
-- **Served to tools and agents** (`semantic.serving`). The endpoints are read-only and authenticated with OIDC bearer tokens. Each token is exchanged for the caller's own AIStor credentials, as at login.
+- **Served to tools and agents** (`semantic.serving`). The endpoints are read-only. Callers authenticate with an AIStor access key (HTTP Basic, `semantic.serving.accessKeys`) or an OIDC bearer token; either is exchanged for the caller's own AIStor credentials, as at sign-in. See [docs/SERVING.md](docs/SERVING.md), which includes a read-only policy for agent users.
   - `GET /ossie/v1/models`: index of models the caller may read.
   - `GET /ossie/v1/models/{cluster}/{warehouse}/{namespace}/{model}`: YAML, or JSON with `?format=json` or `Accept: application/json`. `?spec=0.3.0.dev0` (or `0.2.0.dev0`) converts the model to that spec version. Supports ETag and `If-None-Match`. Namespace levels are joined with `%1F`.
   - `GET /ossie/v1/search?q=`: search names, synonyms and descriptions.
@@ -69,7 +69,9 @@ Semantic models describe the data in business terms: dataset and field descripti
   - `POST /ossie/mcp`: an MCP server (Streamable HTTP, JSON responses) with the read-only tools `list_models`, `get_model` and `search_semantics`. `/.well-known/oauth-protected-resource` tells MCP clients where to get tokens.
 
 ```bash
-# A model as YAML (token from your IdP; its audience must be accepted, see semantic.serving.audiences)
+# A model as YAML, with an agent's AIStor access key
+curl -u "ossie-agent:$SECRET" https://catalog.example.com/ossie/v1/models/prod/analytics/sales/retail
+# or with a token from your IdP (its audience must be accepted, see semantic.serving.audiences)
 curl -H "Authorization: Bearer $TOKEN" https://catalog.example.com/ossie/v1/models/prod/analytics/sales/retail
 # MCP
 curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
@@ -198,7 +200,7 @@ The server reads a YAML file (`-config`, or `AISTOR_UI_CONFIG`), or YAML held in
 | `semantic.specVersion` | Ossie version of new models: `0.3.0.dev0` (default) or `0.2.0.dev0`. Existing models keep theirs |
 | `semantic.maxModelBytes` / `maxScan` | Largest model document (default 1 MiB); how many models a search, usage check or index reads (default 200) |
 | `semantic.catalogAliases` | Warehouse → catalog name that engines use, for dataset `source` values (default: the warehouse name) |
-| `semantic.serving` | `enabled` (requires `auth.oidc`), `audiences` accepted in bearer tokens (default: the OIDC client ID), `requestsPerMinute` per token subject (default 120) |
+| `semantic.serving` | `enabled`; `accessKeys` (accept AIStor access keys with HTTP Basic; needs an `https` public URL); `audiences` accepted in OIDC bearer tokens (default: the client ID); `requestsPerMinute` per caller (default 120). Needs `accessKeys` or `auth.oidc` |
 | `audit.webhookUrl` | POST each audit record as JSON. Records are always logged to stdout as well |
 | `audit.webhookSecret[File]` | Sign webhook deliveries: `X-Aistor-Audit-Timestamp` (unix seconds) and `X-Aistor-Audit-Signature: sha256=<hex HMAC-SHA256(secret, timestamp + "." + body)>`. Receivers should reject timestamps older than a few minutes |
 

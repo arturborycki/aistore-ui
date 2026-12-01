@@ -23,6 +23,7 @@ YAML when you want full control over the container.
    | `AISTOR_UI_CLUSTER_ENDPOINT` | The AIStor **S3 API** (not the console), e.g. `http://<aistor-host>:<s3-port>`. Required. |
    | `AISTOR_UI_AUTH_ADMIN_USERS` | AIStor users who may see everyone's activity, comma separated. |
    | `AISTOR_UI_SEMANTIC_ENABLED`, `AISTOR_UI_SEMANTIC_BUCKET` | Semantic models. The bucket must exist with versioning enabled; set `AISTOR_UI_SEMANTIC_ENABLED` to `"false"` to turn them off. |
+   | `AISTOR_UI_SEMANTIC_SERVING_ENABLED`, `AISTOR_UI_SEMANTIC_SERVING_ACCESS_KEYS` | Commented out. Set both to `"true"` to serve the models to tools and AI agents (REST and MCP under `/ossie`), which sign in with an AIStor access key. See [Serving](../../docs/SERVING.md). |
 
    Any other setting can be added the same way: see **Environment
    variables** in the main README's Configuration section.

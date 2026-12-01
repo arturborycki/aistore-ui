@@ -114,7 +114,7 @@ func (s *Server) Handler() http.Handler {
 
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	r.Get("/readyz", s.handleReady)
-	if s.cfg.Semantic.Serving.Enabled && s.oidc != nil {
+	if s.cfg.Semantic.Serving.Enabled && (s.oidc != nil || s.cfg.Semantic.Serving.AccessKeys) {
 		s.mountOssie(r)
 	}
 
