@@ -39,6 +39,18 @@ All notable changes to this project are documented here. Versions follow
 
 ### Fixes
 
+- When a session ends (idle timeout, sign-out, revoke), the browser drops all
+  data loaded for it; the next person to sign in on that browser no longer
+  sees the previous user's catalog for a moment. The sign-in page says the
+  session ended.
+- Leaving a semantic model with unsaved changes asks first, also for links
+  inside the app (before, only closing the tab did).
+- Removing a metric no longer puts its name into the next metric's editor
+  (which then renamed that metric).
+- The YAML "Changes" view compares with the saved file after a save, and
+  "Copy YAML" never copies an empty document.
+- After signing in again in another tab, an open tab renews its CSRF token
+  and retries once instead of failing every change.
 - Semantic search, model usage, the model index and the MCP tools report
   expired credentials or an unreachable cluster as errors instead of "no
   models". Models in every warehouse are found, not only the first 1000
