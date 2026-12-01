@@ -287,27 +287,6 @@ export async function loadTable(cluster: string, wh: string, ns: Namespace, tabl
   return (await api.get<LoadTableResult>(t(cluster, wh, ns, table), { query: { snapshots } })).data
 }
 
-export async function commitTableProperties(
-  cluster: string,
-  wh: string,
-  ns: Namespace,
-  table: string,
-  tableUUID: string,
-  updates: Record<string, string>,
-  removals: string[],
-) {
-  const actions: Record<string, unknown>[] = []
-  if (Object.keys(updates).length) actions.push({ action: 'set-properties', updates })
-  if (removals.length) actions.push({ action: 'remove-properties', removals })
-  return (
-    await api.post<LoadTableResult>(t(cluster, wh, ns, table), {
-      identifier: { namespace: ns, name: table },
-      requirements: [{ type: 'assert-table-uuid', uuid: tableUUID }],
-      updates: actions,
-    })
-  ).data
-}
-
 export async function dropTable(cluster: string, wh: string, ns: Namespace, table: string, purge: boolean) {
   await api.del(t(cluster, wh, ns, table), { query: { purge } })
 }

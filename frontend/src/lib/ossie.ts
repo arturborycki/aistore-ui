@@ -376,8 +376,6 @@ export function withTime(f: OField, value: boolean): OField {
   return next
 }
 
-export const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T
-
 /** Stable comparison of two models (for dirty checks). */
 export const sameModel = (a: OssieModel | null | undefined, b: OssieModel | null | undefined) => JSON.stringify(a) === JSON.stringify(b)
 
