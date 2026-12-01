@@ -40,6 +40,30 @@ All notable changes to this project are documented here. Versions follow
   agent users and MCP client settings. The TrueNAS YAML app has the two
   settings ready to uncomment.
 
+### Interface
+
+- **Large catalogs:** the explorer tree shows 200 entries per level with
+  "Show more"; the command palette ranks local matches and keeps the best
+  200; expanding a table no longer loads its whole snapshot history; the
+  snapshot timeline shows 100 at a time (very long histories used to fail).
+- **Keyboard and screen readers:** the explorer tree is a proper tree (one
+  tab stop, arrow keys, Home/End, Enter); table, view, namespace and
+  warehouse names are links (open in a new tab works); focus returns to
+  the control that opened a dialog; toasts pause on hover or focus and
+  errors stay until dismissed; page-level errors are announced.
+- Activity: "Load more" no longer duplicates or skips records while new
+  ones arrive; with more than one page loaded, new records are offered
+  instead of refreshing underneath you.
+- Namespace pickers list up to 500 namespaces, load them in parallel and
+  say when the list is cut. Search errors in the command palette are shown
+  as errors, not as "No results".
+- Layout: tab bars scroll with arrows instead of clipping, the schema grid
+  scrolls instead of cutting columns, phone breadcrumbs collapse to
+  "… › page", compact stat cards on phones, and form controls have a
+  border with at least 3:1 contrast in both themes.
+- The table header's totals and the Files tab's totals say where they come
+  from (snapshot summary versus manifests).
+
 ### Security
 
 - **Access-key sign-in could accept a wrong secret (affects 0.1.0–0.2.1).**
