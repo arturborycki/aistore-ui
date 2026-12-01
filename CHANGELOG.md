@@ -8,6 +8,16 @@ All notable changes to this project are documented here. Versions follow
 
 ### Security
 
+- **Access-key sign-in could accept a wrong secret (affects 0.1.0–0.2.1).**
+  The SigV4 signer caches the key it derives from a secret by access key
+  and day, without the secret. A signer was shared, so after a correct
+  access-key sign-in, the same access key with any secret was signed with
+  the cached key and accepted by AIStor, until another access-key sign-in
+  replaced it; the same applied to the password step-up. In the other
+  order, a wrong secret sent first made the right one fail. Every request
+  now gets its own signer. LDAP and OIDC sign-in were not affected.
+  **Upgrade if access-key sign-in (`auth.builtin`) is enabled**, as it is
+  in the TrueNAS apps.
 - **`auth.adminUsers` entries name the sign-in method:** `ldap:alice`,
   `builtin:ACCESSKEY` or `oidc:<username or subject>`. Before, a bare
   `alice` also matched an access key named `alice`. A bare name still works

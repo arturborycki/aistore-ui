@@ -219,3 +219,23 @@ func TestConcurrentRefreshInOneRequest(t *testing.T) {
 		t.Errorf("%d refresh locks left behind", n)
 	}
 }
+
+// The SigV4 signer caches derived keys by access key ID and day, not by
+// secret. A shared signer let a wrong secret through after a correct sign-in
+// with the same access key, and broke the right secret after a wrong one.
+func TestAccessKeySignInChecksTheSecretEveryTime(t *testing.T) {
+	e := newEnv(t, false)
+	login := func(sk string) int {
+		resp, _ := e.browser().do("POST", "/auth/builtin/login", `{"accessKey":"alice","secretKey":"`+sk+`"}`)
+		return resp.StatusCode
+	}
+	if got := login("wrong-secret"); got != 401 {
+		t.Fatalf("wrong secret first: %d", got)
+	}
+	if got := login("alice-secret-key"); got != 200 {
+		t.Fatalf("right secret after a wrong one: %d", got)
+	}
+	if got := login("wrong-secret"); got != 401 {
+		t.Fatalf("wrong secret after the right one was accepted: %d", got)
+	}
+}
