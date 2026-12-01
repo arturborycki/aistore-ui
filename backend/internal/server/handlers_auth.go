@@ -126,7 +126,22 @@ func (s *Server) establish(w http.ResponseWriter, r *http.Request, sess *session
 	return id, nil
 }
 
+// allowLoginFor limits sign-in attempts per account as well as per client IP,
+// so guessing one account's password from many addresses is slow too.
+func (s *Server) allowLoginFor(w http.ResponseWriter, r *http.Request, account string) bool {
+	if s.loginLimiter.allow(r.Context(), "acct:"+account) {
+		return true
+	}
+	w.Header().Set("Retry-After", "10")
+	apierr.Write(w, http.StatusTooManyRequests, "RateLimited", "too many sign-in attempts; try again shortly")
+	return false
+}
+
 func (s *Server) loginFailed(w http.ResponseWriter, r *http.Request, actor audit.Actor, op string, res exchangeResult) {
+	// The caller is not authenticated, so the record must not land in the
+	// named user's own activity: anyone could fill it with failures. It is
+	// still kept in the global list and the log, with the name that was typed.
+	actor.Subject = ""
 	if res.authFailure || len(res.errs) == 0 {
 		s.recordAuth(r, actor, op, "denied", "invalid credentials")
 		apierr.Write(w, http.StatusUnauthorized, "InvalidCredentials", "sign-in failed: the credentials were not accepted")
@@ -168,6 +183,9 @@ func (s *Server) handleLDAPLogin(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, http.StatusBadRequest, "ValidationError", "username and password are required")
 		return
 	}
+	if !s.allowLoginFor(w, r, "ldap:"+strings.ToLower(body.Username)) {
+		return
+	}
 	actor := audit.Actor{Subject: "ldap:" + body.Username, Username: body.Username, Method: "ldap"}
 	res := s.exchangeAll(r.Context(), func(ctx context.Context, c *aistor.Client) (*session.Credentials, error) {
 		return c.AssumeRoleWithLDAPIdentity(ctx, body.Username, body.Password)
@@ -200,6 +218,9 @@ func (s *Server) handleBuiltinLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	if !validCredentialText(body.AccessKey, 128) || !validCredentialText(body.SecretKey, 256) {
 		apierr.Write(w, http.StatusBadRequest, "ValidationError", "access key and secret key are required")
+		return
+	}
+	if !s.allowLoginFor(w, r, "builtin:"+body.AccessKey) {
 		return
 	}
 	actor := audit.Actor{Subject: "builtin:" + body.AccessKey, Username: body.AccessKey, Method: "builtin"}
@@ -264,6 +285,11 @@ func (s *Server) handlePasswordStepUp(w http.ResponseWriter, r *http.Request) {
 	}
 	newID, err := s.sessions.Rotate(r.Context(), st.id, st.s)
 	st.mu.Unlock()
+	if errors.Is(err, session.ErrNotFound) {
+		s.clearSessionCookie(w)
+		apierr.Write(w, http.StatusUnauthorized, "NotAuthenticated", "sign in required")
+		return
+	}
 	if err != nil {
 		apierr.Write(w, http.StatusServiceUnavailable, "SessionStoreUnavailable", "could not update session")
 		return
@@ -369,7 +395,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 				st = &reqState{id: state.SessionID, s: sess}
 			}
 		}
-		if st == nil || st.s.User.Subject != id.User.Subject || (!id.AuthTime.IsZero() && time.Since(id.AuthTime) > 5*time.Minute) {
+		if st == nil || st.s.User.Subject != id.User.Subject || id.AuthTime.IsZero() || time.Since(id.AuthTime) > 5*time.Minute {
 			s.recordAuth(r, actor, "StepUp", "denied", "re-authentication did not match the signed-in user")
 			http.Redirect(w, r, "/login?error=stepup", http.StatusFound)
 			return
@@ -411,7 +437,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	redirect := ""
 	if st != nil {
 		if st.s.User.Method == "oidc" && s.oidc != nil && st.s.OIDC != nil {
-			redirect = s.oidc.EndSessionURL(r.Context(), st.s.OIDC.IDToken, s.cfg.PublicURL().String()+"/login")
+			redirect = s.oidc.EndSessionURL(r.Context(), st.s.OIDC.IDToken, st.s.User.Username, s.cfg.PublicURL().String()+"/login")
 		}
 		_ = s.sessions.DeleteSession(r.Context(), st.id, st.s)
 		s.recordAuth(r, s.actor(r), "Logout", "success", "")

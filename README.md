@@ -176,22 +176,22 @@ The server reads a YAML file (`-config`, or `AISTOR_UI_CONFIG`), or YAML held in
 - **Names:** `AISTOR_UI_` followed by the setting's YAML path in upper snake case. For example, `server.publicUrl` is `AISTOR_UI_SERVER_PUBLIC_URL` and `auth.oidc.clientId` is `AISTOR_UI_AUTH_OIDC_CLIENT_ID`.
 - **Lists of objects:** the first cluster is `AISTOR_UI_CLUSTER_<FIELD>` (`AISTOR_UI_CLUSTER_ENDPOINT`), and the first session key is `AISTOR_UI_SESSION_KEY_<FIELD>` (`AISTOR_UI_SESSION_KEY_VALUE`, or `…_FILE` with `…_GENERATE=true`).
 - **Values:** lists are comma separated (`AISTOR_UI_AUTH_ADMIN_USERS=alice,bob`), maps are `k=v` pairs separated by commas, and durations use Go syntax (`45m`, `12h`).
-- **Typos fail:** an unknown `AISTOR_UI_*` variable stops startup with its name, just as an unknown YAML key does. Variables that the file itself references as `${VAR}` are exempt. `${VAR}` references are expanded from the environment, and any secret can be supplied as a `*File` path instead. Start from `deploy/compose/config.yaml` or `deploy/kubernetes/configmap.yaml`.
+- **Typos fail:** an unknown `AISTOR_UI_*` variable stops startup with its name, just as an unknown YAML key does. Variables that the file itself references as `${VAR}` are exempt. `${VAR}` references are expanded from the environment (write `$$` for a literal `$`; any other `$` is kept as written), and any secret can be supplied as a `*File` path instead. Start from `deploy/compose/config.yaml` or `deploy/kubernetes/configmap.yaml`.
 
 | Key | Meaning |
 |---|---|
 | `server.publicUrl` | External origin. Must be https unless it is loopback. Used for cookies, CSRF origin checks and OIDC redirects |
 | `server.tlsCertFile` / `tlsKeyFile` | Serve HTTPS in-process with this certificate |
 | `server.tlsSelfSigned` | Create a self-signed certificate at those paths when none is there. The UI replaces only certificates it created itself, and only when they are about to expire or no longer cover `publicUrl` / `extraOrigins` |
-| `server.trustProxy` | Take the client IP from `X-Forwarded-For` (for rate limits and audit) |
+| `server.trustProxy` / `proxyHops` | Take the client IP from `X-Forwarded-For` (for rate limits and audit). `proxyHops` (default 1) is the number of trusted proxies in front of the UI; the entry that many places from the right is used, because entries further left are whatever the client sent |
 | `session.store` | `memory` (single replica) or `redis://` / `rediss://` URL |
 | `session.keys[]` | AES-256 keys (`value` or `file`). The first key encrypts; all keys decrypt, which allows rotation. `generate: true` with a `file` creates a random key there on first start and keeps it |
 | `session.idleTimeout` / `absoluteTimeout` / `stepUpValidFor` | Default 30m / 12h / 5m |
-| `auth.oidc` | `issuer`, `clientId`, `clientSecret[File]`, `scopes`, `groupsClaim`, `usernameClaim`, `stsToken` (`id_token` or `access_token`), `discoveryUrl` (split-horizon), `endSessionRedirect`, `caFile` (PEM bundle trusted for the IdP, in addition to system roots) |
+| `auth.oidc` | `issuer`, `clientId`, `clientSecret[File]`, `scopes`, `groupsClaim`, `usernameClaim`, `stsToken` (`id_token` or `access_token`), `discoveryUrl` (split-horizon), `endSessionRedirect`, `endSessionIdTokenHint` (add the ID token to the logout URL for providers that require it; off by default because the URL ends up in browser history), `caFile` (PEM bundle trusted for the IdP, in addition to system roots) |
 | `auth.ldap.enabled` | Directory sign-in through AIStor `AssumeRoleWithLDAPIdentity` |
 | `auth.builtin.enabled` | Access-key sign-in through STS `AssumeRole`. The secret is used once and never stored. Intended for labs |
-| `auth.adminGroups` / `adminUsers` | Who may see everyone's activity. This grants **no** catalog permissions |
-| `clusters[]` | `id`, `name`, `endpoint`, `stsEndpoint`, `region`, `caFile`, `stsDuration`, `timeout` |
+| `auth.adminGroups` / `adminUsers` | Who may see everyone's activity and sessions. This grants **no** catalog permissions. Name the sign-in method in `adminUsers`: `ldap:alice`, `builtin:ACCESSKEY` or `oidc:<username or subject>`. A bare name works only when a single sign-in method is enabled |
+| `clusters[]` | `id`, `name`, `endpoint`, `stsEndpoint`, `region`, `caFile`, `stsDuration` (at least 15m, the shortest AIStor STS grants; default 1h), `timeout` |
 | `limits` | `requestsPerMinute` (per session), `loginPerMinute` (per IP), `maxBodyBytes`, `previewMaxRows` (≤1000). With a Redis session store, the limits are shared by all replicas (fixed one-minute windows). If Redis is unreachable, requests are allowed rather than failed |
 | `semantic.enabled` / `bucket` | Apache Ossie semantic models stored in this bucket on each cluster (versioning recommended) |
 | `semantic.maxModelBytes` / `maxScan` | Largest model document (default 1 MiB); how many models a search, usage check or index reads (default 200) |

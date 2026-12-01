@@ -81,6 +81,13 @@ func (s *Server) bearerAuth(next http.Handler) http.Handler {
 			apierr.Write(w, http.StatusForbidden, "OriginRejected", "cross-origin requests are not allowed")
 			return
 		}
+		// Checking a token can make the server fetch the IdP's signing keys, so
+		// limit each client address before looking at the token at all.
+		if !s.servingIPLimiter.allow(r.Context(), "ossie-ip:"+clientIP(r)) {
+			w.Header().Set("Retry-After", "10")
+			apierr.Write(w, http.StatusTooManyRequests, "RateLimited", "too many requests; slow down")
+			return
+		}
 		challenge := fmt.Sprintf(`Bearer realm="aistor-catalog", resource_metadata="%s"`, s.resourceMetadataURL())
 		authz := r.Header.Get("Authorization")
 		token, ok := strings.CutPrefix(authz, "Bearer ")

@@ -50,7 +50,7 @@ func newEnvCfg(t *testing.T, useRedis bool, extra string) *env {
 	cfgYAML := `
 server: { publicUrl: "` + pub + `" }
 session: { keys: [{ id: k1, value: "0000000000000000000000000000000000000000000000000000000000000001" }] }
-auth: { ldap: { enabled: true }, builtin: { enabled: true }, adminUsers: [alice] }
+auth: { ldap: { enabled: true }, builtin: { enabled: true }, adminUsers: [ldap:alice] }
 clusters: [{ id: dev, endpoint: "` + fake.URL() + `" }]
 limits: { loginPerMinute: 1000 }
 ` + extra

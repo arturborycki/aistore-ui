@@ -62,16 +62,52 @@ func (a *API) clusters() []string {
 	return out
 }
 
-// index lists every model the caller may read, optionally on one cluster.
-func (a *API) index(req *http.Request, only string) ([]IndexEntry, bool) {
-	var out []IndexEntry
-	truncated := false
+// scanAll scans every cluster (or only one). A cluster that fails is reported
+// in errs by ID; if every scanned cluster fails, err is the first failure, so
+// expired or rejected credentials are not mistaken for "no models".
+func (a *API) scanAll(req *http.Request, only string, each func(cluster string, models []scanned)) (truncated bool, errs map[string]string, err error) {
+	scanned := 0
 	for _, c := range a.clusters() {
 		if only != "" && c != only {
 			continue
 		}
-		models, tr := a.ScanCluster(withCluster(req, c), c, a.Deps.Clients[c])
+		scanned++
+		models, tr, e := a.ScanCluster(withCluster(req, c), c, a.Deps.Clients[c])
+		if e != nil {
+			if err == nil {
+				err = e
+			}
+			if errs == nil {
+				errs = map[string]string{}
+			}
+			_, _, errs[c] = errorText(e)
+			continue
+		}
 		truncated = truncated || tr
+		each(c, models)
+	}
+	if only != "" && scanned == 0 {
+		return false, nil, &StoreError{Status: http.StatusNotFound, Type: "NoSuchCluster", Message: "unknown cluster"}
+	}
+	if len(errs) < scanned {
+		err = nil
+	}
+	return truncated, errs, err
+}
+
+// errorText returns the status, code and message reported for err.
+func errorText(err error) (int, string, string) {
+	var se *StoreError
+	if errors.As(err, &se) {
+		return se.Status, se.Type, se.Message
+	}
+	return catalog.ClassifyTransportErr(err)
+}
+
+// index lists every model the caller may read, optionally on one cluster.
+func (a *API) index(req *http.Request, only string) ([]IndexEntry, bool, map[string]string, error) {
+	out := []IndexEntry{}
+	truncated, errs, err := a.scanAll(req, only, func(c string, models []scanned) {
 		for _, s := range models {
 			e := IndexEntry{ID: fmt.Sprintf("%s/%s/%s/%s", c, s.WH, strings.Join(s.NS, "."), s.Name), Cluster: c, Warehouse: s.WH, Namespace: s.NS, Name: s.Name, Description: s.Model.Description, URL: ModelURL(c, s.WH, s.NS, s.Name)}
 			for _, d := range s.Model.Datasets {
@@ -82,8 +118,8 @@ func (a *API) index(req *http.Request, only string) ([]IndexEntry, bool) {
 			}
 			out = append(out, e)
 		}
-	}
-	return out, truncated
+	})
+	return out, truncated, errs, err
 }
 
 // withCluster sets the chi "cluster" URL parameter for handlers reused outside their route.
@@ -101,11 +137,16 @@ func withCluster(req *http.Request, cluster string) *http.Request {
 }
 
 func (a *API) handleIndex(w http.ResponseWriter, req *http.Request) {
-	entries, truncated := a.index(req, req.URL.Query().Get("cluster"))
-	if entries == nil {
-		entries = []IndexEntry{}
+	entries, truncated, errs, err := a.index(req, req.URL.Query().Get("cluster"))
+	if err != nil {
+		a.writeErr(w, err)
+		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"specVersion": SpecVersion, "models": entries, "truncated": truncated})
+	out := map[string]any{"specVersion": SpecVersion, "models": entries, "truncated": truncated}
+	if len(errs) > 0 {
+		out["clusterErrors"] = errs
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (a *API) handleServeModel(w http.ResponseWriter, req *http.Request) {
@@ -142,24 +183,18 @@ func (a *API) handleServeModel(w http.ResponseWriter, req *http.Request) {
 	_, _ = w.Write(b)
 }
 
-func (a *API) search(req *http.Request, q, only string) ([]SearchHit, bool) {
-	var hits []SearchHit
-	truncated := false
-	for _, c := range a.clusters() {
-		if only != "" && c != only {
-			continue
-		}
-		models, tr := a.ScanCluster(withCluster(req, c), c, a.Deps.Clients[c])
-		truncated = truncated || tr
+func (a *API) search(req *http.Request, q, only string) ([]SearchHit, bool, map[string]string, error) {
+	hits := []SearchHit{}
+	truncated, errs, err := a.scanAll(req, only, func(c string, models []scanned) {
 		for _, h := range SearchModels(models, q, 50) {
 			h.Cluster = c
 			hits = append(hits, h)
 		}
-	}
+	})
 	if len(hits) > 50 {
 		hits = hits[:50]
 	}
-	return hits, truncated
+	return hits, truncated, errs, err
 }
 
 func (a *API) handleServeSearch(w http.ResponseWriter, req *http.Request) {
@@ -168,11 +203,16 @@ func (a *API) handleServeSearch(w http.ResponseWriter, req *http.Request) {
 		a.writeErr(w, badRequest("q must be 2-100 characters"))
 		return
 	}
-	hits, truncated := a.search(req, q, req.URL.Query().Get("cluster"))
-	if hits == nil {
-		hits = []SearchHit{}
+	hits, truncated, errs, err := a.search(req, q, req.URL.Query().Get("cluster"))
+	if err != nil {
+		a.writeErr(w, err)
+		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"results": hits, "truncated": truncated})
+	out := map[string]any{"results": hits, "truncated": truncated}
+	if len(errs) > 0 {
+		out["clusterErrors"] = errs
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // ---------------------------------------------------------------- MCP
@@ -317,11 +357,7 @@ func (a *API) HandleMCP(serverVersion string) http.HandlerFunc {
 // results with isError so the agent can read them.
 func (a *API) callTool(req *http.Request, name string, args json.RawMessage) (text string, structured any, isError bool, rpcErr *rpcError) {
 	fail := func(err error) (string, any, bool, *rpcError) {
-		var se *StoreError
-		if errors.As(err, &se) {
-			return se.Message, nil, true, nil
-		}
-		_, _, msg := catalog.ClassifyTransportErr(err)
+		_, _, msg := errorText(err)
 		return msg, nil, true, nil
 	}
 	switch name {
@@ -330,11 +366,14 @@ func (a *API) callTool(req *http.Request, name string, args json.RawMessage) (te
 			Cluster string `json:"cluster"`
 		}
 		_ = json.Unmarshal(args, &p)
-		entries, truncated := a.index(req, p.Cluster)
-		if entries == nil {
-			entries = []IndexEntry{}
+		entries, truncated, errs, err := a.index(req, p.Cluster)
+		if err != nil {
+			return fail(err)
 		}
 		out := map[string]any{"models": entries, "truncated": truncated}
+		if len(errs) > 0 {
+			out["clusterErrors"] = errs
+		}
 		b, _ := json.MarshalIndent(out, "", "  ")
 		return string(b), out, false, nil
 	case "get_model":
@@ -380,11 +419,14 @@ func (a *API) callTool(req *http.Request, name string, args json.RawMessage) (te
 		if len([]rune(q)) < 2 || len(q) > 100 {
 			return "query must be 2-100 characters", nil, true, nil
 		}
-		hits, truncated := a.search(req, q, p.Cluster)
-		if hits == nil {
-			hits = []SearchHit{}
+		hits, truncated, errs, err := a.search(req, q, p.Cluster)
+		if err != nil {
+			return fail(err)
 		}
 		out := map[string]any{"results": hits, "truncated": truncated}
+		if len(errs) > 0 {
+			out["clusterErrors"] = errs
+		}
 		b, _ := json.MarshalIndent(out, "", "  ")
 		return string(b), out, false, nil
 	}

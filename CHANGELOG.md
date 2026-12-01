@@ -6,6 +6,53 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+### Security
+
+- **`auth.adminUsers` entries name the sign-in method:** `ldap:alice`,
+  `builtin:ACCESSKEY` or `oidc:<username or subject>`. Before, a bare
+  `alice` also matched an access key named `alice`. A bare name still works
+  when a single sign-in method is enabled; with several, it is ignored and
+  logged at startup. **Check `adminUsers` before upgrading** if you enable
+  more than one sign-in method.
+- A session that was signed out or revoked while one of its requests was
+  renewing OIDC credentials could come back, without appearing in the
+  session lists. Session writes now only update sessions that still exist.
+- Admin rights follow group changes at the identity provider when OIDC
+  credentials are renewed, instead of lasting until the session ends.
+- With `server.trustProxy`, the client IP is the `X-Forwarded-For` entry
+  added by the nearest trusted proxy (new: `server.proxyHops`, default 1),
+  not the leftmost entry, which the client controls. Sign-in attempts are
+  also limited per account, not only per address.
+- Failed sign-ins no longer go into the activity of the user whose name was
+  typed (anyone could fill it). Administrators still see them. The activity
+  stores are bounded in the number of users they track.
+- The logout URL no longer carries the ID token. Providers that need it can
+  have it back with `auth.oidc.endSessionIdTokenHint`.
+- An SSO step-up needs the identity provider to report when the user signed
+  in (`auth_time`); a silent single sign-on no longer counts.
+- Requests to `/ossie` are limited per address before the token is checked,
+  and a failing identity provider is not queried again for 10 seconds.
+- Reading manifests (Files tab, column statistics) is bounded for the whole
+  server, objects are limited to 32 MiB, and the remaining reads stop at the
+  first error.
+- A rare data race between parallel credential renewals in one request.
+
+### Fixes
+
+- Semantic search, model usage, the model index and the MCP tools report
+  expired credentials or an unreachable cluster as errors instead of "no
+  models". Models in every warehouse are found, not only the first 1000
+  warehouses'. When one of several clusters fails, the others' results come
+  back with `clusterErrors`.
+- Configuration:
+  - `stsDuration` below 15 minutes, which AIStor rejects (every sign-in then
+    failed as "invalid credentials"), and negative limits are startup
+    errors.
+  - Only `${VAR}` is expanded, and `$$` is a literal `$`. A secret such as
+    `pa$$word` used to lose its dollar signs.
+
+### Other changes
+
 - The UI is in the TrueNAS community catalog as **Iceberg Catalog UI**.
 - Additional origins (`server.extraOrigins`) are reduced to
   `scheme://host[:port]`, so a trailing slash, a path or a default port no

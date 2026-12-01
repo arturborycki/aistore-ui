@@ -43,6 +43,17 @@ func (s *MemoryStore) janitor() {
 					delete(s.data, k)
 				}
 			}
+			// Drop index entries whose session is gone.
+			for sub, handles := range s.index {
+				for h, k := range handles {
+					if _, ok := s.data[k]; !ok {
+						delete(handles, h)
+					}
+				}
+				if len(handles) == 0 {
+					delete(s.index, sub)
+				}
+			}
 			s.mu.Unlock()
 		}
 	}
@@ -64,6 +75,16 @@ func (s *MemoryStore) Get(_ context.Context, key string) ([]byte, error) {
 func (s *MemoryStore) Set(_ context.Context, key string, value []byte, ttl time.Duration) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.data[key] = memEntry{v: append([]byte(nil), value...), exp: time.Now().Add(ttl)}
+	return nil
+}
+
+func (s *MemoryStore) Replace(_ context.Context, key string, value []byte, ttl time.Duration) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if e, ok := s.data[key]; !ok || time.Now().After(e.exp) {
+		return ErrNotFound
+	}
 	s.data[key] = memEntry{v: append([]byte(nil), value...), exp: time.Now().Add(ttl)}
 	return nil
 }
@@ -143,6 +164,17 @@ func (s *RedisStore) Get(ctx context.Context, key string) ([]byte, error) {
 
 func (s *RedisStore) Set(ctx context.Context, key string, value []byte, ttl time.Duration) error {
 	return s.c.Set(ctx, key, value, ttl).Err()
+}
+
+func (s *RedisStore) Replace(ctx context.Context, key string, value []byte, ttl time.Duration) error {
+	ok, err := s.c.SetXX(ctx, key, value, ttl).Result()
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (s *RedisStore) Delete(ctx context.Context, key string) error {
