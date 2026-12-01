@@ -20,7 +20,7 @@ export function HistoryPanel({ cluster, wh, ns, name, onRestore }: { cluster: st
   const selected = versions.find((v) => v.versionId === sel) ?? versions[0]
   const idx = selected ? versions.indexOf(selected) : -1
   const prev = idx >= 0 ? versions[idx + 1] : undefined
-  const yaml = (v?: string) => ({ queryKey: ['semantic-yaml', cluster, wh, ns.join('\u001f'), name, v ?? 'none'], queryFn: () => ossie.yaml(cluster, wh, ns, name, v), enabled: !!v, staleTime: Infinity })
+  const yaml = (v?: string) => ({ queryKey: semanticKeys.yaml(cluster, wh, ns, name, v ?? 'none'), queryFn: () => ossie.yaml(cluster, wh, ns, name, v), enabled: !!v, staleTime: Infinity })
   const a = useQuery(yaml(prev?.versionId))
   const b = useQuery(yaml(selected?.versionId))
   const [restoring, setRestoring] = useState(false)

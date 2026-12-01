@@ -3,13 +3,14 @@ import { Check, Copy } from 'lucide-react'
 import { cn } from '@/lib/cn'
 import { Tooltip } from './tooltip'
 
-export function CopyButton({ value, label = 'Copy', className }: { value: string; label?: string; className?: string }) {
+export function CopyButton({ value, label = 'Copy', className, disabled }: { value: string; label?: string; className?: string; disabled?: boolean }) {
   const [done, setDone] = useState(false)
   return (
     <Tooltip content={done ? 'Copied' : label}>
       <button
         type="button"
         aria-label={label}
+        disabled={disabled}
         onClick={async (e) => {
           e.stopPropagation()
           try {
@@ -20,7 +21,7 @@ export function CopyButton({ value, label = 'Copy', className }: { value: string
             /* clipboard blocked */
           }
         }}
-        className={cn('inline-flex size-6 items-center justify-center rounded text-subtle hover:bg-surface hover:text-fg', className)}
+        className={cn('inline-flex size-6 items-center justify-center rounded text-subtle hover:bg-surface hover:text-fg disabled:pointer-events-none disabled:opacity-40', className)}
       >
         {done ? <Check className="size-3.5 text-success" /> : <Copy className="size-3.5" />}
       </button>

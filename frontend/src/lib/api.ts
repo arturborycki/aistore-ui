@@ -12,6 +12,9 @@ import { parseJSON, stringifyJSON } from './json'
  *   and, on success, the request is retried once. CredentialsExpired (the
  *   short-lived AIStor credentials of a password session ran out) does the
  *   same with a "sign in again" prompt instead of ending the session.
+ * - A CSRFRejected response (the token went stale, e.g. after signing in again
+ *   in another tab) refreshes the token through the registered refresher and
+ *   retries the request once.
  */
 
 export class ApiError extends Error {
@@ -60,6 +63,27 @@ type StepUpHandler = (reason: ReauthReason) => Promise<boolean>
 let stepUpHandler: StepUpHandler | null = null
 export function registerStepUpHandler(h: StepUpHandler | null) {
   stepUpHandler = h
+}
+
+/** Fetches a fresh CSRF token; resolves true when the failed request may be retried. */
+type CsrfRefresher = () => Promise<boolean>
+let csrfRefresher: CsrfRefresher | null = null
+export function registerCsrfRefresher(h: CsrfRefresher | null) {
+  csrfRefresher = h
+}
+
+// Concurrent requests rejected for a stale token share one refresh.
+let pendingCsrf: Promise<boolean> | null = null
+function refreshCsrf(): Promise<boolean> {
+  if (!csrfRefresher) return Promise.resolve(false)
+  if (!pendingCsrf) {
+    pendingCsrf = csrfRefresher()
+      .catch(() => false)
+      .finally(() => {
+        pendingCsrf = null
+      })
+  }
+  return pendingCsrf
 }
 
 // Concurrent requests failing for the same reason share one prompt.
@@ -121,6 +145,8 @@ export interface RequestOptions {
   text?: boolean
   /** internal: set on the retry after step-up */
   _retried?: boolean
+  /** internal: set on the retry after a CSRF token refresh */
+  _csrfRetried?: boolean
 }
 
 const SAFE = new Set(['GET', 'HEAD'])
@@ -170,6 +196,9 @@ export async function request<T>(method: string, path: string, opts: RequestOpti
   }
   const err = new ApiError({ status: resp.status, type, message, headers: resp.headers, body })
 
+  if (err.status === 403 && err.type === 'CSRFRejected' && !opts._csrfRetried) {
+    if (await refreshCsrf()) return request<T>(method, path, { ...opts, _csrfRetried: true })
+  }
   if ((err.type === 'StepUpRequired' || err.type === 'CredentialsExpired') && !opts._retried && !opts.background) {
     const ok = await reauthenticate(err.type === 'StepUpRequired' ? 'step-up' : 'credentials')
     if (ok) return request<T>(method, path, { ...opts, _retried: true })

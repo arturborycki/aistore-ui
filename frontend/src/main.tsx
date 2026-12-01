@@ -1,6 +1,6 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { BrowserRouter } from 'react-router'
+import { createBrowserRouter, RouterProvider } from 'react-router'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { setNonce } from 'get-nonce'
 import { ApiError } from '@/lib/api'
@@ -32,22 +32,31 @@ const queryClient = new QueryClient({
   },
 })
 
+// A data router (one splat route; App keeps its own <Routes>) so pages can
+// block in-app navigation while they hold unsaved edits (useBlocker).
+const router = createBrowserRouter([
+  {
+    path: '*',
+    element: (
+      <ThemeProvider>
+        <TooltipProvider>
+          <ToastProvider>
+            <AuthProvider>
+              <ChangeSetProvider>
+                <App />
+              </ChangeSetProvider>
+            </AuthProvider>
+          </ToastProvider>
+        </TooltipProvider>
+      </ThemeProvider>
+    ),
+  },
+])
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
-      <BrowserRouter>
-        <ThemeProvider>
-          <TooltipProvider>
-            <ToastProvider>
-              <AuthProvider>
-                <ChangeSetProvider>
-                  <App />
-                </ChangeSetProvider>
-              </AuthProvider>
-            </ToastProvider>
-          </TooltipProvider>
-        </ThemeProvider>
-      </BrowserRouter>
+      <RouterProvider router={router} />
     </QueryClientProvider>
   </StrictMode>,
 )

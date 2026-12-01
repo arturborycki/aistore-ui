@@ -98,7 +98,14 @@ function MetricEditor({ model, metric, onChange, onRemove, serverProblems }: { m
   const sql = sqlOf(metric.expression)
   const live = metricProblems(model, sql)
   const others = metric.expression.dialects.filter((d) => d.dialect !== 'ANSI_SQL')
+  // The editor stays mounted when the selection moves to another metric (e.g.
+  // after a removal), so follow the name it shows.
   const [nameText, setNameText] = useState(metric.name)
+  const [seenName, setSeenName] = useState(metric.name)
+  if (seenName !== metric.name) {
+    setSeenName(metric.name)
+    setNameText(metric.name)
+  }
   const clash = nameText !== metric.name && (model.metrics ?? []).some((m) => m.name.toLowerCase() === nameText.toLowerCase())
   return (
     <Card>

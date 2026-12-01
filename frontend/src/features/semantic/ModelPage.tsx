@@ -15,6 +15,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { ErrorState, InlineError } from '@/components/ui/states'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useToast } from '@/components/ui/toast'
+import { UnsavedChangesDialog } from '@/components/ui/unsaved-changes'
 import { cn } from '@/lib/cn'
 import { formatDateTime, formatRelative } from '@/lib/format'
 import { decodeNamespaceParam } from '@/lib/namespace'
@@ -125,6 +126,7 @@ export function ModelPage() {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: semanticKeys.list(cluster, wh, ns) })
       toast.success(`Deleted model ${name}`)
+      ed.leave.allowLeave()
       navigate(`${paths.namespace(cluster, wh, ns)}?tab=semantic`, { replace: true })
     },
   })
@@ -326,6 +328,7 @@ export function ModelPage() {
         pending={remove.isPending}
         error={remove.error}
       />
+      <UnsavedChangesDialog blocker={ed.leave.blocker} description={`Your unsaved changes to the model ${name} will be lost if you leave this page.`} />
     </div>
   )
 }
