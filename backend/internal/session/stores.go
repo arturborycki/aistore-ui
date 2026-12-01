@@ -89,6 +89,14 @@ func (s *MemoryStore) Replace(_ context.Context, key string, value []byte, ttl t
 	return nil
 }
 
+func (s *MemoryStore) Take(_ context.Context, key string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e, ok := s.data[key]
+	delete(s.data, key)
+	return ok && !time.Now().After(e.exp), nil
+}
+
 func (s *MemoryStore) Delete(_ context.Context, key string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -175,6 +183,11 @@ func (s *RedisStore) Replace(ctx context.Context, key string, value []byte, ttl 
 		return ErrNotFound
 	}
 	return nil
+}
+
+func (s *RedisStore) Take(ctx context.Context, key string) (bool, error) {
+	n, err := s.c.Del(ctx, key).Result()
+	return n > 0, err
 }
 
 func (s *RedisStore) Delete(ctx context.Context, key string) error {

@@ -297,13 +297,17 @@ func (s *Server) csrf(next http.Handler) http.Handler {
 
 // rateLimiter decides whether a request identified by key may proceed.
 type rateLimiter interface {
+	// allow takes one unit for key and reports whether it was available.
 	allow(ctx context.Context, key string) bool
+	// exhausted reports, without taking a unit, whether key is used up.
+	exhausted(ctx context.Context, key string) bool
 }
 
 // limiter is a process-local keyed token-bucket rate limiter with idle eviction.
 type limiter struct {
 	mu      sync.Mutex
 	perMin  int
+	burst   int
 	buckets map[string]*bucket
 }
 
@@ -312,8 +316,11 @@ type bucket struct {
 	seen time.Time
 }
 
-func newLimiter(perMinute int) *limiter {
-	l := &limiter{perMin: perMinute, buckets: map[string]*bucket{}}
+func newLimiter(perMinute int) *limiter { return newLimiterBurst(perMinute, 0) }
+
+// newLimiterBurst sets the burst (0: a quarter minute's worth, at least 5).
+func newLimiterBurst(perMinute, burst int) *limiter {
+	l := &limiter{perMin: perMinute, burst: burst, buckets: map[string]*bucket{}}
 	go func() {
 		for range time.Tick(5 * time.Minute) {
 			l.mu.Lock()
@@ -333,15 +340,22 @@ func (l *limiter) allow(_ context.Context, key string) bool {
 	defer l.mu.Unlock()
 	b, ok := l.buckets[key]
 	if !ok {
-		burst := l.perMin / 4
-		if burst < 5 {
-			burst = 5
+		burst := l.burst
+		if burst == 0 {
+			burst = max(l.perMin/4, 5)
 		}
 		b = &bucket{l: rate.NewLimiter(rate.Limit(float64(l.perMin)/60), burst)}
 		l.buckets[key] = b
 	}
 	b.seen = time.Now()
 	return b.l.Allow()
+}
+
+func (l *limiter) exhausted(_ context.Context, key string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	b, ok := l.buckets[key]
+	return ok && b.l.Tokens() < 1
 }
 
 func (s *Server) rateLimit(l rateLimiter, byIP bool) func(http.Handler) http.Handler {

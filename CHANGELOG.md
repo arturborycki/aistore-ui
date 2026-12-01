@@ -66,7 +66,9 @@ All notable changes to this project are documented here. Versions follow
 - With `server.trustProxy`, the client IP is the `X-Forwarded-For` entry
   added by the nearest trusted proxy (new: `server.proxyHops`, default 1),
   not the leftmost entry, which the client controls. Sign-in attempts are
-  also limited per account, not only per address.
+  also limited per account: an account that has had more than three
+  addresses' worth of failed attempts (3 × `limits.loginPerMinute`) waits a
+  moment. Only failures count, so a single address cannot lock anyone out.
 - Failed sign-ins no longer go into the activity of the user whose name was
   typed (anyone could fill it). Administrators still see them. The activity
   stores are bounded in the number of users they track.
@@ -80,6 +82,11 @@ All notable changes to this project are documented here. Versions follow
   server, objects are limited to 32 MiB, and the remaining reads stop at the
   first error.
 - A rare data race between parallel credential renewals in one request.
+  OIDC renewals for several clusters of one session no longer race for the
+  same refresh token, and a session's idle-timer update no longer writes
+  back older credentials.
+- A step-up that raced with a sign-out or an administrator's revoke could
+  keep the session alive under its new ID.
 
 ### Fixes
 

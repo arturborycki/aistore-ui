@@ -226,7 +226,10 @@ func (s *Server) accessKeyCaller(w http.ResponseWriter, r *http.Request, cred st
 		return caller, true
 	}
 	// Not cached: this costs an STS call, and a wrong secret is a guess.
-	if !s.loginLimiter.allow(r.Context(), "ossie-key:"+ak) || !s.loginLimiter.allow(r.Context(), "ossie-key-ip:"+clientIP(r)) {
+	if !s.allowLoginFor(w, r, "builtin:"+ak) {
+		return nil, false
+	}
+	if !s.loginLimiter.allow(r.Context(), "ossie-key-ip:"+clientIP(r)) {
 		tooMany(w, "too many attempts to authenticate; try again shortly")
 		return nil, false
 	}
@@ -246,6 +249,7 @@ func (s *Server) accessKeyCaller(w http.ResponseWriter, r *http.Request, cred st
 	}
 	actor := audit.Actor{Username: ak, Method: "builtin"} // not authenticated: global activity only
 	if denied || !unreachable {
+		s.noteFailure(r, "builtin:"+ak)
 		s.recordAuth(r, actor, "ServingAccessKey", "denied", "invalid credentials")
 		s.unauthorized(w, "", "InvalidCredentials", "the access key was not accepted")
 		return nil, false

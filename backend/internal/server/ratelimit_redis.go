@@ -23,9 +23,19 @@ func newRedisLimiter(c redis.UniversalClient, name string, perMinute int, log *s
 	return &redisLimiter{c: c, prefix: "aistor-ui:rl:" + name + ":", perMin: int64(perMinute), log: log}
 }
 
+func (l *redisLimiter) windowKey(key string) string {
+	return l.prefix + key + ":" + strconv.FormatInt(time.Now().Unix()/60, 10)
+}
+
+func (l *redisLimiter) exhausted(ctx context.Context, key string) bool {
+	ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	n, err := l.c.Get(ctx, l.windowKey(key)).Int64()
+	return err == nil && n >= l.perMin
+}
+
 func (l *redisLimiter) allow(ctx context.Context, key string) bool {
-	window := time.Now().Unix() / 60
-	k := l.prefix + key + ":" + strconv.FormatInt(window, 10)
+	k := l.windowKey(key)
 	ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer cancel()
 	pipe := l.c.TxPipeline()

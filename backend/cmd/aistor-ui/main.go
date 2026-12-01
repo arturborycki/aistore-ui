@@ -183,8 +183,11 @@ func run() error {
 	}
 	err = httpSrv.Shutdown(ctx)
 	cancelBase()
-	// Queued audit records still go out, within the same window.
-	if aerr := auditLog.Close(ctx); aerr != nil {
+	// Queued audit records still go out, in a window of their own (the
+	// HTTP shutdown may have used up its own).
+	actx, acancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer acancel()
+	if aerr := auditLog.Close(actx); aerr != nil {
 		log.Warn("shutdown", "err", aerr)
 	}
 	if redisClient != nil {
