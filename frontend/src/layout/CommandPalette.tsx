@@ -3,11 +3,12 @@ import { Command } from 'cmdk'
 import * as D from '@radix-ui/react-dialog'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router'
-import { Activity, LaptopMinimal, LayoutDashboard, LoaderCircle, LogOut, Monitor, Moon, Search, Sun, Warehouse } from 'lucide-react'
+import { Activity, CircleAlert, LaptopMinimal, LayoutDashboard, LoaderCircle, LogOut, Monitor, Moon, Search, Sun, Warehouse } from 'lucide-react'
 import { useAuth } from '@/auth/AuthContext'
 import { EntityIcon } from '@/components/ui/entity-icon'
 import { Kbd } from '@/components/ui/kbd'
 import { searchCatalog, type SearchHit } from '@/lib/catalog'
+import { rankMatches } from '@/lib/rank'
 import { ossie } from '@/lib/ossie'
 import { useSemanticEnabled } from '@/features/semantic/ModelsTab'
 import type { Namespace } from '@/lib/namespace'
@@ -41,6 +42,13 @@ function useDebounced(value: string, ms: number) {
   return v
 }
 
+/** Most catalog entries the palette offers from the explorer's cache at once. */
+export const PALETTE_LIMIT = 200
+
+type LocalEntry = { kind: 'warehouse' | 'namespace' | 'table' | 'view'; wh: string; ns: Namespace; name: string }
+const localValue = (l: LocalEntry) =>
+  l.kind === 'warehouse' ? `warehouse ${l.wh}` : l.kind === 'namespace' ? `namespace ${l.wh}.${l.ns.join('.')}` : `${l.kind} ${l.wh}.${l.ns.join('.')}.${l.name}`
+
 const itemCls =
   'flex h-8 cursor-default select-none items-center gap-2 rounded-[5px] px-2 text-[13px] data-[selected=true]:bg-surface [&_svg]:size-4 [&_svg]:shrink-0'
 
@@ -65,22 +73,30 @@ export function CommandPalette({ cluster, open, onOpenChange }: { cluster: strin
   })
 
   // Search everything the explorer has already loaded (no extra catalog calls).
-  const { warehouses, namespaces, leaves } = useMemo(() => {
-    const leaves: { kind: 'table' | 'view'; wh: string; ns: Namespace; name: string }[] = []
-    if (!open) return { warehouses: [] as string[], namespaces: [] as { wh: string; ns: Namespace }[], leaves }
-    const whs = qc.getQueryData<string[]>(['tree', cluster, 'warehouses']) ?? []
-    const nss: { wh: string; ns: Namespace }[] = []
+  const local = useMemo(() => {
+    const out: LocalEntry[] = []
+    if (!open) return out
+    for (const wh of qc.getQueryData<string[]>(['tree', cluster, 'warehouses']) ?? []) out.push({ kind: 'warehouse', wh, ns: [], name: wh })
     for (const [key, data] of qc.getQueriesData<Namespace[]>({ queryKey: ['tree', cluster, 'ns'] })) {
       const wh = key[3] as string
-      for (const ns of data ?? []) nss.push({ wh, ns })
+      for (const ns of data ?? []) out.push({ kind: 'namespace', wh, ns, name: ns[ns.length - 1] })
     }
     for (const kind of ['tables', 'views'] as const) {
       for (const [key, data] of qc.getQueriesData<{ name: string; namespace: string[] }[]>({ queryKey: ['tree', cluster, kind] })) {
-        for (const id of data ?? []) leaves.push({ kind: kind === 'tables' ? 'table' : 'view', wh: key[3] as string, ns: id.namespace, name: id.name })
+        for (const id of data ?? []) out.push({ kind: kind === 'tables' ? 'table' : 'view', wh: key[3] as string, ns: id.namespace, name: id.name })
       }
     }
-    return { warehouses: whs, namespaces: nss, leaves }
+    return out
   }, [open, qc, cluster])
+  // A large catalog can have tens of thousands of cached entries; offer only the best matches.
+  const { warehouses, namespaces, leaves } = useMemo(() => {
+    const shown = rankMatches(local, input, (l) => ({ name: l.name, path: localValue(l) }), PALETTE_LIMIT)
+    return {
+      warehouses: shown.filter((l) => l.kind === 'warehouse').map((l) => l.wh),
+      namespaces: shown.filter((l) => l.kind === 'namespace'),
+      leaves: shown.filter((l): l is LocalEntry & { kind: 'table' | 'view' } => l.kind === 'table' || l.kind === 'view'),
+    }
+  }, [local, input])
 
   const semanticOn = useSemanticEnabled()
   const semantic = useQuery({
@@ -134,8 +150,23 @@ export function CommandPalette({ cluster, open, onOpenChange }: { cluster: strin
             </div>
             <Command.List className="max-h-[50vh] overflow-y-auto p-1.5">
               <Command.Empty className="px-3 py-6 text-center text-[13px] text-muted">
-                {remote.isFetching ? 'Searching the catalog…' : input.trim().length === 1 ? 'Type at least two characters to search the whole catalog.' : 'No results.'}
+                {remote.isFetching
+                  ? 'Searching the catalog…'
+                  : input.trim().length === 1
+                    ? 'Type at least two characters to search the whole catalog.'
+                    : remote.isError && term.length >= 2
+                      ? 'No results here, and the catalog search failed (see above).'
+                      : 'No results.'}
               </Command.Empty>
+              {term.length >= 2 && remote.isError && !remote.isFetching && (
+                <div role="alert" className="mx-1 my-1.5 flex items-start gap-2 rounded-[var(--radius-control)] bg-danger-subtle px-2.5 py-2 text-[12.5px] text-danger">
+                  <CircleAlert className="mt-0.5 size-4 shrink-0" />
+                  <span className="min-w-0 flex-1 break-words">Catalog search failed: {remote.error instanceof Error ? remote.error.message : String(remote.error)}</span>
+                  <button type="button" className="shrink-0 font-medium underline-offset-2 hover:underline" onClick={() => remote.refetch()}>
+                    Retry
+                  </button>
+                </div>
+              )}
               <Command.Group heading="Go to" className={groupCls}>
                 <Command.Item className={itemCls} onSelect={() => go(paths.overview(cluster))}>
                   <LayoutDashboard className="text-muted" /> Overview
