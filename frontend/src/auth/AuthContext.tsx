@@ -1,8 +1,8 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Navigate, useLocation, useNavigate } from 'react-router'
 import { LoaderCircle } from 'lucide-react'
-import { ApiError, onSessionExpired, setCsrfToken } from '@/lib/api'
+import { ApiError, onSessionExpired, registerCsrfRefresher, setCsrfToken } from '@/lib/api'
 import { sessionApi, type Me } from '@/lib/session'
 
 interface AuthValue {
@@ -52,17 +52,58 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(
     () =>
       onSessionExpired(() => {
-        if (!qc.getQueryData(['me'])) return
-        qc.setQueryData(['me'], null)
-        qc.removeQueries({ predicate: (query) => query.queryKey[0] !== 'me' })
-        const returnTo = location.pathname + location.search
-        navigate(`/login?expired=1&returnTo=${encodeURIComponent(returnTo)}`, { replace: true })
+        if (qc.getQueryData(['me'])) qc.setQueryData(['me'], null)
       }),
-    [qc, navigate, location.pathname, location.search],
+    [qc],
   )
+
+  // A write rejected for a stale CSRF token (e.g. after signing in again in
+  // another tab): adopt the current session's token, and allow the retry only
+  // while the session still belongs to the same user.
+  useEffect(() => {
+    registerCsrfRefresher(async () => {
+      const before = qc.getQueryData<Me | null>(['me'])
+      let m: Me
+      try {
+        m = await sessionApi.me(true)
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 401) qc.setQueryData(['me'], null)
+        return false
+      }
+      setMe(m)
+      return !!before && before.user.sub === m.user.sub
+    })
+    return () => registerCsrfRefresher(null)
+  }, [qc, setMe])
+
+  // When the session ends, or another user's session replaces it, nothing
+  // cached for the previous user may survive: the next user signing in on
+  // this browser must not see it. A session that ended on its own (inactivity,
+  // revoked, a 401 anywhere) also goes to sign-in with "session ended".
+  const sub = me?.user.sub ?? null
+  const prevSub = useRef<string | null>(null)
+  const loggingOut = useRef(false)
+  const here = location.pathname + location.search
+  useEffect(() => {
+    const prev = prevSub.current
+    prevSub.current = sub
+    if (!prev || prev === sub) return
+    if (sub) {
+      // Another user signed in on this browser: refetch what is shown as them.
+      void qc.resetQueries({ predicate: (query) => query.queryKey[0] !== 'me' })
+      return
+    }
+    qc.removeQueries({ predicate: (query) => query.queryKey[0] !== 'me' })
+    if (loggingOut.current) {
+      loggingOut.current = false
+      return
+    }
+    if (location.pathname !== '/login') navigate(`/login?expired=1&returnTo=${encodeURIComponent(here)}`, { replace: true })
+  }, [sub, qc, navigate, here, location.pathname])
 
   const logout = useCallback(async () => {
     let redirect: string | undefined
+    loggingOut.current = true
     try {
       redirect = (await sessionApi.logout()).redirect
     } finally {

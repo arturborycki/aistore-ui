@@ -675,15 +675,17 @@ type scanned struct {
 }
 
 // scan reads models under prefix (recursively), within the configured budget.
-func (a *API) scan(req *http.Request, cluster string, client *aistor.Client, prefix string, budget *int) ([]scanned, bool) {
+// Documents that cannot be read or parsed are skipped; a failed listing is an
+// error, so expired credentials are not mistaken for "no models".
+func (a *API) scan(req *http.Request, cluster string, client *aistor.Client, prefix string, budget *int) ([]scanned, bool, error) {
 	list, truncated, err := a.Store.List(req, cluster, client, prefix, false, *budget)
 	if err != nil {
-		return nil, false
+		return nil, false, err
 	}
 	var out []scanned
 	for _, l := range list {
 		if *budget <= 0 {
-			return out, true
+			return out, true, nil
 		}
 		*budget--
 		wh, ns, name, ok := ParseKey(l.Key)
@@ -692,6 +694,9 @@ func (a *API) scan(req *http.Request, cluster string, client *aistor.Client, pre
 		}
 		obj, err := a.Store.Get(req, cluster, client, l.Key, "", a.Cfg.MaxModelBytes)
 		if err != nil {
+			if !skippable(err) {
+				return out, truncated, err
+			}
 			continue
 		}
 		m, ps, err := Parse(obj.Body, a.limits())
@@ -700,7 +705,15 @@ func (a *API) scan(req *http.Request, cluster string, client *aistor.Client, pre
 		}
 		out = append(out, scanned{Key: l.Key, WH: wh, NS: ns, Name: name, Model: m})
 	}
-	return out, truncated
+	return out, truncated, nil
+}
+
+// skippable reports whether a scan may pass over err: the caller may not read
+// that object or prefix, or it is gone. Anything else (expired credentials, an
+// unreachable cluster) fails the scan.
+func skippable(err error) bool {
+	var se *StoreError
+	return errors.As(err, &se) && (se.Status == http.StatusForbidden || se.Status == http.StatusNotFound || se.Type == "ModelTooLarge")
 }
 
 type usage struct {
@@ -737,7 +750,11 @@ func (a *API) handleUsage(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	budget := a.Cfg.MaxScan
-	models, truncated := a.scan(req, t.cluster, t.client, t.wh+"/", &budget)
+	models, truncated, err := a.scan(req, t.cluster, t.client, t.wh+"/", &budget)
+	if err != nil && !skippable(err) {
+		a.writeErr(w, err)
+		return
+	}
 	src := a.source()
 	var out []usage
 	for _, s := range models {
@@ -877,35 +894,85 @@ func SearchModels(models []scanned, q string, limit int) []SearchHit {
 	return hits
 }
 
-// warehouses lists the caller's warehouses.
-func (a *API) warehouses(req *http.Request, cluster string, client *aistor.Client) []string {
+// warehouses lists the caller's warehouses, following pages up to a limit.
+func (a *API) warehouses(req *http.Request, cluster string, client *aistor.Client) ([]string, bool, error) {
 	r := a.newResolver(req, cluster, client)
-	st, body, err := r.get([]string{"warehouses"}, url.Values{"pageSize": {"1000"}})
-	if err != nil || st != http.StatusOK {
-		return nil
+	var out []string
+	q := url.Values{"pageSize": {"1000"}}
+	for page := 0; page < 20; page++ {
+		st, body, err := r.get([]string{"warehouses"}, q)
+		if err != nil {
+			return nil, false, err
+		}
+		if st != http.StatusOK {
+			return nil, false, upstreamStatusErr(st, body, "s3tables:ListWarehouses")
+		}
+		var resp struct {
+			Warehouses []string `json:"warehouses"`
+			Next       string   `json:"next-page-token"`
+		}
+		if err := json.Unmarshal(body, &resp); err != nil {
+			return nil, false, fmt.Errorf("warehouse listing: %w", err)
+		}
+		out = append(out, resp.Warehouses...)
+		if resp.Next == "" {
+			return out, false, nil
+		}
+		q.Set("pageToken", resp.Next)
 	}
-	var resp struct {
-		Warehouses []string `json:"warehouses"`
-	}
-	_ = json.Unmarshal(body, &resp)
-	return resp.Warehouses
+	return out, true, nil
 }
 
-// ScanCluster reads every model the caller can list on a cluster.
-func (a *API) ScanCluster(req *http.Request, cluster string, client *aistor.Client) ([]scanned, bool) {
+// upstreamStatusErr turns a non-OK catalog response into an error the client
+// can act on (401 and 403 keep their meaning).
+func upstreamStatusErr(status int, body []byte, action string) error {
+	var e struct {
+		Error struct {
+			Message string `json:"message"`
+			Type    string `json:"type"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(body, &e)
+	msg := e.Error.Message
+	if msg == "" {
+		msg = http.StatusText(status)
+	}
+	typ := e.Error.Type
+	if typ == "" {
+		typ = "UpstreamError"
+	}
+	se := &StoreError{Status: status, Type: typ, Message: msg}
+	if status == http.StatusForbidden {
+		se.Action = action
+	}
+	if status >= 500 {
+		se.Status = http.StatusBadGateway
+	}
+	return se
+}
+
+// ScanCluster reads every model the caller can list on a cluster. Warehouses
+// whose models the caller may not read are passed over.
+func (a *API) ScanCluster(req *http.Request, cluster string, client *aistor.Client) ([]scanned, bool, error) {
 	budget := a.Cfg.MaxScan
+	whs, truncated, err := a.warehouses(req, cluster, client)
+	if err != nil {
+		return nil, false, err
+	}
 	var all []scanned
-	truncated := false
-	for _, wh := range a.warehouses(req, cluster, client) {
+	for _, wh := range whs {
 		if budget <= 0 {
 			truncated = true
 			break
 		}
-		ms, tr := a.scan(req, cluster, client, wh+"/", &budget)
+		ms, tr, err := a.scan(req, cluster, client, wh+"/", &budget)
+		if err != nil && !skippable(err) {
+			return nil, false, err
+		}
 		all = append(all, ms...)
 		truncated = truncated || tr
 	}
-	return all, truncated
+	return all, truncated, nil
 }
 
 func (a *API) handleSearch(w http.ResponseWriter, req *http.Request) {
@@ -919,7 +986,11 @@ func (a *API) handleSearch(w http.ResponseWriter, req *http.Request) {
 		a.writeErr(w, badRequest("q must be 2-100 characters"))
 		return
 	}
-	models, truncated := a.ScanCluster(req, t.cluster, t.client)
+	models, truncated, err := a.ScanCluster(req, t.cluster, t.client)
+	if err != nil {
+		a.writeErr(w, err)
+		return
+	}
 	hits := SearchModels(models, q, 50)
 	if hits == nil {
 		hits = []SearchHit{}

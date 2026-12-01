@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -58,8 +59,8 @@ func (s *Server) withRequestMeta(next http.Handler) http.Handler {
 			ip = r.RemoteAddr
 		}
 		if s.cfg.Server.TrustProxy {
-			if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-				ip = strings.TrimSpace(strings.Split(xff, ",")[0])
+			if fwd := forwardedFor(r.Header.Values("X-Forwarded-For"), s.cfg.Server.ProxyHops); fwd != "" {
+				ip = fwd
 			}
 		}
 		ctx := context.WithValue(r.Context(), ctxRequestID, id)
@@ -67,6 +68,30 @@ func (s *Server) withRequestMeta(next http.Handler) http.Handler {
 		w.Header().Set("X-Request-Id", id)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// forwardedFor returns the client address recorded by the nearest of hops
+// trusted proxies. Each proxy appends the address it received the request
+// from, so only the last hops entries are trustworthy; anything to their left
+// was sent by the client and could be forged.
+func forwardedFor(headers []string, hops int) string {
+	var entries []string
+	for _, h := range headers {
+		for _, e := range strings.Split(h, ",") {
+			if e = strings.TrimSpace(e); e != "" {
+				entries = append(entries, e)
+			}
+		}
+	}
+	if len(entries) == 0 || hops < 1 {
+		return ""
+	}
+	i := max(len(entries)-hops, 0)
+	addr, err := netip.ParseAddr(entries[i])
+	if err != nil {
+		return ""
+	}
+	return addr.Unmap().String()
 }
 
 const contentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; " +
@@ -179,7 +204,12 @@ func (s *Server) loadSession(next http.Handler) http.Handler {
 		// Background polls (e.g. the UI's periodic /auth/me) do not count as
 		// activity, so the idle timeout still applies to an unattended tab.
 		if r.Header.Get("X-Aistor-Background") == "" {
-			if err := s.sessions.Touch(r.Context(), c.Value, sess); err != nil {
+			if err := s.sessions.Touch(r.Context(), c.Value, sess); errors.Is(err, session.ErrNotFound) {
+				// Revoked between the load and the touch.
+				s.clearSessionCookie(w)
+				next.ServeHTTP(w, r)
+				return
+			} else if err != nil {
 				s.log.Warn("session touch failed", "err", err)
 			}
 		}

@@ -43,7 +43,14 @@ type Limits struct {
 	Concurrency    int
 }
 
-var DefaultLimits = Limits{MaxManifests: 2000, MaxEntries: 2_000_000, MaxFiles: 1000, MaxPartitions: 2000, MaxObjectBytes: 128 << 20, Concurrency: 8}
+// Iceberg writers aim for 8 MiB manifests; 32 MiB leaves room for unusual
+// tables while bounding the memory one decode can take.
+var DefaultLimits = Limits{MaxManifests: 2000, MaxEntries: 2_000_000, MaxFiles: 1000, MaxPartitions: 2000, MaxObjectBytes: 32 << 20, Concurrency: 8}
+
+// decodeSlots bounds how many manifests the whole process holds and decodes
+// at once, whatever the number of concurrent inspections: a decoded manifest
+// takes several times its size in memory.
+var decodeSlots = make(chan struct{}, 8)
 
 // Result is the inspection of one snapshot.
 type Result struct {
@@ -301,6 +308,12 @@ func records(ctx context.Context, fetch Fetch, uri string, lim Limits) ([]map[st
 	if !ok {
 		return nil, nil, fmt.Errorf("unsupported path %q", uri)
 	}
+	select {
+	case decodeSlots <- struct{}{}:
+		defer func() { <-decodeSlots }()
+	case <-ctx.Done():
+		return nil, nil, ctx.Err()
+	}
 	raw, err := fetch(ctx, b, k)
 	if err != nil {
 		return nil, nil, err
@@ -313,7 +326,10 @@ func records(ctx context.Context, fetch Fetch, uri string, lim Limits) ([]map[st
 		return nil, nil, fmt.Errorf("read %s: %w", uri, err)
 	}
 	var out []map[string]any
-	for dec.HasNext() {
+	for n := 0; dec.HasNext(); n++ {
+		if n%1024 == 0 && ctx.Err() != nil {
+			return nil, nil, ctx.Err()
+		}
 		var v any
 		if err := dec.Decode(&v); err != nil {
 			return nil, nil, fmt.Errorf("decode %s: %w", uri, err)
@@ -437,6 +453,9 @@ func Inspect(ctx context.Context, loadResult []byte, snapshot string, fetch Fetc
 		toRead, res.Truncated = toRead[:lim.MaxManifests], true
 	}
 
+	// Stop the remaining reads at the first error or once the entry budget is spent.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	var (
 		mu       sync.Mutex
 		firstErr error
@@ -460,8 +479,9 @@ func Inspect(ctx context.Context, loadResult []byte, snapshot string, fetch Fetc
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
-				if firstErr == nil {
+				if firstErr == nil && !(errors.Is(err, context.Canceled) && res.Truncated) {
 					firstErr = err
+					cancel()
 				}
 				return
 			}
@@ -472,6 +492,7 @@ func Inspect(ctx context.Context, loadResult []byte, snapshot string, fetch Fetc
 				}
 				if entries >= lim.MaxEntries {
 					res.Truncated = true
+					cancel()
 					return
 				}
 				entries++

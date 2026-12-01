@@ -86,6 +86,10 @@ type Info struct {
 type Store interface {
 	Get(ctx context.Context, key string) ([]byte, error)
 	Set(ctx context.Context, key string, value []byte, ttl time.Duration) error
+	// Replace overwrites key only if it still exists, and reports ErrNotFound
+	// otherwise, so a write cannot bring back a session that was revoked or
+	// rotated in the meantime.
+	Replace(ctx context.Context, key string, value []byte, ttl time.Duration) error
 	Delete(ctx context.Context, key string) error
 	Ping(ctx context.Context) error
 
@@ -145,14 +149,25 @@ func (m *Manager) Create(ctx context.Context, s *Session) (string, error) {
 	return id, m.store.IndexPut(ctx, s.User.Subject, s.Handle, storageKey(id), m.absTTL)
 }
 
-// Save writes s back to the store with a TTL bounded by both idle and absolute timeouts.
+// Save writes s to the store with a TTL bounded by both idle and absolute timeouts.
 func (m *Manager) Save(ctx context.Context, id string, s *Session) error {
+	return m.write(ctx, id, s, m.store.Set)
+}
+
+// Update writes s back only while the session still exists. It reports
+// ErrNotFound when the session was revoked, rotated or expired meanwhile.
+func (m *Manager) Update(ctx context.Context, id string, s *Session) error {
+	return m.write(ctx, id, s, m.store.Replace)
+}
+
+func (m *Manager) write(ctx context.Context, id string, s *Session, put func(context.Context, string, []byte, time.Duration) error) error {
 	ttl := m.idle
 	if rem := s.AbsoluteExpiry.Sub(m.now()); rem < ttl {
 		ttl = rem
 	}
 	if ttl <= 0 {
-		return m.Delete(ctx, id)
+		_ = m.Delete(ctx, id)
+		return ErrNotFound
 	}
 	raw, err := json.Marshal(s)
 	if err != nil {
@@ -163,7 +178,7 @@ func (m *Manager) Save(ctx context.Context, id string, s *Session) error {
 	if err != nil {
 		return err
 	}
-	return m.store.Set(ctx, key, blob, ttl)
+	return put(ctx, key, blob, ttl)
 }
 
 // Load fetches and decrypts a session, enforcing idle and absolute expiry.
@@ -202,7 +217,7 @@ func (m *Manager) Touch(ctx context.Context, id string, s *Session) error {
 		return nil
 	}
 	s.LastSeen = m.now()
-	return m.Save(ctx, id, s)
+	return m.Update(ctx, id, s)
 }
 
 func (m *Manager) Delete(ctx context.Context, id string) error {
@@ -217,14 +232,20 @@ func (m *Manager) DeleteSession(ctx context.Context, id string, s *Session) erro
 	return m.Delete(ctx, id)
 }
 
-// Rotate moves a session to a new ID (e.g. on privilege change) and deletes the old one.
+// Rotate moves a session to a new ID (e.g. on privilege change) and deletes the
+// old one. It reports ErrNotFound if the old session no longer exists.
 func (m *Manager) Rotate(ctx context.Context, oldID string, s *Session) (string, error) {
+	if _, err := m.store.Get(ctx, storageKey(oldID)); err != nil {
+		return "", err
+	}
 	id := NewID()
 	if err := m.Save(ctx, id, s); err != nil {
 		return "", err
 	}
 	if s.Handle != "" {
-		if err := m.store.IndexPut(ctx, s.User.Subject, s.Handle, storageKey(id), s.AbsoluteExpiry.Sub(m.now())); err != nil {
+		// The index outlives every session it lists, so always extend it to
+		// the full absolute lifetime; a shorter TTL would hide newer sessions.
+		if err := m.store.IndexPut(ctx, s.User.Subject, s.Handle, storageKey(id), m.absTTL); err != nil {
 			return "", err
 		}
 	}

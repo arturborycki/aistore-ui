@@ -12,7 +12,7 @@ session:
 auth:
   ldap: { enabled: true, displayName: "Directory" }
   builtin: { enabled: true }
-  adminUsers: [alice]
+  adminUsers: [ldap:alice]   # name the sign-in method when several are enabled
 clusters:
   - id: local
     name: Local AIStor

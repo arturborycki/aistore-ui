@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useUnsavedChanges } from '@/components/ui/unsaved-changes'
 import { ApiError } from '@/lib/api'
 import type { Namespace } from '@/lib/namespace'
 import { ModelError, ossie, sameModel, semanticKeys, type ModelDoc, type OssieModel, type Problem } from '@/lib/ossie'
@@ -69,6 +70,7 @@ export function useModelEditor(cluster: string, wh: string, ns: Namespace, name:
       void qc.invalidateQueries({ queryKey: semanticKeys.list(cluster, wh, ns) })
       void qc.invalidateQueries({ queryKey: semanticKeys.versions(cluster, wh, ns, name) })
       void qc.invalidateQueries({ queryKey: semanticKeys.drift(cluster, wh, ns, name) })
+      void qc.invalidateQueries({ queryKey: semanticKeys.yaml(cluster, wh, ns, name, 'latest') })
       void qc.invalidateQueries({ queryKey: ['semantic', cluster, wh, 'usage'] })
     },
     onError: (e) => {
@@ -84,18 +86,14 @@ export function useModelEditor(cluster: string, wh: string, ns: Namespace, name:
     setBase(null)
     setDraftState(null)
     setStale(false)
+    void qc.invalidateQueries({ queryKey: semanticKeys.yaml(cluster, wh, nsKey.split('\u001f'), name, 'latest') })
     await qc.invalidateQueries({ queryKey: key })
-  }, [qc, key, save])
+  }, [qc, key, save, cluster, wh, nsKey, name])
 
-  // Warn before leaving the page with unsaved edits.
-  useEffect(() => {
-    if (!dirty) return
-    const h = (e: BeforeUnloadEvent) => e.preventDefault()
-    window.addEventListener('beforeunload', h)
-    return () => window.removeEventListener('beforeunload', h)
-  }, [dirty])
+  // Ask before leaving the page (in-app or closing the tab) with unsaved edits.
+  const leave = useUnsavedChanges(dirty)
 
-  return { doc, base, draft, setDraft, replaceDraft, dirty, discard, problems, validating, save, conflict, stale, reload }
+  return { doc, base, draft, setDraft, replaceDraft, dirty, discard, problems, validating, save, conflict, stale, reload, leave }
 }
 
 export type ModelEditor = ReturnType<typeof useModelEditor>

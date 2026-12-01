@@ -243,3 +243,31 @@ test('semantic search, import, download and accessibility', async ({ page }) => 
   }
   check()
 })
+
+test('in-app navigation asks before discarding unsaved model edits', async ({ page }) => {
+  const check = watchConsole(page)
+  await login(page, 'alice', 'alice-password')
+  await page.goto(`${MODEL}?tab=overview`)
+  const description = page.getByLabel('Description').first()
+  await description.fill('Unsaved draft text')
+  await expect(page.getByText('Unsaved changes').first()).toBeVisible()
+
+  // Switching tabs of the same model is not leaving.
+  await page.getByRole('tab', { name: /^Metrics/ }).click()
+  await page.getByRole('tab', { name: /^Overview/ }).click()
+  await expect(description).toHaveValue('Unsaved draft text')
+
+  const sidebar = page.getByRole('navigation', { name: 'Main' })
+  const dlg = page.getByRole('dialog', { name: 'Discard unsaved changes?' })
+  await sidebar.getByRole('link', { name: 'Activity' }).click()
+  await expect(dlg).toBeVisible()
+  await dlg.getByRole('button', { name: 'Stay' }).click()
+  await expect(dlg).toBeHidden()
+  await expect(page).toHaveURL(/\/m\/retail/)
+  await expect(description).toHaveValue('Unsaved draft text')
+
+  await sidebar.getByRole('link', { name: 'Activity' }).click()
+  await dlg.getByRole('button', { name: 'Discard and leave' }).click()
+  await expect(page).toHaveURL(/\/activity$/)
+  check()
+})

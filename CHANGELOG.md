@@ -6,6 +6,75 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+### Security
+
+- **Access-key sign-in could accept a wrong secret (affects 0.1.0–0.2.1).**
+  The SigV4 signer caches the key it derives from a secret by access key
+  and day, without the secret. A signer was shared, so after a correct
+  access-key sign-in, the same access key with any secret was signed with
+  the cached key and accepted by AIStor, until another access-key sign-in
+  replaced it; the same applied to the password step-up. In the other
+  order, a wrong secret sent first made the right one fail. Every request
+  now gets its own signer. LDAP and OIDC sign-in were not affected.
+  **Upgrade if access-key sign-in (`auth.builtin`) is enabled**, as it is
+  in the TrueNAS apps.
+- **`auth.adminUsers` entries name the sign-in method:** `ldap:alice`,
+  `builtin:ACCESSKEY` or `oidc:<username or subject>`. Before, a bare
+  `alice` also matched an access key named `alice`. A bare name still works
+  when a single sign-in method is enabled; with several, it is ignored and
+  logged at startup. **Check `adminUsers` before upgrading** if you enable
+  more than one sign-in method.
+- A session that was signed out or revoked while one of its requests was
+  renewing OIDC credentials could come back, without appearing in the
+  session lists. Session writes now only update sessions that still exist.
+- Admin rights follow group changes at the identity provider when OIDC
+  credentials are renewed, instead of lasting until the session ends.
+- With `server.trustProxy`, the client IP is the `X-Forwarded-For` entry
+  added by the nearest trusted proxy (new: `server.proxyHops`, default 1),
+  not the leftmost entry, which the client controls. Sign-in attempts are
+  also limited per account, not only per address.
+- Failed sign-ins no longer go into the activity of the user whose name was
+  typed (anyone could fill it). Administrators still see them. The activity
+  stores are bounded in the number of users they track.
+- The logout URL no longer carries the ID token. Providers that need it can
+  have it back with `auth.oidc.endSessionIdTokenHint`.
+- An SSO step-up needs the identity provider to report when the user signed
+  in (`auth_time`); a silent single sign-on no longer counts.
+- Requests to `/ossie` are limited per address before the token is checked,
+  and a failing identity provider is not queried again for 10 seconds.
+- Reading manifests (Files tab, column statistics) is bounded for the whole
+  server, objects are limited to 32 MiB, and the remaining reads stop at the
+  first error.
+- A rare data race between parallel credential renewals in one request.
+
+### Fixes
+
+- When a session ends (idle timeout, sign-out, revoke), the browser drops all
+  data loaded for it; the next person to sign in on that browser no longer
+  sees the previous user's catalog for a moment. The sign-in page says the
+  session ended.
+- Leaving a semantic model with unsaved changes asks first, also for links
+  inside the app (before, only closing the tab did).
+- Removing a metric no longer puts its name into the next metric's editor
+  (which then renamed that metric).
+- The YAML "Changes" view compares with the saved file after a save, and
+  "Copy YAML" never copies an empty document.
+- After signing in again in another tab, an open tab renews its CSRF token
+  and retries once instead of failing every change.
+- Semantic search, model usage, the model index and the MCP tools report
+  expired credentials or an unreachable cluster as errors instead of "no
+  models". Models in every warehouse are found, not only the first 1000
+  warehouses'. When one of several clusters fails, the others' results come
+  back with `clusterErrors`.
+- Configuration:
+  - `stsDuration` below 15 minutes, which AIStor rejects (every sign-in then
+    failed as "invalid credentials"), and negative limits are startup
+    errors.
+  - Only `${VAR}` is expanded, and `$$` is a literal `$`. A secret such as
+    `pa$$word` used to lose its dollar signs.
+
+### Other changes
+
 - The UI is in the TrueNAS community catalog as **Iceberg Catalog UI**.
 - Additional origins (`server.extraOrigins`) are reduced to
   `scheme://host[:port]`, so a trailing slash, a path or a default port no

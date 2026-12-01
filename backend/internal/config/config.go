@@ -65,8 +65,12 @@ type Server struct {
 	MetricsListen string `yaml:"metricsListen"` // e.g. ":9090"; empty disables
 	PublicURL     string `yaml:"publicUrl"`     // externally visible origin, e.g. https://catalog.example.com
 	TrustProxy    bool   `yaml:"trustProxy"`    // honour X-Forwarded-For for client IPs
-	TLSCertFile   string `yaml:"tlsCertFile"`   // optional: terminate TLS in-process
-	TLSKeyFile    string `yaml:"tlsKeyFile"`
+	// ProxyHops is how many trusted proxies append to X-Forwarded-For (default
+	// 1). The client IP is the entry that many places from the right; entries
+	// further left are whatever the client sent.
+	ProxyHops   int    `yaml:"proxyHops"`
+	TLSCertFile string `yaml:"tlsCertFile"` // optional: terminate TLS in-process
+	TLSKeyFile  string `yaml:"tlsKeyFile"`
 	// TLSSelfSigned creates a self-signed certificate at tlsCertFile/tlsKeyFile
 	// when none is there (or a previously generated one no longer fits), for
 	// appliances such as a NAS where no certificate is at hand.
@@ -104,7 +108,9 @@ type Auth struct {
 	Builtin Builtin `yaml:"builtin"`
 	// AdminGroups lists IdP groups whose members may see everyone's activity.
 	AdminGroups []string `yaml:"adminGroups"`
-	// AdminUsers lists usernames (any login method) with the same privilege.
+	// AdminUsers lists users with the same privilege, by sign-in method:
+	// "ldap:alice", "builtin:ACCESSKEY" or "oidc:alice". A bare name works only
+	// when a single sign-in method is enabled.
 	AdminUsers []string `yaml:"adminUsers"`
 }
 
@@ -125,6 +131,10 @@ type OIDC struct {
 	STSToken string `yaml:"stsToken"`
 	// EndSessionRedirect enables RP-initiated logout when the provider supports it.
 	EndSessionRedirect bool `yaml:"endSessionRedirect"`
+	// EndSessionIDTokenHint adds id_token_hint to the logout URL, for providers
+	// that require it. The browser then carries the ID token in a URL (history,
+	// IdP logs) while it is still valid, so it is off by default.
+	EndSessionIDTokenHint bool `yaml:"endSessionIdTokenHint"`
 }
 
 type LDAP struct {
@@ -207,7 +217,7 @@ func Parse(raw []byte) (*Config, error) {
 func parse(raw []byte, environ []string) (*Config, error) {
 	// Variables the file references as ${VAR} are inputs to the file, not settings.
 	referenced := map[string]bool{}
-	expanded := os.Expand(string(raw), func(name string) string {
+	expanded := expandEnv(string(raw), func(name string) string {
 		referenced[name] = true
 		return os.Getenv(name)
 	})
@@ -232,9 +242,25 @@ func parse(raw []byte, environ []string) (*Config, error) {
 	return &c, nil
 }
 
+var envRefRe = regexp.MustCompile(`\$\$|\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
+
+// expandEnv replaces ${NAME} with get(NAME) and $$ with $. Any other $ is kept
+// as written, so a secret such as "pa$word" survives.
+func expandEnv(s string, get func(string) string) string {
+	return envRefRe.ReplaceAllStringFunc(s, func(m string) string {
+		if m == "$$" {
+			return "$"
+		}
+		return get(m[2 : len(m)-1])
+	})
+}
+
 func (c *Config) applyDefaults() {
 	if c.Server.Listen == "" {
 		c.Server.Listen = ":8080"
+	}
+	if c.Server.ProxyHops == 0 {
+		c.Server.ProxyHops = 1
 	}
 	if c.Session.Store == "" {
 		c.Session.Store = "memory"
@@ -420,6 +446,7 @@ func (c *Config) validate() error {
 		}
 		c.Server.ExtraOrigins[i] = originOf(u)
 	}
+	errs = append(errs, c.validateRanges()...)
 	if (c.Server.TLSCertFile == "") != (c.Server.TLSKeyFile == "") {
 		errs = append(errs, errors.New("server.tlsCertFile and server.tlsKeyFile must be set together"))
 	}
@@ -468,6 +495,45 @@ func (c *Config) validate() error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// minSTSDuration is the shortest credential lifetime AIStor STS grants.
+const minSTSDuration = 15 * time.Minute
+
+// validateRanges rejects negative and out-of-range numbers.
+func (c *Config) validateRanges() []error {
+	var errs []error
+	nonNeg := map[string]int64{
+		"server.proxyHops":                   int64(c.Server.ProxyHops),
+		"session.idleTimeout":                int64(c.Session.IdleTimeout),
+		"session.absoluteTimeout":            int64(c.Session.AbsoluteTTL),
+		"session.stepUpValidFor":             int64(c.Session.StepUpValidFor),
+		"audit.retain":                       int64(c.Audit.Retain),
+		"limits.requestsPerMinute":           int64(c.Limits.RequestsPerMinute),
+		"limits.loginPerMinute":              int64(c.Limits.LoginPerMinute),
+		"limits.maxBodyBytes":                c.Limits.MaxBodyBytes,
+		"limits.previewMaxRows":              int64(c.Limits.PreviewMaxRows),
+		"semantic.maxScan":                   int64(c.Semantic.MaxScan),
+		"semantic.serving.requestsPerMinute": int64(c.Semantic.Serving.RequestsPerMinute),
+	}
+	for k, v := range nonNeg {
+		if v < 0 {
+			errs = append(errs, fmt.Errorf("%s must not be negative", k))
+		}
+	}
+	if c.Session.IdleTimeout > c.Session.AbsoluteTTL && c.Session.AbsoluteTTL > 0 {
+		errs = append(errs, errors.New("session.idleTimeout must not exceed session.absoluteTimeout"))
+	}
+	for _, cl := range c.Clusters {
+		if cl.STSDuration < minSTSDuration {
+			errs = append(errs, fmt.Errorf("clusters[%s].stsDuration must be at least %s (the shortest AIStor STS grants)", cl.ID, minSTSDuration))
+		}
+		if cl.Timeout < 0 {
+			errs = append(errs, fmt.Errorf("clusters[%s].timeout must not be negative", cl.ID))
+		}
+	}
+	slices.SortFunc(errs, func(a, b error) int { return strings.Compare(a.Error(), b.Error()) })
+	return errs
 }
 
 // PublicURL returns the parsed public URL.

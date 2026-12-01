@@ -110,3 +110,36 @@ func TestMissingFileWithEnvironment(t *testing.T) {
 		t.Fatalf("a missing file must be fine when AISTOR_UI_* variables are set: %v", err)
 	}
 }
+
+func TestExpandKeepsDollars(t *testing.T) {
+	t.Setenv("TEST_SECRET", "s3cr$t")
+	get := os.Getenv
+	for in, want := range map[string]string{
+		"pa$$word":          "pa$word",
+		"pa$word":           "pa$word",
+		"${TEST_SECRET}":    "s3cr$t",
+		"$TEST_SECRET":      "$TEST_SECRET",
+		"a${TEST_MISSING}b": "ab",
+	} {
+		if got := expandEnv(in, get); got != want {
+			t.Errorf("expandEnv(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestRangesValidated(t *testing.T) {
+	for name, extra := range map[string]string{
+		"short sts":      `clusters: [{ id: lab, endpoint: "http://aistor:9000", stsDuration: 5m }]`,
+		"negative scan":  "clusters: [{ id: lab, endpoint: \"http://aistor:9000\" }]\nsemantic: { maxScan: -1 }",
+		"negative limit": "clusters: [{ id: lab, endpoint: \"http://aistor:9000\" }]\nlimits: { loginPerMinute: -5 }",
+	} {
+		_, err := Parse([]byte(`
+server: { publicUrl: "https://nas.local" }
+session: { keys: [{ id: a, value: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" }] }
+auth: { builtin: { enabled: true } }
+` + extra))
+		if err == nil {
+			t.Errorf("%s: want an error", name)
+		}
+	}
+}

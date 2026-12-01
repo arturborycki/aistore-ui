@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query'
 import { Check, Download, FileCode2, GitCompare, Pencil } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { CopyButton } from '@/components/ui/copy-button'
@@ -8,7 +8,7 @@ import { Textarea } from '@/components/ui/input'
 import { Card, CardHeader } from '@/components/ui/layout'
 import { InlineError } from '@/components/ui/states'
 import type { Namespace } from '@/lib/namespace'
-import { ossie, type OssieModel } from '@/lib/ossie'
+import { ossie, semanticKeys, type OssieModel } from '@/lib/ossie'
 import { ProblemList } from './ProblemList'
 
 function useDebounced<T>(v: T, ms: number) {
@@ -44,8 +44,8 @@ export function YamlPanel({
   onApply: (m: OssieModel) => void
 }) {
   const json = useDebounced(draft ? JSON.stringify(draft) : '', 300)
-  const rendered = useQuery({ queryKey: ['semantic-render', cluster, json], queryFn: ({ signal }) => ossie.render(cluster, JSON.parse(json) as OssieModel, signal), enabled: !!json, staleTime: Infinity })
-  const saved = useQuery({ queryKey: ['semantic-yaml', cluster, wh, ns.join('\u001f'), name, 'latest'], queryFn: () => ossie.yaml(cluster, wh, ns, name), enabled: !savedRaw })
+  const rendered = useQuery({ queryKey: ['semantic-render', cluster, json], queryFn: ({ signal }) => ossie.render(cluster, JSON.parse(json) as OssieModel, signal), enabled: !!json, staleTime: Infinity, placeholderData: keepPreviousData })
+  const saved = useQuery({ queryKey: semanticKeys.yaml(cluster, wh, ns, name, 'latest'), queryFn: () => ossie.yaml(cluster, wh, ns, name), enabled: !savedRaw })
   const [mode, setMode] = useState<'view' | 'diff' | 'edit'>(dirty ? 'diff' : 'view')
   const [text, setText] = useState('')
   const parse = useMutation({
@@ -77,6 +77,7 @@ export function YamlPanel({
                 <Button
                   size="sm"
                   variant="ghost"
+                  disabled={!current || rendered.isPlaceholderData}
                   onClick={() => {
                     setText(current)
                     parse.reset()
@@ -85,7 +86,7 @@ export function YamlPanel({
                 >
                   <Pencil /> Edit YAML
                 </Button>
-                <CopyButton value={current} label="Copy YAML" />
+                <CopyButton value={current} label="Copy YAML" disabled={!current} />
                 <a className="inline-flex h-7 items-center gap-1 rounded-[var(--radius-control)] px-2 text-[12px] text-muted hover:bg-surface hover:text-fg" href={ossie.yamlUrl(cluster, wh, ns, name)} download>
                   <Download className="size-3.5" /> Saved file
                 </a>

@@ -75,7 +75,7 @@ func (c *Client) DoObject(ctx context.Context, creds *session.Credentials, r *Ob
 	ph := hex.EncodeToString(sum[:])
 	req.Header.Set("X-Amz-Content-Sha256", ph)
 	ac := aws.Credentials{AccessKeyID: creds.AccessKey, SecretAccessKey: creds.SecretKey, SessionToken: creds.SessionToken}
-	if err := c.signer.SignHTTP(ctx, ac, req, ph, S3SigningService, c.cfg.Region, c.now()); err != nil {
+	if err := c.sign(ctx, ac, req, ph, S3SigningService); err != nil {
 		return nil, err
 	}
 	return c.http.Do(req)

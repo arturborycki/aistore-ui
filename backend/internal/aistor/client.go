@@ -38,12 +38,13 @@ const (
 
 // Client is bound to one configured cluster.
 type Client struct {
-	cfg    config.Cluster
-	http   *http.Client
-	signer *v4.Signer
-	base   *url.URL
-	sts    *url.URL
-	now    func() time.Time
+	cfg  config.Cluster
+	http *http.Client
+	// disableURIEscaping configures each request's signer (see sign).
+	disableURIEscaping bool
+	base               *url.URL
+	sts                *url.URL
+	now                func() time.Time
 }
 
 // allowInsecureTLS is flipped by a build-tagged file for development builds only.
@@ -98,16 +99,27 @@ func NewClient(cfg config.Cluster) (*Client, error) {
 			// Never follow redirects: a redirect would re-send signed requests elsewhere.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
-		signer: v4.NewSigner(func(o *v4.SignerOptions) {
-			o.DisableURIPathEscaping = cfg.DisableDoubleEncoding
-		}),
-		base: base,
-		sts:  sts,
-		now:  time.Now,
+		disableURIEscaping: cfg.DisableDoubleEncoding,
+		base:               base,
+		sts:                sts,
+		now:                time.Now,
 	}, nil
 }
 
 func (c *Client) Cluster() config.Cluster { return c.cfg }
+
+// sign signs req with a new signer every time. A v4.Signer caches the key it
+// derives from a secret by access key ID and day, without the secret: with a
+// shared signer, after a correct AssumeRole for an access key, a request
+// with the same key and a wrong secret would be signed with the cached
+// correct key (and a wrong secret signed first would break the right one).
+// Deriving the key costs four HMACs.
+func (c *Client) sign(ctx context.Context, cred aws.Credentials, req *http.Request, payloadHash, service string) error {
+	signer := v4.NewSigner(func(o *v4.SignerOptions) {
+		o.DisableURIPathEscaping = c.disableURIEscaping
+	})
+	return signer.SignHTTP(ctx, cred, req, payloadHash, service, c.cfg.Region, c.now())
+}
 
 // ---------------------------------------------------------------- STS
 
@@ -207,7 +219,7 @@ func (c *Client) postSTS(ctx context.Context, form url.Values, signWith *aws.Cre
 		sum := sha256.Sum256(body)
 		ph := hex.EncodeToString(sum[:])
 		req.Header.Set("X-Amz-Content-Sha256", ph)
-		if err := c.signer.SignHTTP(ctx, *signWith, req, ph, "sts", c.cfg.Region, c.now()); err != nil {
+		if err := c.sign(ctx, *signWith, req, ph, "sts"); err != nil {
 			return nil, err
 		}
 	}
@@ -318,7 +330,7 @@ func (c *Client) Do(ctx context.Context, creds *session.Credentials, r *Request)
 	ph := hex.EncodeToString(sum[:])
 	req.Header.Set("X-Amz-Content-Sha256", ph)
 	ac := aws.Credentials{AccessKeyID: creds.AccessKey, SecretAccessKey: creds.SecretKey, SessionToken: creds.SessionToken}
-	if err := c.signer.SignHTTP(ctx, ac, req, ph, SigningService, c.cfg.Region, c.now()); err != nil {
+	if err := c.sign(ctx, ac, req, ph, SigningService); err != nil {
 		return nil, err
 	}
 	return c.http.Do(req)

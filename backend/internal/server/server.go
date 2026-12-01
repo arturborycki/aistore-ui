@@ -46,11 +46,13 @@ type Server struct {
 	apiLimiter    rateLimiter
 	loginLimiter  rateLimiter
 	bearerLimiter rateLimiter
-	stsCache      *stsCache
+	// servingIPLimiter runs before token verification on /ossie.
+	servingIPLimiter rateLimiter
+	stsCache         *stsCache
 
 	// refresh serialises credential renewal per session+cluster.
 	refreshMu  sync.Mutex
-	refreshing map[string]*sync.Mutex
+	refreshing map[string]*refLock
 }
 
 type Options struct {
@@ -72,8 +74,10 @@ func New(o Options) (*Server, error) {
 		apiLimiter:    newLimiter(o.Config.Limits.RequestsPerMinute),
 		loginLimiter:  newLimiter(o.Config.Limits.LoginPerMinute),
 		bearerLimiter: newLimiter(o.Config.Semantic.Serving.RequestsPerMinute),
-		stsCache:      &stsCache{m: map[string]*session.Credentials{}},
-		refreshing:    map[string]*sync.Mutex{},
+		// Several agents may share an address, so allow a few subjects' worth.
+		servingIPLimiter: newLimiter(4 * o.Config.Semantic.Serving.RequestsPerMinute),
+		stsCache:         &stsCache{m: map[string]*session.Credentials{}},
+		refreshing:       map[string]*refLock{},
 	}
 	for _, cl := range o.Config.Clusters {
 		c, err := aistor.NewClient(cl)
@@ -86,6 +90,10 @@ func New(o Options) (*Server, error) {
 		s.apiLimiter = newRedisLimiter(o.Redis, "api", o.Config.Limits.RequestsPerMinute, o.Log)
 		s.loginLimiter = newRedisLimiter(o.Redis, "login", o.Config.Limits.LoginPerMinute, o.Log)
 		s.bearerLimiter = newRedisLimiter(o.Redis, "bearer", o.Config.Semantic.Serving.RequestsPerMinute, o.Log)
+		s.servingIPLimiter = newRedisLimiter(o.Redis, "serving-ip", 4*o.Config.Semantic.Serving.RequestsPerMinute, o.Log)
+	}
+	if bad := ambiguousAdmins(o.Config); len(bad) > 0 {
+		o.Log.Warn("auth.adminUsers entries ignored: several sign-in methods are enabled, so name the method, e.g. ldap:alice or builtin:ACCESSKEY", "entries", bad)
 	}
 	if o.Config.Auth.OIDC.Enabled {
 		oc, err := auth.NewOIDC(o.Config.Auth.OIDC, o.Config.PublicURL().String()+"/auth/oidc/callback")
@@ -169,19 +177,38 @@ func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
 
 // ---------------------------------------------------------------- credentials
 
-func (s *Server) lockFor(key string) *sync.Mutex {
+// refLock is a mutex that is dropped from the map when nobody holds or waits for it.
+type refLock struct {
+	mu sync.Mutex
+	n  int
+}
+
+// lock takes the lock for key and returns its release.
+func (s *Server) lock(key string) (unlock func()) {
 	s.refreshMu.Lock()
-	defer s.refreshMu.Unlock()
-	m, ok := s.refreshing[key]
-	if !ok {
-		m = &sync.Mutex{}
-		s.refreshing[key] = m
+	l := s.refreshing[key]
+	if l == nil {
+		l = &refLock{}
+		s.refreshing[key] = l
 	}
-	return m
+	l.n++
+	s.refreshMu.Unlock()
+	l.mu.Lock()
+	return func() {
+		l.mu.Unlock()
+		s.refreshMu.Lock()
+		if l.n--; l.n == 0 {
+			delete(s.refreshing, key)
+		}
+		s.refreshMu.Unlock()
+	}
 }
 
 // credentials returns the caller's STS credentials for cluster, renewing them
 // transparently for OIDC sessions (via the refresh token) when they expire.
+//
+// Several goroutines of one request (inspect, search) may call it at once, so
+// every access to st.s goes through st.mu.
 func (s *Server) credentials(r *http.Request, cluster string, force bool) (*session.Credentials, error) {
 	st := stateFrom(r)
 	if st == nil {
@@ -189,47 +216,56 @@ func (s *Server) credentials(r *http.Request, cluster string, force bool) (*sess
 	}
 	st.mu.Lock()
 	cur := st.s.Creds[cluster]
+	method, subject := st.s.User.Method, st.s.User.Subject
+	clusterErr, hasClusterErr := st.s.ClusterErrors[cluster]
 	st.mu.Unlock()
 	if !force && cur.Valid(time.Now(), credentialSkew) {
 		return cur, nil
 	}
-	if st.s.User.Method != "oidc" || s.oidc == nil {
-		if msg, bad := st.s.ClusterErrors[cluster]; bad && cur == nil {
-			return nil, fmt.Errorf("%w: %s", catalog.ErrClusterUnavailable, msg)
+	if method != "oidc" || s.oidc == nil {
+		if hasClusterErr && cur == nil {
+			return nil, fmt.Errorf("%w: %s", catalog.ErrClusterUnavailable, clusterErr)
 		}
 		// The password is never kept, so the user must confirm it again.
 		return nil, catalog.ErrCredentialsExpired
 	}
 
-	lk := s.lockFor(st.id + "|" + cluster)
-	lk.Lock()
-	defer lk.Unlock()
-	// Another request may have renewed them while we waited; re-read from the store.
-	if fresh, err := s.sessions.Load(r.Context(), st.id); err == nil {
-		st.mu.Lock()
-		st.s = fresh
-		cur = fresh.Creds[cluster]
-		st.mu.Unlock()
-		if !force && cur.Valid(time.Now(), credentialSkew) {
-			return cur, nil
-		}
+	defer s.lock(st.id + "|" + cluster)()
+	// Another request may have renewed them while we waited; re-read from the
+	// store. A session that is gone was revoked or signed out: never revive it.
+	fresh, err := s.sessions.Load(r.Context(), st.id)
+	if errors.Is(err, session.ErrNotFound) {
+		return nil, catalog.ErrReauthenticate
+	}
+	if err != nil {
+		return nil, err
+	}
+	st.mu.Lock()
+	st.s.Creds, st.s.OIDC, st.s.ClusterErrors = fresh.Creds, fresh.OIDC, fresh.ClusterErrors
+	cur = st.s.Creds[cluster]
+	var tokens session.OIDCTokens
+	if st.s.OIDC != nil {
+		tokens = *st.s.OIDC
+	}
+	st.mu.Unlock()
+	if !force && cur.Valid(time.Now(), credentialSkew) {
+		return cur, nil
 	}
 	client := s.clients[cluster]
 	ctx := r.Context()
 
-	st.mu.Lock()
-	tokens := *st.s.OIDC
-	st.mu.Unlock()
+	var refreshed *session.User
 	if time.Now().Add(credentialSkew).After(tokens.Expiry) || force {
 		id, err := s.oidc.Refresh(ctx, &tokens)
 		if err != nil {
 			s.log.Info("oidc refresh failed", "err", err, "requestId", requestID(r))
 			return nil, catalog.ErrReauthenticate
 		}
-		if id.User.Subject != st.s.User.Subject {
+		if id.User.Subject != subject {
 			return nil, catalog.ErrReauthenticate
 		}
 		tokens = id.Tokens
+		refreshed = &id.User
 	}
 	creds, err := client.AssumeRoleWithWebIdentity(ctx, s.oidc.STSToken(&tokens))
 	if err != nil {
@@ -240,13 +276,21 @@ func (s *Server) credentials(r *http.Request, cluster string, force bool) (*sess
 	}
 	st.mu.Lock()
 	st.s.OIDC = &tokens
+	if refreshed != nil {
+		// Group membership may have changed at the IdP; so may admin rights.
+		st.s.User.Groups = refreshed.Groups
+		st.s.User.Admin = isAdmin(s.cfg, &st.s.User)
+	}
 	if st.s.Creds == nil {
 		st.s.Creds = map[string]*session.Credentials{}
 	}
 	st.s.Creds[cluster] = creds
 	delete(st.s.ClusterErrors, cluster)
-	err = s.sessions.Save(ctx, st.id, st.s)
+	err = s.sessions.Update(ctx, st.id, st.s)
 	st.mu.Unlock()
+	if errors.Is(err, session.ErrNotFound) {
+		return nil, catalog.ErrReauthenticate
+	}
 	if err != nil {
 		s.log.Warn("session save after refresh failed", "err", err)
 	}
@@ -348,9 +392,36 @@ func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"records": filtered[offset:end], "total": total, "offset": offset, "retained": s.cfg.Audit.Retain})
 }
 
+// isAdmin reports whether u is an administrator. adminUsers entries name the
+// sign-in method, "ldap:alice", "builtin:ACCESSKEY" or "oidc:alice" (the OIDC
+// username claim or subject), so an access key cannot borrow the name of a
+// directory user. A bare name is accepted only when a single sign-in method is
+// enabled, where it cannot be ambiguous.
 func isAdmin(cfg *config.Config, u *session.User) bool {
-	if slices.Contains(cfg.Auth.AdminUsers, u.Username) {
-		return true
+	single := singleMethod(cfg)
+	for _, e := range cfg.Auth.AdminUsers {
+		method, name, qualified := strings.Cut(e, ":")
+		if !qualified || !knownMethod(method) {
+			method, name = single, e
+		}
+		if method == "" || method != u.Method || name == "" {
+			continue
+		}
+		switch method {
+		case "ldap":
+			// Directory names are case-insensitive.
+			if strings.EqualFold(name, u.Username) {
+				return true
+			}
+		case "oidc":
+			if name == u.Username || name == u.Subject {
+				return true
+			}
+		default:
+			if name == u.Username {
+				return true
+			}
+		}
 	}
 	for _, g := range u.Groups {
 		if slices.Contains(cfg.Auth.AdminGroups, g) {
@@ -358,6 +429,41 @@ func isAdmin(cfg *config.Config, u *session.User) bool {
 		}
 	}
 	return false
+}
+
+func knownMethod(m string) bool { return m == "ldap" || m == "builtin" || m == "oidc" }
+
+// singleMethod returns the only enabled sign-in method, or "" when several are.
+func singleMethod(cfg *config.Config) string {
+	var on []string
+	if cfg.Auth.OIDC.Enabled {
+		on = append(on, "oidc")
+	}
+	if cfg.Auth.LDAP.Enabled {
+		on = append(on, "ldap")
+	}
+	if cfg.Auth.Builtin.Enabled {
+		on = append(on, "builtin")
+	}
+	if len(on) == 1 {
+		return on[0]
+	}
+	return ""
+}
+
+// ambiguousAdmins lists adminUsers entries that are ignored because they do
+// not name a sign-in method while several are enabled.
+func ambiguousAdmins(cfg *config.Config) []string {
+	if singleMethod(cfg) != "" {
+		return nil
+	}
+	var out []string
+	for _, e := range cfg.Auth.AdminUsers {
+		if m, _, ok := strings.Cut(e, ":"); !ok || !knownMethod(m) {
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 var errNoCluster = errors.New("no cluster accepted the credentials")

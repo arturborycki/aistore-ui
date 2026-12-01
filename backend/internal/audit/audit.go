@@ -178,6 +178,13 @@ func (l *Logger) deliver() {
 
 // ---------------------------------------------------------------- stores
 
+// maxUsers bounds how many per-user lists the memory store keeps; the least
+// recently active user's list is dropped first.
+const maxUsers = 10000
+
+// userListTTL expires a user's Redis list after this long without activity.
+const userListTTL = 90 * 24 * time.Hour
+
 // MemoryStore keeps the newest N records globally and per user.
 type MemoryStore struct {
 	mu     sync.Mutex
@@ -202,6 +209,19 @@ func (m *MemoryStore) Append(_ context.Context, r *Record) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.all = push(m.all, *r, m.retain)
+	if r.Actor.Subject == "" {
+		return nil // not signed in: global list only
+	}
+	if _, ok := m.byUser[r.Actor.Subject]; !ok && len(m.byUser) >= maxUsers {
+		var oldest string
+		var at time.Time
+		for sub, l := range m.byUser {
+			if t := l[len(l)-1].Time; oldest == "" || t.Before(at) {
+				oldest, at = sub, t
+			}
+		}
+		delete(m.byUser, oldest)
+	}
 	m.byUser[r.Actor.Subject] = push(m.byUser[r.Actor.Subject], *r, m.retain)
 	return nil
 }
@@ -241,9 +261,13 @@ func (s *RedisStore) Append(ctx context.Context, r *Record) error {
 		return err
 	}
 	pipe := s.c.TxPipeline()
-	for _, k := range []string{redisAllKey, redisUserKey + r.Actor.Subject} {
+	pipe.LPush(ctx, redisAllKey, b)
+	pipe.LTrim(ctx, redisAllKey, 0, int64(s.retain-1))
+	if r.Actor.Subject != "" { // not signed in: global list only
+		k := redisUserKey + r.Actor.Subject
 		pipe.LPush(ctx, k, b)
 		pipe.LTrim(ctx, k, 0, int64(s.retain-1))
+		pipe.Expire(ctx, k, userListTTL)
 	}
 	_, err = pipe.Exec(ctx)
 	return err

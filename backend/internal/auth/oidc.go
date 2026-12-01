@@ -23,6 +23,9 @@ import (
 	"github.com/arturborycki/aistore-ui/backend/internal/session"
 )
 
+// discoveryRetry is how long a failed discovery is reported before retrying.
+const discoveryRetry = 10 * time.Second
+
 // OIDC lazily discovers the provider so the server can start before the IdP is reachable.
 type OIDC struct {
 	cfg         config.OIDC
@@ -30,6 +33,8 @@ type OIDC struct {
 	httpClient  *http.Client
 
 	mu         sync.Mutex
+	failedAt   time.Time // last failed discovery, to fail fast while the IdP is down
+	failErr    error
 	provider   *oidc.Provider
 	verifier   *oidc.IDTokenVerifier
 	oauth      *oauth2.Config
@@ -76,6 +81,11 @@ func (o *OIDC) init(ctx context.Context) error {
 	if o.provider != nil {
 		return nil
 	}
+	// While the IdP is down, report the last failure for a few seconds instead
+	// of making every request wait for a discovery timeout in turn.
+	if !o.failedAt.IsZero() && time.Since(o.failedAt) < discoveryRetry {
+		return o.failErr
+	}
 	ctx = o.withClient(ctx)
 	discovery := o.cfg.Issuer
 	if o.cfg.DiscoveryURL != "" {
@@ -84,9 +94,12 @@ func (o *OIDC) init(ctx context.Context) error {
 		ctx = oidc.InsecureIssuerURLContext(ctx, o.cfg.Issuer)
 		discovery = o.cfg.DiscoveryURL
 	}
+	// No deadline on ctx: the provider keeps it for fetching keys later; the
+	// HTTP client has its own timeout.
 	p, err := oidc.NewProvider(ctx, discovery)
 	if err != nil {
-		return fmt.Errorf("oidc discovery: %w", err)
+		o.failedAt, o.failErr = time.Now(), fmt.Errorf("oidc discovery: %w", err)
+		return o.failErr
 	}
 	var extra struct {
 		EndSession string `json:"end_session_endpoint"`
@@ -230,14 +243,18 @@ func (o *OIDC) Refresh(ctx context.Context, t *session.OIDCTokens) (*Identity, e
 	return id, nil
 }
 
-// EndSessionURL returns the RP-initiated logout URL, if the provider supports it.
-func (o *OIDC) EndSessionURL(ctx context.Context, idTokenHint, postLogout string) string {
+// EndSessionURL returns the RP-initiated logout URL, if the provider supports
+// it. The ID token is added only with endSessionIdTokenHint; otherwise the
+// user is identified by logout_hint (their username).
+func (o *OIDC) EndSessionURL(ctx context.Context, idTokenHint, logoutHint, postLogout string) string {
 	if !o.cfg.EndSessionRedirect || o.init(ctx) != nil || o.endSession == "" {
 		return ""
 	}
 	u := o.endSession + "?client_id=" + queryEscape(o.cfg.ClientID) + "&post_logout_redirect_uri=" + queryEscape(postLogout)
-	if idTokenHint != "" {
+	if o.cfg.EndSessionIDTokenHint && idTokenHint != "" {
 		u += "&id_token_hint=" + queryEscape(idTokenHint)
+	} else if logoutHint != "" {
+		u += "&logout_hint=" + queryEscape(logoutHint)
 	}
 	return u
 }

@@ -231,6 +231,8 @@ export const semanticKeys = {
   model: (c: string, wh: string, ns: Namespace, m: string) => ['semantic', c, wh, ns.join('\u001f'), 'model', m] as const,
   versions: (c: string, wh: string, ns: Namespace, m: string) => ['semantic', c, wh, ns.join('\u001f'), 'model', m, 'versions'] as const,
   drift: (c: string, wh: string, ns: Namespace, m: string) => ['semantic', c, wh, ns.join('\u001f'), 'model', m, 'drift'] as const,
+  /** a stored file as YAML: 'latest' or a version id */
+  yaml: (c: string, wh: string, ns: Namespace, m: string, version: string) => ['semantic-yaml', c, wh, ns.join('\u001f'), m, version] as const,
   usage: (c: string, wh: string, table: string) => ['semantic', c, wh, 'usage', table] as const,
 }
 

@@ -263,3 +263,17 @@ func tpcdsYAML(t *testing.T) string {
 }
 
 func toJSON(v any) string { b, _ := json.Marshal(v); return string(b) }
+
+// A search that cannot reach the cluster must say so, not report "no models".
+func TestSemanticSearchReportsFailures(t *testing.T) {
+	e, _ := semanticEnv(t)
+	alice := e.browser()
+	alice.login("alice", "alice-pw")
+	if resp, out := alice.do("GET", "/api/c/dev/semantic/search?q=reven", ""); resp.StatusCode != 200 {
+		t.Fatalf("search: %d %v", resp.StatusCode, out)
+	}
+	e.fake.Close()
+	if resp, out := alice.do("GET", "/api/c/dev/semantic/search?q=reven", ""); resp.StatusCode < 400 {
+		t.Fatalf("search with the cluster down: %d %v", resp.StatusCode, out)
+	}
+}
