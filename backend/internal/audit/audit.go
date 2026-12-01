@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -51,6 +52,10 @@ type Logger struct {
 	secret  []byte
 	queue   chan []byte
 	client  *http.Client
+
+	mu     sync.RWMutex // guards closed against sends on a closed queue
+	closed bool
+	done   chan struct{} // closed when deliver has drained the queue
 }
 
 // Option configures a Logger.
@@ -73,6 +78,7 @@ func NewLogger(log *slog.Logger, store Store, webhookURL string, opts ...Option)
 	}
 	if webhookURL != "" {
 		l.queue = make(chan []byte, 1024)
+		l.done = make(chan struct{})
 		l.client = &http.Client{Timeout: 10 * time.Second}
 		go l.deliver()
 	}
@@ -111,11 +117,37 @@ func (l *Logger) Record(ctx context.Context, r *Record) {
 	}
 	if l.queue != nil {
 		b, _ := json.Marshal(r)
+		l.mu.RLock()
+		defer l.mu.RUnlock()
+		if l.closed {
+			l.log.Warn("audit webhook closed; record not delivered (still logged)")
+			return
+		}
 		select {
 		case l.queue <- b:
 		default:
 			l.log.Warn("audit webhook queue full; record dropped from webhook (still logged)")
 		}
+	}
+}
+
+// Close stops accepting webhook records and waits until the queued ones are
+// delivered or ctx ends (shutdown).
+func (l *Logger) Close(ctx context.Context) error {
+	if l.queue == nil {
+		return nil
+	}
+	l.mu.Lock()
+	if !l.closed {
+		l.closed = true
+		close(l.queue)
+	}
+	l.mu.Unlock()
+	select {
+	case <-l.done:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("audit webhook: %d records not delivered: %w", len(l.queue), ctx.Err())
 	}
 }
 
@@ -151,6 +183,7 @@ func VerifySignature(secret []byte, timestamp, signature string, body []byte, ma
 }
 
 func (l *Logger) deliver() {
+	defer close(l.done)
 	for b := range l.queue {
 		for attempt := 0; attempt < 3; attempt++ {
 			req, err := http.NewRequest(http.MethodPost, l.webhook, bytes.NewReader(b))

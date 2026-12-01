@@ -83,6 +83,16 @@ All notable changes to this project are documented here. Versions follow
 
 ### Fixes
 
+- The access log names the signed-in user (the `user` field was always
+  empty), and API callers of `/ossie` by their key or token user.
+- Catalog search follows every page of namespaces, tables and views.
+  Finding a renamed table for a semantic model follows every page too.
+- A catalog response larger than the 256 MiB streaming limit ends in a
+  failed transfer instead of a complete-looking, cut-off response.
+- Shutdown delivers queued audit webhook records, cancels requests still
+  running when the 20-second window ends, and closes the Redis connection.
+- Unknown HTTP methods share one `OTHER` label in the metrics, and model
+  creation accepts at most 100 tables, as generation already did.
 - When a session ends (idle timeout, sign-out, revoke), the browser drops all
   data loaded for it; the next person to sign in on that browser no longer
   sees the previous user's catalog for a moment. The sign-in page says the

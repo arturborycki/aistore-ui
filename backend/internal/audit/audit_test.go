@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 )
@@ -38,4 +39,30 @@ func TestSignedWebhookDelivery(t *testing.T) {
 	if VerifySignature([]byte("s3cret"), tsNow, Sign([]byte("s3cret"), tsNow, []byte("x")), []byte("y"), time.Minute) {
 		t.Fatal("tampered body accepted")
 	}
+}
+
+func TestCloseDeliversQueuedRecords(t *testing.T) {
+	var mu sync.Mutex
+	got := 0
+	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		got++
+		mu.Unlock()
+	}))
+	defer hook.Close()
+	l := NewLogger(slog.New(slog.NewTextHandler(io.Discard, nil)), nil, hook.URL)
+	for range 20 {
+		l.Record(context.Background(), &Record{Kind: "auth"})
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := l.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if got != 20 {
+		t.Fatalf("delivered %d of 20", got)
+	}
+	l.Record(context.Background(), &Record{Kind: "auth"}) // after Close: logged, not sent, no panic
 }

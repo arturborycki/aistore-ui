@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -105,11 +106,12 @@ func run() error {
 		auditStore = audit.NewRedisStore(rs.Client(), cfg.Audit.Retain)
 	}
 
+	auditLog := audit.NewLogger(log, auditStore, cfg.Audit.WebhookURL, audit.WithWebhookSecret(cfg.Audit.WebhookSecret))
 	srv, err := server.New(server.Options{
 		Config:   cfg,
 		Log:      log,
 		Sessions: session.NewManager(store, kr, cfg.Session.IdleTimeout, cfg.Session.AbsoluteTTL),
-		Audit:    audit.NewLogger(log, auditStore, cfg.Audit.WebhookURL, audit.WithWebhookSecret(cfg.Audit.WebhookSecret)),
+		Audit:    auditLog,
 		Redis:    redisClient,
 		Static:   web.FS(),
 		Version:  version,
@@ -118,9 +120,14 @@ func run() error {
 		return err
 	}
 
+	// Requests derive from baseCtx, so whatever still runs when the shutdown
+	// window ends (a long manifest inspection) is cancelled.
+	baseCtx, cancelBase := context.WithCancel(context.Background())
+	defer cancelBase()
 	httpSrv := &http.Server{
 		Addr:              cfg.Server.Listen,
 		Handler:           srv.Handler(),
+		BaseContext:       func(net.Listener) context.Context { return baseCtx },
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       60 * time.Second,
 		WriteTimeout:      120 * time.Second,
@@ -174,7 +181,16 @@ func run() error {
 	if metricsSrv != nil {
 		_ = metricsSrv.Shutdown(ctx)
 	}
-	return httpSrv.Shutdown(ctx)
+	err = httpSrv.Shutdown(ctx)
+	cancelBase()
+	// Queued audit records still go out, within the same window.
+	if aerr := auditLog.Close(ctx); aerr != nil {
+		log.Warn("shutdown", "err", aerr)
+	}
+	if redisClient != nil {
+		_ = redisClient.Close()
+	}
+	return err
 }
 
 func envOr(k, def string) string {

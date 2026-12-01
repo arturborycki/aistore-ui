@@ -26,7 +26,21 @@ const (
 	ctxRequestID ctxKey = iota
 	ctxSession
 	ctxClientIP
+	ctxMeta
 )
+
+// requestMeta is shared by the outer middleware (access log) and the inner
+// ones that learn who the caller is, which hold a newer request context.
+type requestMeta struct {
+	user string
+}
+
+// setLogUser names the caller in the access log line of r.
+func setLogUser(r *http.Request, user string) {
+	if m, _ := r.Context().Value(ctxMeta).(*requestMeta); m != nil {
+		m.user = user
+	}
+}
 
 // reqState is attached to each request that carries a valid session.
 type reqState struct {
@@ -65,6 +79,7 @@ func (s *Server) withRequestMeta(next http.Handler) http.Handler {
 		}
 		ctx := context.WithValue(r.Context(), ctxRequestID, id)
 		ctx = context.WithValue(ctx, ctxClientIP, ip)
+		ctx = context.WithValue(ctx, ctxMeta, &requestMeta{})
 		w.Header().Set("X-Request-Id", id)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
@@ -155,6 +170,10 @@ func (s *Server) accessLog(next http.Handler) http.Handler {
 		rec := &statusRecorder{ResponseWriter: w}
 		defer func() {
 			if p := recover(); p != nil {
+				if p == http.ErrAbortHandler {
+					s.metrics.observe(r.Method, "aborted", 0, time.Since(start))
+					panic(p)
+				}
 				s.log.Error("panic", "requestId", requestID(r), "panic", p, "stack", string(debug.Stack()))
 				if rec.status == 0 {
 					apierr.Write(rec, http.StatusInternalServerError, "InternalError", "internal error")
@@ -170,8 +189,8 @@ func (s *Server) accessLog(next http.Handler) http.Handler {
 				return
 			}
 			user := ""
-			if st := stateFrom(r); st != nil {
-				user = st.s.User.Username
+			if m, _ := r.Context().Value(ctxMeta).(*requestMeta); m != nil {
+				user = m.user
 			}
 			s.log.LogAttrs(r.Context(), slog.LevelInfo, "http",
 				slog.String("requestId", requestID(r)), slog.String("method", r.Method), slog.String("route", route),
@@ -213,6 +232,7 @@ func (s *Server) loadSession(next http.Handler) http.Handler {
 				s.log.Warn("session touch failed", "err", err)
 			}
 		}
+		setLogUser(r, sess.User.Username)
 		ctx := context.WithValue(r.Context(), ctxSession, &reqState{id: c.Value, s: sess})
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})

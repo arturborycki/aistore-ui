@@ -199,6 +199,7 @@ func (s *Server) servingAuth(next http.Handler) http.Handler {
 			tooMany(w, "too many requests; slow down")
 			return
 		}
+		setLogUser(r, caller.username)
 		ctx := context.WithValue(r.Context(), bearerKey{}, caller)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})

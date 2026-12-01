@@ -396,6 +396,10 @@ func (a *API) handleCreate(w http.ResponseWriter, req *http.Request) {
 		a.writeErr(w, badRequest(err.Error()))
 		return
 	}
+	if len(body.Tables) > 100 {
+		a.writeErr(w, badRequest("at most 100 tables at a time"))
+		return
+	}
 	t.model = body.Name
 	m := body.Model
 	if body.Raw != "" {
