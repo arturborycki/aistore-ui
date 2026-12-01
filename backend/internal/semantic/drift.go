@@ -240,6 +240,9 @@ func ApplyFixes(m *Model, res []Resolution, items []DriftItem, ids []string, sou
 
 func rewriteSQL(e Expression, expr string) Expression {
 	out := Expression{}
+	if e.Portable != "" {
+		out.Portable = expr
+	}
 	for _, d := range e.Dialects {
 		if sqlDialects[d.Dialect] {
 			d.Expression = expr
@@ -299,7 +302,7 @@ func removeDataset(m *Model, ds string) {
 	m.Datasets = slices.DeleteFunc(m.Datasets, func(d Dataset) bool { return d.Name == ds })
 	m.Relationships = slices.DeleteFunc(m.Relationships, func(r Relationship) bool { return r.From == ds || r.To == ds })
 	m.Metrics = slices.DeleteFunc(m.Metrics, func(mt Metric) bool {
-		for _, d := range mt.Expression.Dialects {
+		for _, d := range mt.Expression.All() {
 			for _, r := range Refs(d.Expression) {
 				if len(r.Parts) >= 2 && r.Parts[0] == ds {
 					return true
@@ -308,12 +311,4 @@ func removeDataset(m *Model, ds string) {
 		}
 		return false
 	})
-}
-
-// clone deep-copies a model through its canonical JSON form.
-func clone(m *Model) *Model {
-	b, _ := MarshalJSON(m)
-	var c Model
-	_ = jsonUnmarshal(b, &c)
-	return &c
 }

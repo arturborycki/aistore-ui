@@ -2,26 +2,18 @@ package semantic
 
 import (
 	"bytes"
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"golang.org/x/text/language"
 	"golang.org/x/text/message"
 	"gopkg.in/yaml.v3"
 )
-
-//go:embed spec/ossie-schema.json
-var schemaJSON []byte
-
-// SchemaJSON returns the embedded official Ossie JSON Schema.
-func SchemaJSON() []byte { return schemaJSON }
 
 // Problem is a validation finding. Errors block saving; warnings do not.
 type Problem struct {
@@ -63,33 +55,10 @@ var DefaultLimits = Limits{MaxBytes: 1 << 20, MaxDepth: 64, MaxNodes: 200_000, M
 // ErrInvalid wraps documents that cannot be parsed at all.
 var ErrInvalid = errors.New("invalid semantic model")
 
-var (
-	compileOnce sync.Once
-	compiled    *jsonschema.Schema
-	compileErr  error
-)
-
-func schema() (*jsonschema.Schema, error) {
-	compileOnce.Do(func() {
-		doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(schemaJSON))
-		if err != nil {
-			compileErr = err
-			return
-		}
-		c := jsonschema.NewCompiler()
-		const url = "https://github.com/apache/ossie/core-spec/ossie-schema.json"
-		if err := c.AddResource(url, doc); err != nil {
-			compileErr = err
-			return
-		}
-		compiled, compileErr = c.Compile(url)
-	})
-	return compiled, compileErr
-}
-
 // Parse decodes a YAML or JSON document (YAML is a superset of JSON), checks
-// it against the official schema and returns the typed model. Problems are
-// schema violations; err is returned when the bytes are not a document at all.
+// it against the official schema of the version it declares, and returns the
+// typed model (in the internal shape, with Version kept). Problems are schema
+// violations; err is returned when the bytes are not a document at all.
 func Parse(data []byte, lim Limits) (*Model, []Problem, error) {
 	if len(data) > lim.MaxBytes {
 		return nil, nil, fmt.Errorf("%w: document is larger than %d bytes", ErrInvalid, lim.MaxBytes)
@@ -98,21 +67,27 @@ func Parse(data []byte, lim Limits) (*Model, []Problem, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	if _, ok := generic.(map[string]any); !ok {
+	doc, ok := generic.(map[string]any)
+	if !ok {
 		return nil, nil, fmt.Errorf("%w: the document must be a mapping (an Ossie model)", ErrInvalid)
 	}
-	if ps := schemaProblems(generic); len(ps) > 0 {
+	version, _ := doc["version"].(string)
+	if !Supported(version) {
+		if _, legacy := doc["semantic_model"]; legacy {
+			return nil, []Problem{errorAt("semantic_model", "this is an Ossie 0.1 document (a semantic_model list); move the model's properties to the root and declare version %s", SpecVersion)}, nil
+		}
+		return nil, []Problem{errorAt("version", "version must be one of %s, not %q", strings.Join(SupportedVersions, ", "), fmt.Sprint(doc["version"]))}, nil
+	}
+	if ps := schemaProblems(version, generic); len(ps) > 0 {
 		return nil, ps, nil
 	}
 	raw, err := json.Marshal(generic)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
-	var m Model
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&m); err != nil {
-		return nil, nil, fmt.Errorf("%w: %v", ErrInvalid, err)
+	m, err := decodeDoc(version, raw)
+	if err != nil {
+		return nil, nil, err
 	}
 	var ps []Problem
 	if len(m.Datasets) > lim.MaxDatasets {
@@ -122,11 +97,75 @@ func Parse(data []byte, lim Limits) (*Model, []Problem, error) {
 		if len(d.Fields) > lim.MaxFields {
 			ps = append(ps, errorAt(fmt.Sprintf("datasets[%d].fields", i), "at most %d fields per dataset are allowed", lim.MaxFields))
 		}
+		if len(d.Metrics) > lim.MaxMetrics {
+			ps = append(ps, errorAt(fmt.Sprintf("datasets[%d].metrics", i), "at most %d metrics per dataset are allowed", lim.MaxMetrics))
+		}
 	}
 	if len(m.Metrics) > lim.MaxMetrics {
 		ps = append(ps, errorAt("metrics", "at most %d metrics are allowed", lim.MaxMetrics))
 	}
-	return &m, ps, nil
+	return m, ps, nil
+}
+
+// decodeDoc decodes a schema-valid document of version into the internal model.
+func decodeDoc(version string, raw []byte) (*Model, error) {
+	strict := func(v any) error {
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(v); err != nil {
+			return fmt.Errorf("%w: %v", ErrInvalid, err)
+		}
+		return nil
+	}
+	if version == Version02 {
+		var d model02
+		if err := strict(&d); err != nil {
+			return nil, err
+		}
+		return fromModel02(&d), nil
+	}
+	var m Model
+	if err := strict(&m); err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+// unrepresentable reports content that m's version has no place for.
+func unrepresentable(m *Model) []Problem {
+	var ps []Problem
+	if m.Version == Version02 {
+		for i, r := range m.Relationships {
+			if r.Cardinality != "" {
+				ps = append(ps, errorAt(fmt.Sprintf("relationships[%d].cardinality", i), "cardinality needs spec %s; upgrade the model or remove it", Version03))
+			}
+		}
+	}
+	return ps
+}
+
+// ParseModelJSON reads a model in the internal JSON shape (as the UI sends
+// it), and validates it as the document of its version it would be stored as.
+func ParseModelJSON(raw []byte, lim Limits) (*Model, []Problem, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	var m Model
+	if err := dec.Decode(&m); err != nil {
+		return nil, nil, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	if !Supported(m.Version) {
+		return nil, []Problem{errorAt("version", "version must be one of %s, not %q", strings.Join(SupportedVersions, ", "), m.Version)}, nil
+	}
+	// What the document of this version cannot hold would be dropped on the
+	// way; report it instead.
+	if ps := unrepresentable(&m); len(ps) > 0 {
+		return nil, ps, nil
+	}
+	doc, err := MarshalJSON(&m)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	return Parse(doc, lim)
 }
 
 // decodeGeneric parses YAML into plain maps/slices/scalars, refusing anchors,
@@ -229,12 +268,28 @@ func normalizeNumber(s string) string {
 
 var printer = message.NewPrinter(language.English)
 
-func schemaProblems(doc any) []Problem {
-	sch, err := schema()
-	if err != nil {
-		return []Problem{errorAt("", "the Ossie schema could not be loaded: %v", err)}
+// schemaProblems validates doc against the schema of version. A version
+// with several schemas (0.2.0.dev0 changed over time) accepts a document any
+// of them accepts; otherwise the current schema's problems are reported.
+func schemaProblems(version string, doc any) []Problem {
+	var first []Problem
+	for i, raw := range specs[version].schemas {
+		sch, err := compile(raw)
+		if err != nil {
+			return []Problem{errorAt("", "the Ossie schema could not be loaded: %v", err)}
+		}
+		ps := validationProblems(sch.Validate(doc))
+		if len(ps) == 0 {
+			return nil
+		}
+		if i == 0 {
+			first = ps
+		}
 	}
-	err = sch.Validate(doc)
+	return first
+}
+
+func validationProblems(err error) []Problem {
 	if err == nil {
 		return nil
 	}

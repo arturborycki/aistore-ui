@@ -51,20 +51,21 @@ Semantic models describe the data in business terms: dataset and field descripti
   - a namespace's **Semantic models** tab;
   - the model editor: overview, datasets, relationships with join suggestions and a diagram, metrics with `dataset.field` autocomplete, YAML, history, catalog sync;
   - a table's **Semantics** tab.
-- **Validated.** Every edit is checked live against the official JSON Schema, for structure (unique names, joins and metric references that exist), and against the catalog (columns and types).
+- **Ossie 0.3.0.dev0 and 0.2.0.dev0.** New models use 0.3.0.dev0 (`semantic.specVersion` changes that). A model keeps the version it has; "Upgrade to 0.3.0.dev0" on its Overview tab converts it. Relationship cardinality and dataset-scoped metrics are supported.
+- **Validated.** Every edit is checked live against the official JSON Schema of the model's version, for structure (unique names, joins and metric references that exist), and against the catalog (columns and types).
 - **Stored as plain YAML objects** in a bucket (`s3://<bucket>/<warehouse>/<namespace…>/<model>.ossie.yaml`):
   - they are read and written with each user's own AIStor credentials, so PBAC on the bucket prefix decides who may read or edit;
   - saves are conditional (`If-Match`), so concurrent edits conflict instead of overwriting;
   - with bucket versioning you get history, diff and restore;
   - every change is audited.
-- **Kept in sync.** Datasets record the table UUID and fields record the Iceberg field ID (in an `AISTOR_CATALOG` custom extension, which other tools ignore).
+- **Kept in sync.** Datasets record the table UUID and fields record the Iceberg field ID (in an `AISTOR_CATALOG` non-portable extension, which other tools ignore).
   - Renamed tables and columns, dropped columns, type changes, new columns and row-key changes are detected and fixed in one click.
   - The schema evolution dialog warns when a column you change is used by a model.
 - **Served to tools and agents** (`semantic.serving`). The endpoints are read-only and authenticated with OIDC bearer tokens. Each token is exchanged for the caller's own AIStor credentials, as at login.
   - `GET /ossie/v1/models`: index of models the caller may read.
-  - `GET /ossie/v1/models/{cluster}/{warehouse}/{namespace}/{model}`: YAML, or JSON with `?format=json` or `Accept: application/json`. Supports ETag and `If-None-Match`. Namespace levels are joined with `%1F`.
+  - `GET /ossie/v1/models/{cluster}/{warehouse}/{namespace}/{model}`: YAML, or JSON with `?format=json` or `Accept: application/json`. `?spec=0.3.0.dev0` (or `0.2.0.dev0`) converts the model to that spec version. Supports ETag and `If-None-Match`. Namespace levels are joined with `%1F`.
   - `GET /ossie/v1/search?q=`: search names, synonyms and descriptions.
-  - `GET /ossie/v1/schema`: the Ossie JSON Schema (public).
+  - `GET /ossie/v1/schema`: the Ossie JSON Schema (public; `?version=0.2.0.dev0` for the older one).
   - `POST /ossie/mcp`: an MCP server (Streamable HTTP, JSON responses) with the read-only tools `list_models`, `get_model` and `search_semantics`. `/.well-known/oauth-protected-resource` tells MCP clients where to get tokens.
 
 ```bash
@@ -194,6 +195,7 @@ The server reads a YAML file (`-config`, or `AISTOR_UI_CONFIG`), or YAML held in
 | `clusters[]` | `id`, `name`, `endpoint`, `stsEndpoint`, `region`, `caFile`, `stsDuration` (at least 15m, the shortest AIStor STS grants; default 1h), `timeout` |
 | `limits` | `requestsPerMinute` (per session), `loginPerMinute` (per IP), `maxBodyBytes`, `previewMaxRows` (≤1000). With a Redis session store, the limits are shared by all replicas (fixed one-minute windows). If Redis is unreachable, requests are allowed rather than failed |
 | `semantic.enabled` / `bucket` | Apache Ossie semantic models stored in this bucket on each cluster (versioning recommended) |
+| `semantic.specVersion` | Ossie version of new models: `0.3.0.dev0` (default) or `0.2.0.dev0`. Existing models keep theirs |
 | `semantic.maxModelBytes` / `maxScan` | Largest model document (default 1 MiB); how many models a search, usage check or index reads (default 200) |
 | `semantic.catalogAliases` | Warehouse → catalog name that engines use, for dataset `source` values (default: the warehouse name) |
 | `semantic.serving` | `enabled` (requires `auth.oidc`), `audiences` accepted in bearer tokens (default: the OIDC client ID), `requestsPerMinute` per token subject (default 120) |

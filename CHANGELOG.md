@@ -6,6 +6,28 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+### Apache Ossie 0.3.0.dev0
+
+- Semantic models can be **Ossie 0.3.0.dev0** (the current development
+  version, now the default for new models) or **0.2.0.dev0**, which it
+  replaces. Upstream has released neither; each schema is pinned to an
+  upstream commit.
+  - Every document is validated against the schema of the version it
+    declares. 0.2.0.dev0 documents written by earlier releases stay valid.
+  - A model keeps its version when it is saved. **Upgrade to 0.3.0.dev0** on
+    the model's Overview tab converts it (renamed lists, extension data as
+    objects); the YAML tab shows the result before you save.
+  - New: relationship **cardinality** (edited in the relationship dialog)
+    and **dataset-scoped metrics** (validated, searchable, shown on the
+    Metrics tab, edited as YAML). New expressions use the portable `sql`.
+  - `semantic.specVersion` chooses the version of new models.
+- Serving: `?spec=` on `/ossie/v1/models/…` and the MCP `get_model` tool
+  convert a model to another version on read. `/ossie/v1/schema?version=`
+  returns either schema (the newest by default), and the index lists each
+  model's `specVersion`.
+- Ossie 0.1 documents (a `semantic_model` list) are refused with a hint on
+  how to convert them.
+
 ### Security
 
 - **Access-key sign-in could accept a wrong secret (affects 0.1.0–0.2.1).**

@@ -1,6 +1,7 @@
 // Package semantic implements Apache Ossie semantic models for the catalog:
-// a typed model of the pinned spec version, strict parsing, validation (the
-// official JSON Schema plus structural and catalog checks), canonical
+// a typed model covering the supported spec versions, strict parsing,
+// validation (each version's official JSON Schema plus structural and
+// catalog checks), canonical
 // serialization, generation from Iceberg schemas, drift detection against the
 // live catalog, storage as objects in AIStor, and the HTTP APIs that serve them.
 package semantic
@@ -11,55 +12,62 @@ import (
 	"strings"
 )
 
-// SpecVersion is the Apache Ossie version this package reads and writes.
-const SpecVersion = "0.2.0.dev0"
-
-// VendorName marks the custom extensions this UI writes to track Iceberg
-// identity (table UUIDs, field IDs). Other tools ignore them.
+// VendorName marks the extensions this UI writes to track Iceberg identity
+// (table UUIDs, field IDs). Other tools ignore them.
 const VendorName = "AISTOR_CATALOG"
 
-// Dialects and data types of the pinned spec.
+// Dialects lists well-known expression dialects (any non-empty name is
+// accepted since 0.2.0.dev0); DataTypes are the portable data types.
 var (
 	Dialects  = []string{"ANSI_SQL", "SNOWFLAKE", "MDX", "TABLEAU", "DATABRICKS", "MAQL", "BIGQUERY", "SIGMA", "THOUGHTSPOT", "DAX", "OSSIE_SQL_2026"}
 	DataTypes = []string{"String", "Integer", "Decimal", "Float", "Boolean", "Date", "Time", "DateTime", "DateTimeTz", "Opaque"}
+	// Cardinalities of a relationship (0.3.0.dev0); absent means ManyToOne.
+	Cardinalities = []string{"ManyToOne", "OneToOne", "OneToMany"}
 )
 
 // sqlDialects are the dialects whose expressions are SQL-like, so column
 // references can be extracted and checked.
 var sqlDialects = map[string]bool{"ANSI_SQL": true, "SNOWFLAKE": true, "DATABRICKS": true, "BIGQUERY": true, "OSSIE_SQL_2026": true}
 
-// Model is one Ossie document. Field order is the canonical output order.
+// Model is one Ossie document, in the shape of the latest supported version
+// (0.3.0.dev0 names: nonportable_extensions, nonportable_dialects). Version
+// says which spec the stored document follows; Parse and the Marshal
+// functions convert from and to the older shapes. Field order is the
+// canonical output order.
 type Model struct {
-	Version          string         `json:"version" yaml:"version"`
-	Name             string         `json:"name" yaml:"name"`
-	Description      string         `json:"description,omitempty" yaml:"description,omitempty"`
-	AIContext        any            `json:"ai_context,omitempty" yaml:"ai_context,omitempty"`
-	Datasets         []Dataset      `json:"datasets" yaml:"datasets"`
-	Relationships    []Relationship `json:"relationships,omitempty" yaml:"relationships,omitempty"`
-	Metrics          []Metric       `json:"metrics,omitempty" yaml:"metrics,omitempty"`
-	CustomExtensions []Extension    `json:"custom_extensions,omitempty" yaml:"custom_extensions,omitempty"`
+	Version       string         `json:"version" yaml:"version"`
+	Name          string         `json:"name" yaml:"name"`
+	Description   string         `json:"description,omitempty" yaml:"description,omitempty"`
+	AIContext     any            `json:"ai_context,omitempty" yaml:"ai_context,omitempty"`
+	Datasets      []Dataset      `json:"datasets" yaml:"datasets"`
+	Relationships []Relationship `json:"relationships,omitempty" yaml:"relationships,omitempty"`
+	Metrics       []Metric       `json:"metrics,omitempty" yaml:"metrics,omitempty"`
+	Extensions    []Extension    `json:"nonportable_extensions,omitempty" yaml:"nonportable_extensions,omitempty"`
 }
 
 type Dataset struct {
-	Name             string      `json:"name" yaml:"name"`
-	Source           string      `json:"source" yaml:"source"`
-	PrimaryKey       []string    `json:"primary_key,omitempty" yaml:"primary_key,omitempty,flow"`
-	UniqueKeys       [][]string  `json:"unique_keys,omitempty" yaml:"unique_keys,omitempty"`
-	Description      string      `json:"description,omitempty" yaml:"description,omitempty"`
-	AIContext        any         `json:"ai_context,omitempty" yaml:"ai_context,omitempty"`
-	Fields           []Field     `json:"fields,omitempty" yaml:"fields,omitempty"`
-	CustomExtensions []Extension `json:"custom_extensions,omitempty" yaml:"custom_extensions,omitempty"`
+	Name        string     `json:"name" yaml:"name"`
+	Source      string     `json:"source" yaml:"source"`
+	PrimaryKey  []string   `json:"primary_key,omitempty" yaml:"primary_key,omitempty,flow"`
+	UniqueKeys  [][]string `json:"unique_keys,omitempty" yaml:"unique_keys,omitempty"`
+	Description string     `json:"description,omitempty" yaml:"description,omitempty"`
+	AIContext   any        `json:"ai_context,omitempty" yaml:"ai_context,omitempty"`
+	Fields      []Field    `json:"fields,omitempty" yaml:"fields,omitempty"`
+	// Metrics are dataset-scoped (since 0.2.0.dev0): they reference the
+	// dataset's own fields by plain name, or its source columns as source.x.
+	Metrics    []Metric    `json:"metrics,omitempty" yaml:"metrics,omitempty"`
+	Extensions []Extension `json:"nonportable_extensions,omitempty" yaml:"nonportable_extensions,omitempty"`
 }
 
 type Field struct {
-	Name             string      `json:"name" yaml:"name"`
-	Expression       Expression  `json:"expression" yaml:"expression"`
-	Dimension        *Dimension  `json:"dimension,omitempty" yaml:"dimension,omitempty"`
-	Label            string      `json:"label,omitempty" yaml:"label,omitempty"`
-	Description      string      `json:"description,omitempty" yaml:"description,omitempty"`
-	Datatype         string      `json:"datatype,omitempty" yaml:"datatype,omitempty"`
-	AIContext        any         `json:"ai_context,omitempty" yaml:"ai_context,omitempty"`
-	CustomExtensions []Extension `json:"custom_extensions,omitempty" yaml:"custom_extensions,omitempty"`
+	Name        string      `json:"name" yaml:"name"`
+	Expression  Expression  `json:"expression" yaml:"expression"`
+	Dimension   *Dimension  `json:"dimension,omitempty" yaml:"dimension,omitempty"`
+	Label       string      `json:"label,omitempty" yaml:"label,omitempty"`
+	Description string      `json:"description,omitempty" yaml:"description,omitempty"`
+	Datatype    string      `json:"datatype,omitempty" yaml:"datatype,omitempty"`
+	AIContext   any         `json:"ai_context,omitempty" yaml:"ai_context,omitempty"`
+	Extensions  []Extension `json:"nonportable_extensions,omitempty" yaml:"nonportable_extensions,omitempty"`
 }
 
 type Dimension struct {
@@ -67,26 +75,32 @@ type Dimension struct {
 }
 
 type Relationship struct {
-	Name             string      `json:"name" yaml:"name"`
-	From             string      `json:"from" yaml:"from"`
-	To               string      `json:"to" yaml:"to"`
-	FromColumns      []string    `json:"from_columns" yaml:"from_columns,flow"`
-	ToColumns        []string    `json:"to_columns" yaml:"to_columns,flow"`
-	AIContext        any         `json:"ai_context,omitempty" yaml:"ai_context,omitempty"`
-	CustomExtensions []Extension `json:"custom_extensions,omitempty" yaml:"custom_extensions,omitempty"`
+	Name        string   `json:"name" yaml:"name"`
+	From        string   `json:"from" yaml:"from"`
+	To          string   `json:"to" yaml:"to"`
+	FromColumns []string `json:"from_columns" yaml:"from_columns,flow"`
+	ToColumns   []string `json:"to_columns" yaml:"to_columns,flow"`
+	// Cardinality (0.3.0.dev0): ManyToOne (the default), OneToOne or OneToMany.
+	Cardinality string      `json:"cardinality,omitempty" yaml:"cardinality,omitempty"`
+	AIContext   any         `json:"ai_context,omitempty" yaml:"ai_context,omitempty"`
+	Extensions  []Extension `json:"nonportable_extensions,omitempty" yaml:"nonportable_extensions,omitempty"`
 }
 
 type Metric struct {
-	Name             string      `json:"name" yaml:"name"`
-	Expression       Expression  `json:"expression" yaml:"expression"`
-	Description      string      `json:"description,omitempty" yaml:"description,omitempty"`
-	Datatype         string      `json:"datatype,omitempty" yaml:"datatype,omitempty"`
-	AIContext        any         `json:"ai_context,omitempty" yaml:"ai_context,omitempty"`
-	CustomExtensions []Extension `json:"custom_extensions,omitempty" yaml:"custom_extensions,omitempty"`
+	Name        string      `json:"name" yaml:"name"`
+	Expression  Expression  `json:"expression" yaml:"expression"`
+	Description string      `json:"description,omitempty" yaml:"description,omitempty"`
+	Datatype    string      `json:"datatype,omitempty" yaml:"datatype,omitempty"`
+	AIContext   any         `json:"ai_context,omitempty" yaml:"ai_context,omitempty"`
+	Extensions  []Extension `json:"nonportable_extensions,omitempty" yaml:"nonportable_extensions,omitempty"`
 }
 
+// Expression is a portable expression (sql, written in OSSIE_SQL_2026), and
+// optionally the same expression in other dialects. 0.2.0.dev0 documents
+// call the dialect list "dialects".
 type Expression struct {
-	Dialects []DialectExpression `json:"dialects" yaml:"dialects"`
+	Portable string              `json:"sql,omitempty" yaml:"sql,omitempty"`
+	Dialects []DialectExpression `json:"nonportable_dialects,omitempty" yaml:"nonportable_dialects,omitempty"`
 }
 
 type DialectExpression struct {
@@ -94,14 +108,23 @@ type DialectExpression struct {
 	Expression string `json:"expression" yaml:"expression"`
 }
 
+// Extension is vendor-specific data. Data is an object (0.3.0.dev0) or, as
+// read from a 0.2.0.dev0 document, a string; each is converted when the
+// model is written in the other version.
 type Extension struct {
 	VendorName string `json:"vendor_name" yaml:"vendor_name"`
-	Data       string `json:"data" yaml:"data"`
+	Data       any    `json:"data" yaml:"data"`
 }
 
-// SQL returns the expression for the first SQL-like dialect (ANSI first).
+// portableDialect is the dialect of Expression.SQL.
+const portableDialect = "OSSIE_SQL_2026"
+
+// SQL returns the portable expression, or else the first SQL-like dialect.
 func (e Expression) SQL() (dialect, expr string, ok bool) {
-	for _, want := range []string{"ANSI_SQL", "OSSIE_SQL_2026", "DATABRICKS", "SNOWFLAKE", "BIGQUERY"} {
+	if e.Portable != "" {
+		return portableDialect, e.Portable, true
+	}
+	for _, want := range []string{"ANSI_SQL", portableDialect, "DATABRICKS", "SNOWFLAKE", "BIGQUERY"} {
 		for _, d := range e.Dialects {
 			if d.Dialect == want {
 				return d.Dialect, d.Expression, true
@@ -111,10 +134,17 @@ func (e Expression) SQL() (dialect, expr string, ok bool) {
 	return "", "", false
 }
 
-// Simple builds a single ANSI SQL expression.
-func Simple(expr string) Expression {
-	return Expression{Dialects: []DialectExpression{{Dialect: "ANSI_SQL", Expression: expr}}}
+// All returns every expression with its dialect, the portable one first.
+func (e Expression) All() []DialectExpression {
+	var out []DialectExpression
+	if e.Portable != "" {
+		out = append(out, DialectExpression{Dialect: portableDialect, Expression: e.Portable})
+	}
+	return append(out, e.Dialects...)
 }
+
+// Simple builds a portable SQL expression.
+func Simple(expr string) Expression { return Expression{Portable: expr} }
 
 // ---------------------------------------------------------------- catalog extensions
 
@@ -133,9 +163,19 @@ type FieldExt struct {
 	IcebergType string `json:"icebergType,omitempty"`
 }
 
+// dataJSON returns extension data as JSON: a string is taken to hold JSON
+// (as 0.2.0.dev0 documents write it), anything else is encoded.
+func dataJSON(data any) []byte {
+	if s, ok := data.(string); ok {
+		return []byte(s)
+	}
+	b, _ := json.Marshal(data)
+	return b
+}
+
 func findExt(exts []Extension, out any) bool {
 	for _, e := range exts {
-		if e.VendorName == VendorName && json.Unmarshal([]byte(e.Data), out) == nil {
+		if e.VendorName == VendorName && json.Unmarshal(dataJSON(e.Data), out) == nil {
 			return true
 		}
 	}
@@ -144,12 +184,14 @@ func findExt(exts []Extension, out any) bool {
 
 func setExt(exts []Extension, v any) []Extension {
 	b, _ := json.Marshal(v)
+	var data map[string]any
+	_ = json.Unmarshal(b, &data)
 	var out []Extension
 	done := false
 	for _, e := range exts {
 		if e.VendorName == VendorName {
 			if !done {
-				out = append(out, Extension{VendorName: VendorName, Data: string(b)})
+				out = append(out, Extension{VendorName: VendorName, Data: data})
 				done = true
 			}
 			continue
@@ -157,26 +199,26 @@ func setExt(exts []Extension, v any) []Extension {
 		out = append(out, e)
 	}
 	if !done {
-		out = append(out, Extension{VendorName: VendorName, Data: string(b)})
+		out = append(out, Extension{VendorName: VendorName, Data: data})
 	}
 	return out
 }
 
 func (d *Dataset) Ext() (DatasetExt, bool) {
 	var x DatasetExt
-	ok := findExt(d.CustomExtensions, &x) && x.TableUUID != ""
+	ok := findExt(d.Extensions, &x) && x.TableUUID != ""
 	return x, ok
 }
 
-func (d *Dataset) SetExt(x DatasetExt) { d.CustomExtensions = setExt(d.CustomExtensions, x) }
+func (d *Dataset) SetExt(x DatasetExt) { d.Extensions = setExt(d.Extensions, x) }
 
 func (f *Field) Ext() (FieldExt, bool) {
 	var x FieldExt
-	ok := findExt(f.CustomExtensions, &x) && x.FieldID > 0
+	ok := findExt(f.Extensions, &x) && x.FieldID > 0
 	return x, ok
 }
 
-func (f *Field) SetExt(x FieldExt) { f.CustomExtensions = setExt(f.CustomExtensions, x) }
+func (f *Field) SetExt(x FieldExt) { f.Extensions = setExt(f.Extensions, x) }
 
 // ---------------------------------------------------------------- lookups
 
@@ -193,6 +235,16 @@ func (d *Dataset) Field(name string) *Field {
 	for i := range d.Fields {
 		if d.Fields[i].Name == name {
 			return &d.Fields[i]
+		}
+	}
+	return nil
+}
+
+// Metric returns the dataset-scoped metric name.
+func (d *Dataset) Metric(name string) *Metric {
+	for i := range d.Metrics {
+		if d.Metrics[i].Name == name {
+			return &d.Metrics[i]
 		}
 	}
 	return nil

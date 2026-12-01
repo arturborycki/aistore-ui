@@ -111,7 +111,7 @@ func TestSemanticModelLifecycle(t *testing.T) {
 
 	// Edit: add a relationship and a metric, save with If-Match.
 	model["relationships"] = []any{map[string]any{"name": "orders_customer", "from": "orders", "to": "customers", "from_columns": []any{"customer_id"}, "to_columns": []any{"customer_id"}}}
-	model["metrics"] = []any{map[string]any{"name": "revenue", "datatype": "Decimal", "expression": map[string]any{"dialects": []any{map[string]any{"dialect": "ANSI_SQL", "expression": "SUM(orders.amount)"}}}}}
+	model["metrics"] = []any{map[string]any{"name": "revenue", "datatype": "Decimal", "expression": map[string]any{"sql": "SUM(orders.amount)", "nonportable_dialects": []any{map[string]any{"dialect": "ANSI_SQL", "expression": "SUM(orders.amount)"}}}}}
 	body, _ := json.Marshal(map[string]any{"model": model})
 	if resp, _ := alice.doH("PUT", base+"/retail", string(body), nil); resp.StatusCode != 428 {
 		t.Fatalf("save without If-Match: %d", resp.StatusCode)
@@ -128,7 +128,7 @@ func TestSemanticModelLifecycle(t *testing.T) {
 	// Invalid models are rejected with located problems.
 	bad := strings.Replace(string(body), "SUM(orders.amount)", "SUM(orders.amt)", 1)
 	resp, out = alice.doH("PUT", base+"/retail", bad, map[string]string{"If-Match": etag2})
-	if resp.StatusCode != 422 || !strings.Contains(toJSON(out["problems"]), `orders has no field \"amt\"`) {
+	if resp.StatusCode != 422 || !strings.Contains(toJSON(out["problems"]), `orders has no field or metric \"amt\"`) {
 		t.Fatalf("invalid save: %d %v", resp.StatusCode, out)
 	}
 	yamlBody := "version: \"0.2.0.dev0\"\nname: retail\nextra: 1\ndatasets: [{name: a, source: a.b.c}]\n"
@@ -201,7 +201,7 @@ func TestSemanticModelLifecycle(t *testing.T) {
 	}
 	_, got = alice.do("GET", base+"/retail", "")
 	ds = got["model"].(map[string]any)["datasets"].([]any)[0].(map[string]any)
-	if ds["source"] != "shop.sales.purchases" || !strings.Contains(toJSON(ds["fields"]), `"expression":"total"`) {
+	if ds["source"] != "shop.sales.purchases" || !strings.Contains(toJSON(ds["fields"]), `"sql":"total"`) {
 		t.Fatalf("fix not applied: %v", ds)
 	}
 

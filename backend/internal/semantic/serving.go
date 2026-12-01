@@ -33,11 +33,21 @@ func (a *API) MountServing(r chi.Router) {
 	r.Get("/v1/search", a.handleServeSearch)
 }
 
-// ServeSchema returns the embedded Ossie JSON Schema (public).
-func ServeSchema(w http.ResponseWriter, _ *http.Request) {
+// ServeSchema returns the embedded Ossie JSON Schema (public): the newest
+// version, or ?version=<spec version>.
+func ServeSchema(w http.ResponseWriter, r *http.Request) {
+	v := r.URL.Query().Get("version")
+	if v == "" {
+		v = SpecVersion
+	}
+	b, ok := SchemaFor(v)
+	if !ok {
+		apierr.Write(w, http.StatusNotFound, "UnsupportedVersion", "supported versions: "+strings.Join(SupportedVersions, ", "))
+		return
+	}
 	w.Header().Set("Content-Type", "application/schema+json")
 	w.Header().Set("Cache-Control", "public, max-age=3600")
-	_, _ = w.Write(schemaJSON)
+	_, _ = w.Write(b)
 }
 
 // IndexEntry is one model in the index.
@@ -47,6 +57,7 @@ type IndexEntry struct {
 	Warehouse   string   `json:"warehouse"`
 	Namespace   []string `json:"namespace"`
 	Name        string   `json:"name"`
+	SpecVersion string   `json:"specVersion"`
 	Description string   `json:"description,omitempty"`
 	Datasets    []string `json:"datasets"`
 	Metrics     []string `json:"metrics,omitempty"`
@@ -109,12 +120,17 @@ func (a *API) index(req *http.Request, only string) ([]IndexEntry, bool, map[str
 	out := []IndexEntry{}
 	truncated, errs, err := a.scanAll(req, only, func(c string, models []scanned) {
 		for _, s := range models {
-			e := IndexEntry{ID: fmt.Sprintf("%s/%s/%s/%s", c, s.WH, strings.Join(s.NS, "."), s.Name), Cluster: c, Warehouse: s.WH, Namespace: s.NS, Name: s.Name, Description: s.Model.Description, URL: ModelURL(c, s.WH, s.NS, s.Name)}
+			e := IndexEntry{ID: fmt.Sprintf("%s/%s/%s/%s", c, s.WH, strings.Join(s.NS, "."), s.Name), Cluster: c, Warehouse: s.WH, Namespace: s.NS, Name: s.Name, SpecVersion: s.Model.Version, Description: s.Model.Description, URL: ModelURL(c, s.WH, s.NS, s.Name)}
 			for _, d := range s.Model.Datasets {
 				e.Datasets = append(e.Datasets, d.Name)
 			}
 			for _, m := range s.Model.Metrics {
 				e.Metrics = append(e.Metrics, m.Name)
+			}
+			for _, d := range s.Model.Datasets {
+				for _, m := range d.Metrics {
+					e.Metrics = append(e.Metrics, d.Name+"."+m.Name)
+				}
 			}
 			out = append(out, e)
 		}
@@ -142,7 +158,7 @@ func (a *API) handleIndex(w http.ResponseWriter, req *http.Request) {
 		a.writeErr(w, err)
 		return
 	}
-	out := map[string]any{"specVersion": SpecVersion, "models": entries, "truncated": truncated}
+	out := map[string]any{"specVersion": SpecVersion, "specVersions": SupportedVersions, "models": entries, "truncated": truncated}
 	if len(errs) > 0 {
 		out["clusterErrors"] = errs
 	}
@@ -155,32 +171,61 @@ func (a *API) handleServeModel(w http.ResponseWriter, req *http.Request) {
 		a.writeErr(w, err)
 		return
 	}
-	obj, err := a.Store.Get(req, t.cluster, t.client, t.key(), req.URL.Query().Get("version"), a.Cfg.MaxModelBytes)
+	q := req.URL.Query()
+	spec := q.Get("spec")
+	if spec != "" && !Supported(spec) {
+		apierr.Write(w, http.StatusBadRequest, "UnsupportedVersion", "spec must be one of "+strings.Join(SupportedVersions, ", "))
+		return
+	}
+	obj, err := a.Store.Get(req, t.cluster, t.client, t.key(), q.Get("version"), a.Cfg.MaxModelBytes)
 	if err != nil {
 		a.writeErr(w, err)
 		return
 	}
+	format := q.Get("format")
+	wantJSON := format == "json" || (format == "" && strings.Contains(req.Header.Get("Accept"), "application/json"))
+	body, ctype, err := a.render(obj.Body, wantJSON, spec)
+	if err != nil {
+		a.writeErr(w, err)
+		return
+	}
+	// The ETag names the representation: the stored object and the conversion.
 	etag := `"` + obj.ETag + `"`
+	if wantJSON || spec != "" {
+		etag = `"` + obj.ETag + "-" + map[bool]string{true: "json", false: "yaml"}[wantJSON] + spec + `"`
+	}
 	w.Header().Set("ETag", etag)
 	w.Header().Set("Cache-Control", "private, no-cache")
-	if inm := req.Header.Get("If-None-Match"); inm != "" && (inm == etag || inm == obj.ETag) {
+	w.Header().Set("Vary", "Accept")
+	if inm := req.Header.Get("If-None-Match"); inm != "" && (inm == etag || (etag == `"`+obj.ETag+`"` && inm == obj.ETag)) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
-	wantJSON := req.URL.Query().Get("format") == "json" || (req.URL.Query().Get("format") == "" && strings.Contains(req.Header.Get("Accept"), "application/json"))
-	if !wantJSON {
-		w.Header().Set("Content-Type", "application/yaml; charset=utf-8")
-		_, _ = w.Write(obj.Body)
-		return
+	w.Header().Set("Content-Type", ctype)
+	_, _ = w.Write(body)
+}
+
+// render returns a stored document as YAML (as stored, unless converted) or
+// JSON, converted to spec when it is set and differs from the document's.
+func (a *API) render(stored []byte, asJSON bool, spec string) ([]byte, string, error) {
+	if !asJSON && spec == "" {
+		return stored, "application/yaml; charset=utf-8", nil
 	}
-	m, ps, err := Parse(obj.Body, a.limits())
+	m, ps, err := Parse(stored, a.limits())
 	if err != nil || len(ps) > 0 {
-		apierr.Write(w, http.StatusUnprocessableEntity, "InvalidModel", "the stored document is not a valid Ossie model")
-		return
+		return nil, "", &StoreError{Status: http.StatusUnprocessableEntity, Type: "InvalidModel", Message: "the stored document is not a valid Ossie model"}
 	}
-	b, _ := MarshalJSON(m)
-	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write(b)
+	if spec != "" && spec != m.Version {
+		if m, _, err = Convert(m, spec); err != nil {
+			return nil, "", &StoreError{Status: http.StatusUnprocessableEntity, Type: "ConversionFailed", Message: err.Error()}
+		}
+	}
+	if asJSON {
+		b, err := MarshalJSON(m)
+		return b, "application/json", err
+	}
+	b, err := MarshalYAML(m)
+	return b, "application/yaml; charset=utf-8", err
 }
 
 func (a *API) search(req *http.Request, q, only string) ([]SearchHit, bool, map[string]string, error) {
@@ -264,6 +309,7 @@ var mcpTools = []map[string]any{
 			"namespace": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Namespace levels, e.g. [\"sales\"]."},
 			"model":     map[string]any{"type": "string"},
 			"format":    map[string]any{"type": "string", "enum": []string{"yaml", "json"}, "default": "yaml"},
+			"spec":      map[string]any{"type": "string", "enum": SupportedVersions, "description": "Convert the model to this Ossie spec version (default: as stored)."},
 		}},
 		"annotations": map[string]any{"readOnlyHint": true, "openWorldHint": false},
 	},
@@ -383,6 +429,7 @@ func (a *API) callTool(req *http.Request, name string, args json.RawMessage) (te
 			Namespace []string `json:"namespace"`
 			Model     string   `json:"model"`
 			Format    string   `json:"format"`
+			Spec      string   `json:"spec"`
 		}
 		if err := json.Unmarshal(args, &p); err != nil {
 			return "", nil, false, &rpcError{Code: -32602, Message: "invalid arguments"}
@@ -400,15 +447,19 @@ func (a *API) callTool(req *http.Request, name string, args json.RawMessage) (te
 		if err != nil {
 			return fail(err)
 		}
-		if p.Format == "json" {
-			m, ps, err := Parse(obj.Body, a.limits())
-			if err != nil || len(ps) > 0 {
-				return "the stored document is not a valid Ossie model", nil, true, nil
-			}
-			b, _ := MarshalJSON(m)
-			return string(b), m, false, nil
+		if p.Spec != "" && !Supported(p.Spec) {
+			return "spec must be one of " + strings.Join(SupportedVersions, ", "), nil, true, nil
 		}
-		return string(obj.Body), nil, false, nil
+		body, _, err := a.render(obj.Body, p.Format == "json", p.Spec)
+		if err != nil {
+			return fail(err)
+		}
+		if p.Format == "json" {
+			var structured map[string]any
+			_ = json.Unmarshal(body, &structured)
+			return string(body), structured, false, nil
+		}
+		return string(body), nil, false, nil
 	case "search_semantics":
 		var p struct {
 			Query   string `json:"query"`

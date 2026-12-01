@@ -44,7 +44,7 @@ function OverviewPanel({ model, setDraft, cluster, wh, ns, name, doc }: { model:
         <StatCard label="Datasets" value={model.datasets.length} />
         <StatCard label="Fields" value={fields} />
         <StatCard label="Relationships" value={model.relationships?.length ?? 0} />
-        <StatCard label="Metrics" value={model.metrics?.length ?? 0} />
+        <StatCard label="Metrics" value={(model.metrics?.length ?? 0) + model.datasets.reduce((n, d) => n + (d.metrics?.length ?? 0), 0)} />
       </div>
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
         <Card>
@@ -62,11 +62,28 @@ function OverviewPanel({ model, setDraft, cluster, wh, ns, name, doc }: { model:
             <KeyValue
               items={[
                 { label: 'Object', value: <CopyText value={`s3://${bucket}/${doc.key}`} /> },
-                { label: 'Specification', value: `Apache Ossie ${SPEC_VERSION}` },
+                {
+                  label: 'Specification',
+                  value: (
+                    <span className="flex flex-wrap items-center gap-2">
+                      Apache Ossie {model.version}
+                      {model.version !== SPEC_VERSION && (
+                        <Button size="sm" variant="outline" onClick={() => setDraft((m) => ({ ...m, version: SPEC_VERSION }))}>
+                          Upgrade to {SPEC_VERSION}
+                        </Button>
+                      )}
+                    </span>
+                  ),
+                },
                 { label: 'Last saved', value: <span title={formatDateTime(doc.lastModified)}>{formatRelative(doc.lastModified)}{doc.editor ? ` by ${doc.editor}` : ''}</span> },
                 ...(serving ? [{ label: 'Read API (bearer token)', value: <CopyText value={apiPath} /> }, { label: 'MCP endpoint', value: <CopyText value={`${window.location.origin}/ossie/mcp`} /> }] : []),
               ]}
             />
+            {model.version !== SPEC_VERSION && (
+              <p className="mt-2 text-[12px] text-muted">
+                {SPEC_VERSION} replaces {model.version}, which upstream will not release. Upgrading renames the extension and dialect lists and stores extension data as objects; the YAML tab shows the result before you save. Tools that read only {model.version} cannot read the upgraded file.
+              </p>
+            )}
             <div className="mt-3 flex flex-wrap gap-2">
               <a className="inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-control)] border border-border px-2.5 text-[12px] hover:bg-surface" href={ossie.yamlUrl(cluster, wh, ns, name)} download>
                 <Download className="size-3.5" /> YAML
@@ -147,7 +164,7 @@ export function ModelPage() {
       subtitle={<span>Semantic model in <span className="font-mono">{wh}.{ns.join('.')}</span></span>}
       badges={
         <>
-          <Badge tone="accent">Ossie {SPEC_VERSION}</Badge>
+          <Badge tone="accent">Ossie {model?.version ?? SPEC_VERSION}</Badge>
           {drift.data && drift.data.items.length > 0 && (
             <button type="button" onClick={() => setTab('sync')}>
               <Badge tone="warning">
