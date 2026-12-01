@@ -151,7 +151,7 @@ test('multi-table change set applies atomically', async ({ page }) => {
   const check = watchConsole(page)
   await login(page, 'alice', 'alice-password')
   await page.goto(MARKETING)
-  const cells = page.locator('tbody tr td:first-child span.font-mono')
+  const cells = page.locator('tbody tr td:first-child a.font-mono')
   await cells.first().waitFor()
   const names = (await cells.allInnerTexts()).map((s) => s.trim()).slice(0, 2)
   for (const n of names) {
@@ -199,8 +199,8 @@ test('warehouse settings, table maintenance, format upgrade', async ({ page }) =
   await expect(page.getByText('256 MB')).toBeVisible()
 
   await page.goto('/c/local/wh/analytics/ns/marketing')
-  await page.locator('tbody tr td:first-child span.font-mono').first().waitFor()
-  const first = (await page.locator('tbody tr td:first-child span.font-mono').first().innerText()).trim()
+  await page.locator('tbody tr td:first-child a.font-mono').first().waitFor()
+  const first = (await page.locator('tbody tr td:first-child a.font-mono').first().innerText()).trim()
   await page.goto(`${MARKETING}/t/${first}`)
   const version = await page.getByText(/^Iceberg v\d$/).innerText()
   if (version === 'Iceberg v2') {
