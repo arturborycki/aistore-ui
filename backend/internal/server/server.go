@@ -76,7 +76,7 @@ func New(o Options) (*Server, error) {
 		bearerLimiter: newLimiter(o.Config.Semantic.Serving.RequestsPerMinute),
 		// Several agents may share an address, so allow a few subjects' worth.
 		servingIPLimiter: newLimiter(4 * o.Config.Semantic.Serving.RequestsPerMinute),
-		stsCache:         &stsCache{m: map[string]*session.Credentials{}},
+		stsCache:         newSTSCache(),
 		refreshing:       map[string]*refLock{},
 	}
 	for _, cl := range o.Config.Clusters {

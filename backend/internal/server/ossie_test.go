@@ -330,3 +330,14 @@ semantic: { enabled: true, bucket: models, serving: { enabled: true } }`)); err 
 		t.Fatal("serving with no way to authenticate must be an error")
 	}
 }
+
+func TestSTSCacheIsKeyed(t *testing.T) {
+	a, b := newSTSCache(), newSTSCache()
+	if len(a.key) != 32 || a.accessKeyID("k", "s") == b.accessKeyID("k", "s") {
+		t.Fatal("access-key cache identities must use a random per-process key")
+	}
+	srv, _ := oidcServer(t)
+	if len(srv.stsCache.key) != 32 {
+		t.Fatal("the server's STS cache has no HMAC key")
+	}
+}
