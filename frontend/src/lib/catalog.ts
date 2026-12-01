@@ -4,7 +4,7 @@
  */
 import { api, type Query } from './api'
 import { toTransaction, type TableChange } from './commits'
-import { encodeNamespace, type Namespace } from './namespace'
+import { encodeNamespace, namespaceLabel, type Namespace } from './namespace'
 import type { LoadTableResult, LoadViewResult, TableIdentifier } from './iceberg'
 
 const c = (cluster: string) => `/api/c/${encodeURIComponent(cluster)}`
@@ -141,6 +141,65 @@ export async function listAllNamespaces(cluster: string, wh: string, parent?: Na
   }
   return out
 }
+
+export interface NamespaceWalk {
+  namespaces: Namespace[]
+  /** true when the walk stopped at `limit` */
+  truncated: boolean
+  limit: number
+}
+
+/**
+ * Collects namespaces breadth-first, listing up to `concurrency` parents at a
+ * time, and stops after `limit` namespaces. Sub-namespaces that cannot be
+ * listed (e.g. no access) are skipped; failing to list the top level fails.
+ */
+export function collectNamespaces(
+  list: (parent: Namespace) => Promise<Namespace[]>,
+  { limit = 500, concurrency = 4 }: { limit?: number; concurrency?: number } = {},
+): Promise<NamespaceWalk> {
+  return new Promise((resolve, reject) => {
+    const out: Namespace[] = []
+    const queue: Namespace[] = [[]]
+    let active = 0
+    let truncated = false
+    let failed = false
+    const pump = () => {
+      while (!truncated && active < concurrency && queue.length) {
+        const parent = queue.shift()!
+        active++
+        list(parent).then(
+          (kids) => {
+            active--
+            for (const k of kids) {
+              if (out.length >= limit) {
+                truncated = true
+                break
+              }
+              out.push(k)
+              queue.push(k)
+            }
+            pump()
+          },
+          (err) => {
+            active--
+            if (parent.length === 0) {
+              failed = true
+              reject(err)
+            } else pump()
+          },
+        )
+      }
+      if (!failed && active === 0 && (truncated || queue.length === 0)) {
+        resolve({ namespaces: out.sort((a, b) => namespaceLabel(a).localeCompare(namespaceLabel(b))), truncated, limit })
+      }
+    }
+    pump()
+  })
+}
+
+/** All namespaces of a warehouse for pickers (bounded; see collectNamespaces). */
+export const allNamespaces = (cluster: string, wh: string, limit = 500) => collectNamespaces((parent) => listAllNamespaces(cluster, wh, parent), { limit })
 
 /** Stats are keyed by entry name; accept the forms a server may use. */
 export function namespaceStats(stats: Record<string, EntryStats>, ns: Namespace): EntryStats | undefined {

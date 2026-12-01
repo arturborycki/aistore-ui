@@ -5,6 +5,8 @@ export const qk = {
   warehouses: (c: string) => ['cluster', c, 'warehouses'] as const,
   warehouse: (c: string, wh: string) => ['cluster', c, 'warehouse', wh] as const,
   namespaces: (c: string, wh: string, parent: Namespace) => ['cluster', c, 'warehouse', wh, 'namespaces', parent.join('\u001f')] as const,
+  /** every namespace of a warehouse (bounded walk, for pickers) */
+  allNamespaces: (c: string, wh: string) => ['cluster', c, 'warehouse', wh, 'all-namespaces'] as const,
   namespace: (c: string, wh: string, ns: Namespace) => ['cluster', c, 'warehouse', wh, 'namespace', ns.join('\u001f')] as const,
   tables: (c: string, wh: string, ns: Namespace) => ['cluster', c, 'warehouse', wh, 'namespace', ns.join('\u001f'), 'tables'] as const,
   views: (c: string, wh: string, ns: Namespace) => ['cluster', c, 'warehouse', wh, 'namespace', ns.join('\u001f'), 'views'] as const,

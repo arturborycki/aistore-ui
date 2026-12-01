@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Database, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { TypeToConfirmDialog } from '@/components/ui/confirm-dialog'
@@ -8,27 +8,13 @@ import { Field, Input, Label } from '@/components/ui/input'
 import { InlineError } from '@/components/ui/states'
 import { useToast } from '@/components/ui/toast'
 import { cn } from '@/lib/cn'
-import { dropTable, dropView, listAllNamespaces, renameTable, renameView } from '@/lib/catalog'
+import { dropTable, dropView, renameTable, renameView } from '@/lib/catalog'
 import { namespaceLabel, sameNamespace, UNIT_SEPARATOR, type Namespace } from '@/lib/namespace'
+import { useAllNamespaces } from '@/lib/useAllNamespaces'
 import { invalidateCluster } from '@/features/warehouses/WarehouseDialogs'
 
 type Kind = 'table' | 'view'
 const NEW_NAME_RE = /^[a-z0-9_]{1,250}$/
-
-/** Collects all namespaces of a warehouse (breadth-first, capped). */
-async function allNamespaces(cluster: string, wh: string): Promise<Namespace[]> {
-  const out: Namespace[] = []
-  const queue: Namespace[] = [[]]
-  while (queue.length && out.length < 500) {
-    const parent = queue.shift()!
-    const children = await listAllNamespaces(cluster, wh, parent)
-    for (const c of children) {
-      out.push(c)
-      queue.push(c)
-    }
-  }
-  return out.sort((a, b) => namespaceLabel(a).localeCompare(namespaceLabel(b)))
-}
 
 export function RenameDialog({
   kind,
@@ -57,7 +43,7 @@ export function RenameDialog({
       setTarget(ns.join(UNIT_SEPARATOR))
     }
   }, [open, name, ns])
-  const nss = useQuery({ queryKey: ['cluster', cluster, 'warehouse', wh, 'all-namespaces'], queryFn: () => allNamespaces(cluster, wh), enabled: open })
+  const nss = useAllNamespaces(cluster, wh, { enabled: open, include: ns })
   const qc = useQueryClient()
   const toast = useToast()
   const dest = target.split(UNIT_SEPARATOR)
@@ -73,7 +59,6 @@ export function RenameDialog({
   })
   const err = newName && !NEW_NAME_RE.test(newName) ? 'Use 1–250 lowercase letters, digits and underscores' : null
   const unchanged = newName === name && sameNamespace(dest, ns)
-  const options = nss.data ?? [ns]
   return (
     <Dialog open={open} onOpenChange={(v) => { onOpenChange(v); if (!v) m.reset() }}>
       <DialogContent title={`Rename or move ${kind}`} description={<span className="font-mono">{wh}.{namespaceLabel(ns)}.{name}</span>}>
@@ -88,12 +73,14 @@ export function RenameDialog({
                 className="h-8 rounded-[var(--radius-control)] border border-border bg-bg px-2 font-mono text-[12.5px]"
                 disabled={nss.isPending}
               >
-                {options.map((o) => (
+                {nss.options.map((o) => (
                   <option key={o.join(UNIT_SEPARATOR)} value={o.join(UNIT_SEPARATOR)}>
                     {namespaceLabel(o)}
                   </option>
                 ))}
               </select>
+              {nss.note && <p className="text-[12px] text-muted">{nss.note} To move elsewhere, use an engine or the API.</p>}
+              <InlineError error={nss.error} />
             </div>
             <Field label="Name" error={err}>
               {(p) => <Input {...p} value={newName} onChange={(e) => setNewName(e.target.value)} className="font-mono" autoFocus spellCheck={false} />}
