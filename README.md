@@ -42,7 +42,7 @@ See [`docs/DESIGN.md`](docs/DESIGN.md) for the architecture and threat model, an
 
 ## Semantic models (Apache Ossie)
 
-Semantic models describe the data in business terms: dataset and field descriptions, synonyms, keys, relationships (joins), metrics (SQL) and instructions for AI agents. They are standard [Apache Ossie](https://github.com/apache/ossie) `0.2.0.dev0` documents.
+Semantic models describe the data in business terms: dataset and field descriptions, synonyms, keys, relationships (joins), metrics (SQL) and instructions for AI agents. They are standard [Apache Ossie](https://github.com/apache/ossie) documents: `0.3.0.dev0` for new models, and `0.2.0.dev0` is still read and written.
 
 ![Building a semantic model from a table: dataset details, relationships, catalog sync and table maintenance (2× speed)](docs/media/semantic-models-demo.gif)
 

@@ -13,7 +13,7 @@ services:
     # A release tag, so the running version is visible and upgrading is explicit:
     # Edit the app, change the tag to a newer release, and save.
     # Releases: https://github.com/arturborycki/aistore-ui/releases
-    image: ghcr.io/arturborycki/aistore-ui:0.2.1
+    image: ghcr.io/arturborycki/aistore-ui:0.3.0
     restart: unless-stopped
     environment:
       # --- Edit these -------------------------------------------------------
@@ -32,8 +32,8 @@ services:
       AISTOR_UI_SEMANTIC_ENABLED: "true"
       AISTOR_UI_SEMANTIC_BUCKET: "aistor-semantics"
       # Read API and MCP endpoint for tools and agents (/ossie), which sign
-      # in with an AIStor access key (version 0.3.0 and later). Uncomment to
-      # turn it on; see docs/SERVING.md for a read-only agent user.
+      # in with an AIStor access key. Uncomment both to turn it on; see
+      # docs/SERVING.md for a read-only agent user.
       # AISTOR_UI_SEMANTIC_SERVING_ENABLED: "true"
       # AISTOR_UI_SEMANTIC_SERVING_ACCESS_KEYS: "true"
       # Any other setting can be added as AISTOR_UI_<setting path>, for example
