@@ -176,6 +176,42 @@ export function removeSnapshotsChange(md: TableMetadata, id: TableIdentifier, sn
   }
 }
 
+export interface ExpirationPolicy {
+  /** snapshots each branch keeps, however old */
+  minSnapshotsToKeep: number
+  /** older snapshots may be expired */
+  maxSnapshotAgeHours: number
+}
+
+/**
+ * Snapshots that a snapshot-expiration run with this policy removes, following
+ * Iceberg's rules: every branch keeps its newest `min-snapshots-to-keep`
+ * ancestors and any ancestor younger than the maximum age (a ref's own
+ * retention overrides the policy); snapshots a branch or tag points at are
+ * always kept; everything else older than the maximum age is expired.
+ */
+export function expirableSnapshots(md: TableMetadata, policy: ExpirationPolicy, now = Date.now()): Int64[] {
+  const snaps = md.snapshots ?? []
+  const byId = new Map(snaps.map((s) => [String(s['snapshot-id']), s]))
+  const keep = new Set<string>()
+  const heads = Object.values(md.refs ?? {})
+  if (md['current-snapshot-id'] != null && !md.refs?.main) heads.push({ 'snapshot-id': md['current-snapshot-id'], type: 'branch' })
+  for (const ref of heads) {
+    keep.add(String(ref['snapshot-id']))
+    if (ref.type !== 'branch') continue
+    const min = ref['min-snapshots-to-keep'] ?? policy.minSnapshotsToKeep
+    const cutoff = now - (ref['max-snapshot-age-ms'] ?? policy.maxSnapshotAgeHours * 3_600_000)
+    let s = byId.get(String(ref['snapshot-id']))
+    for (let n = 0; s; n++) {
+      if (n >= min && s['timestamp-ms'] < cutoff) break
+      keep.add(String(s['snapshot-id']))
+      s = s['parent-snapshot-id'] != null ? byId.get(String(s['parent-snapshot-id'])) : undefined
+    }
+  }
+  const cutoff = now - policy.maxSnapshotAgeHours * 3_600_000
+  return snaps.filter((s) => !keep.has(String(s['snapshot-id'])) && s['timestamp-ms'] < cutoff).map((s) => s['snapshot-id'])
+}
+
 export interface RefRetention {
   'min-snapshots-to-keep'?: number
   'max-snapshot-age-ms'?: number

@@ -1,14 +1,19 @@
+import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ApiError } from '@/lib/api'
 import { MaintenanceSettings } from '@/features/settings/SettingsEditors'
-import { CircleCheck, CircleDashed, CircleOff, CircleX, Wrench } from 'lucide-react'
+import { CircleCheck, CircleDashed, CircleOff, CircleX, Info, Play, Wrench } from 'lucide-react'
+import { Button } from '@/components/ui/button'
 import { Badge, type Tone } from '@/components/ui/badge'
 import { Card } from '@/components/ui/layout'
 import { Skeleton } from '@/components/ui/skeleton'
 import { ErrorState } from '@/components/ui/states'
 import { Tooltip } from '@/components/ui/tooltip'
 import { deleteTableMaintenance, getTableMaintenanceConfig, getTableMaintenanceStatus, putTableMaintenance, type MaintenanceJobStatus, type MaintenanceType } from '@/lib/catalog'
+import { expirableSnapshots, type ExpirationPolicy } from '@/lib/commits'
 import { formatDateTime, formatRelative } from '@/lib/format'
+import type { TableMetadata } from '@/lib/iceberg'
+import type { Int64 } from '@/lib/json'
 import type { Namespace } from '@/lib/namespace'
 import { qk } from '@/lib/queryKeys'
 
@@ -68,13 +73,57 @@ export function MaintenanceHealthBadge({ status }: { status?: Partial<Record<Mai
   )
 }
 
-export function MaintenanceTab({ cluster, wh, ns, table }: { cluster: string; wh: string; ns: Namespace; table: string }) {
+/**
+ * Defaults used for a manual expiration run when no policy is configured: the
+ * S3 Tables defaults, since AIStor does not publish its own.
+ */
+const DEFAULT_EXPIRATION: ExpirationPolicy = { minSnapshotsToKeep: 1, maxSnapshotAgeHours: 120 }
+
+/** The effective snapshot-expiration policy from a maintenance configuration response. */
+export function expirationPolicy(cfg: Record<string, unknown> | undefined): { policy: ExpirationPolicy; configured: boolean } {
+  type Entry = { settings?: Record<string, Record<string, number>> }
+  const all = ((cfg?.configuration ?? cfg) ?? {}) as Partial<Record<MaintenanceType, Entry>>
+  const set = all.icebergSnapshotManagement?.settings?.icebergSnapshotManagement ?? {}
+  const min = set.minSnapshotsToKeep
+  const age = set.maxSnapshotAgeHours
+  return {
+    policy: { minSnapshotsToKeep: min ?? DEFAULT_EXPIRATION.minSnapshotsToKeep, maxSnapshotAgeHours: age ?? DEFAULT_EXPIRATION.maxSnapshotAgeHours },
+    configured: min != null || age != null,
+  }
+}
+
+export function MaintenanceTab({
+  cluster,
+  wh,
+  ns,
+  table,
+  md,
+  onExpire,
+}: {
+  cluster: string
+  wh: string
+  ns: Namespace
+  table: string
+  /** the table's metadata with all snapshots, for a manual expiration run */
+  md?: TableMetadata
+  onExpire?: (ids: Int64[]) => void
+}) {
   const status = useMaintenanceStatus(cluster, wh, ns, table)
   const key = qk.table(cluster, wh, ns, table)
+  const config = useQuery({ queryKey: [...key, 'maintenance-config'], queryFn: () => getTableMaintenanceConfig(cluster, wh, ns, table) })
+  const { policy, configured } = expirationPolicy(config.data)
+  const expirable = useMemo(() => (md ? expirableSnapshots(md, policy) : []), [md, policy.minSnapshotsToKeep, policy.maxSnapshotAgeHours]) // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <div className="flex flex-col gap-5">
       <section className="flex flex-col gap-2">
         <h3 className="text-[12px] font-medium uppercase tracking-wide text-subtle">Last runs</h3>
+        <p className="flex items-start gap-2 text-[12.5px] text-muted">
+          <Info className="mt-0.5 size-3.5 shrink-0" />
+          <span>
+            AIStor runs enabled jobs by itself, on its own schedule; it has no API to start one now, so compaction and unreferenced file removal cannot be run from here. Snapshot expiration can: “Run now” applies the policy below with your
+            credentials, as a catalog commit.
+          </span>
+        </p>
         {status.isError ? (
           <ErrorState error={status.error} compact onRetry={() => status.refetch()} />
         ) : (
@@ -101,6 +150,19 @@ export function MaintenanceTab({ cluster, wh, ns, table }: { cluster: string; wh
                     </Tooltip>
                   )}
                   {s?.failureMessage && <p className="mt-2 rounded-[var(--radius-control)] bg-danger-subtle px-2.5 py-1.5 font-mono text-[12px] text-danger">{s.failureMessage}</p>}
+                  {m.type === 'icebergSnapshotManagement' && md && onExpire && (
+                    <div className="mt-2 flex flex-col gap-1.5 border-t border-border pt-2">
+                      <span className="text-[12px] text-muted">
+                        Keeps {policy.minSnapshotsToKeep} snapshot{policy.minSnapshotsToKeep === 1 ? '' : 's'} per branch and anything newer than {policy.maxSnapshotAgeHours} h
+                        {configured ? '' : ' (not configured; S3 Tables defaults)'}. {expirable.length === 0 ? 'Nothing to expire now.' : `${expirable.length} snapshot${expirable.length === 1 ? '' : 's'} can be expired.`}
+                      </span>
+                      <div>
+                        <Button size="sm" variant="outline" disabled={expirable.length === 0 || config.isPending} onClick={() => onExpire(expirable)}>
+                          <Play /> Run now…
+                        </Button>
+                      </div>
+                    </div>
+                  )}
                 </Card>
               )
             })}

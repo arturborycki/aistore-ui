@@ -16,7 +16,14 @@ test('create a partitioned, sorted v3 table with nested columns', async ({ page 
   await page.getByRole('link', { name: 'New table' }).click()
   await expect(page.getByRole('heading', { name: 'Create table' })).toBeVisible()
   await page.getByLabel('Table name').fill('e2e_events')
+  // v3 types are offered only once the table is v3.
+  await expect(page.getByLabel('Type of payload').locator('option', { hasText: 'variant' })).toHaveCount(0)
+  await expect(page.getByLabel('Type of payload').locator('option', { hasText: 'timestamp_ns' })).toHaveCount(0)
   await page.getByLabel('Iceberg format version').selectOption('3')
+  await page.getByRole('button', { name: 'Add column' }).click()
+  await page.getByLabel('Column name').last().fill('area')
+  await page.getByLabel('Type of area').selectOption('geometry')
+  await page.getByLabel('Type of area CRS').fill('srid:4326')
 
   // Add a struct column with a nested field.
   await page.getByRole('button', { name: 'Add column' }).click()
@@ -41,6 +48,7 @@ test('create a partitioned, sorted v3 table with nested columns', async ({ page 
   await expect(page.getByText('day(created_at)')).toBeVisible()
   await page.getByRole('tab', { name: /^Schema/ }).click()
   await expect(page.getByRole('treegrid').getByText('serial')).toBeVisible()
+  await expect(page.getByRole('treegrid').getByText('geometry(srid:4326)')).toBeVisible()
   check()
 })
 
@@ -285,5 +293,45 @@ test('time travel, expire snapshots and change the row key', async ({ page }) =>
   await expect(evolve.getByText(/^Row key: /)).toBeVisible()
   await evolve.getByRole('button', { name: 'Apply schema change' }).click()
   await toast(page, /Row key: /)
+  check()
+})
+
+test('run snapshot expiration now and upgrade a namespace to v3', async ({ page }) => {
+  const check = watchConsole(page)
+  await login(page, 'alice', 'alice-password')
+  const NS = '/c/local/wh/ml-features/ns/training%1Fraw'
+  await page.goto(NS)
+  await page.locator('tbody tr td:first-child a.font-mono').first().waitFor()
+  const table = (await page.locator('tbody tr td:first-child a.font-mono').first().innerText()).trim()
+
+  // A one-hour policy leaves only the snapshots branches and tags keep.
+  await page.goto(`${NS}/t/${table}?tab=maintenance`)
+  await expect(page.getByText(/no API to start one now/)).toBeVisible()
+  await page.getByRole('button', { name: 'Edit Snapshot expiration' }).click()
+  await page.getByLabel('Minimum snapshots to keep').fill('1')
+  await page.getByLabel('Maximum snapshot age').fill('1')
+  await page.getByRole('button', { name: 'Save' }).click()
+  await toast(page, 'Snapshot expiration updated')
+  await expect(page.getByText(/Keeps 1 snapshot per branch and anything newer than 1 h\./)).toBeVisible()
+  await page.getByRole('button', { name: 'Run now…' }).click()
+  const dlg = page.getByRole('dialog', { name: /^Expire \d+ snapshots?$/ })
+  await dlg.getByRole('button', { name: 'Expire snapshots' }).click()
+  await toast(page, /^Committed/)
+  await expect(page.getByText('Nothing to expire now.')).toBeVisible()
+
+  // Upgrade every table of the namespace.
+  await page.goto(NS)
+  await page.getByRole('button', { name: 'Namespace actions' }).click()
+  await page.getByRole('menuitem', { name: /Upgrade tables to Iceberg v3/ }).click()
+  const up = page.getByRole('dialog', { name: 'Upgrade tables to Iceberg v3' })
+  await expect(up.getByText(/below v3/)).toBeVisible()
+  await shot(page, '25-upgrade-tables')
+  await up.getByRole('button', { name: /^Upgrade \d+ tables?$/ }).click()
+  await toast(page, /^Upgraded \d+ tables? to Iceberg v3/)
+  await up.getByRole('button', { name: 'Close', exact: true }).last().click()
+  await page.getByRole('button', { name: 'Namespace actions' }).click()
+  await page.getByRole('menuitem', { name: /Upgrade tables to Iceberg v3/ }).click()
+  await expect(up.getByText(/; 0 below v3/)).toBeVisible()
+  await expect(up.getByRole('button', { name: 'Upgrade 0 tables' })).toBeDisabled()
   check()
 })

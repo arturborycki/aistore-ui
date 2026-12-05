@@ -435,7 +435,7 @@ export function TablePage() {
           </TabsContent>
         )}
         <TabsContent value="maintenance">
-          <MaintenanceTab cluster={cluster} wh={wh} ns={ns} table={table} />
+          <MaintenanceTab cluster={cluster} wh={wh} ns={ns} table={table} md={md} onExpire={(snapshots) => setDialog({ kind: 'expire', snapshots })} />
         </TabsContent>
         <TabsContent value="properties">
           <Card>

@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useParams, useSearchParams } from 'react-router'
-import { BookOpenText, Ellipsis, Eye, FolderTree, KeyRound, SlidersHorizontal, Table2, Trash2 } from 'lucide-react'
+import { ArrowUpCircle, BookOpenText, Ellipsis, Eye, FolderTree, KeyRound, SlidersHorizontal, Table2, Trash2 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { CopyText } from '@/components/ui/copy-button'
@@ -19,6 +19,7 @@ import { paths } from '@/layout/paths'
 import { useCluster } from '@/layout/useCluster'
 import { AccessPanel } from '@/features/warehouses/AccessPanel'
 import { DeleteNamespaceDialog } from './NamespaceDialogs'
+import { UpgradeTablesDialog } from './UpgradeTablesDialog'
 import { NamespacesTable } from './NamespacesTable'
 import { TablesList, ViewsList } from '@/features/tables/TablesList'
 import { PropertiesEditor } from './PropertiesEditor'
@@ -35,6 +36,7 @@ export function NamespacePage() {
   const qc = useQueryClient()
   const toast = useToast()
   const [deleting, setDeleting] = useState(false)
+  const [upgrading, setUpgrading] = useState(false)
   const semantic = useSemanticEnabled()
 
   const q = useQuery({ queryKey: qk.namespace(cluster, wh, ns), queryFn: () => getNamespace(cluster, wh, ns) })
@@ -74,6 +76,9 @@ export function NamespacePage() {
               </Button>
             </MenuTrigger>
             <MenuContent>
+              <MenuItem icon={<ArrowUpCircle />} onSelect={() => setUpgrading(true)}>
+                Upgrade tables to Iceberg v3…
+              </MenuItem>
               <MenuItem icon={<Trash2 />} danger onSelect={() => setDeleting(true)}>
                 Delete namespace…
               </MenuItem>
@@ -143,6 +148,8 @@ export function NamespacePage() {
       <div className="text-[12px] text-subtle">
         Identifier <CopyText value={[wh, ...ns].join('.')} />
       </div>
+
+      <UpgradeTablesDialog cluster={cluster} wh={wh} ns={ns} open={upgrading} onOpenChange={setUpgrading} />
 
       <DeleteNamespaceDialog
         cluster={cluster}

@@ -61,7 +61,7 @@ export function CreateTablePage() {
   const [showJson, setShowJson] = useState(false)
   const [touched, setTouched] = useState(false)
 
-  const schemaProblems = validateFields(fields)
+  const schemaProblems = validateFields(fields, { formatVersion })
   const built = useMemo(() => toIcebergFields(fields, 1), [fields])
   const cols = useMemo(() => sourceColumns({ fields: built.fields }), [built])
   const specProblems = partitionProblems(spec, cols)
@@ -127,6 +127,9 @@ export function CreateTablePage() {
                   <option value={2}>v2 (widest engine support)</option>
                   <option value={3}>v3 (row lineage, new types)</option>
                 </select>
+                <span className="text-[11.5px] text-subtle">
+                  {formatVersion >= 3 ? 'Adds the types timestamp_ns, timestamptz_ns, variant, geometry, geography and unknown.' : 'v3 adds nanosecond timestamps, variant, geometry and geography.'}
+                </span>
               </div>
             </div>
           </Card>
