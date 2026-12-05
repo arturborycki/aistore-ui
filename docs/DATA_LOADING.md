@@ -1,0 +1,277 @@
+# Loading data into tables — Design
+
+Status: **proposal**, not implemented. Written 2026-12-04 against UI v0.3.0. · Scope: create a table from a file, and append a file's rows to an existing table, from the browser, as the signed-in user.
+
+Facts marked **[verify]** come from documentation or memory, not from a test against AIStor, and must be confirmed in the Phase 0 spike (§11).
+
+---
+
+## 1. Goals and non-goals
+
+### Goals
+1. **Create a table from a file.** Pick a CSV or Parquet file; the UI infers a schema, shows a preview, lets the user fix names and types in the existing schema builder, creates the table and loads the rows.
+2. **Append a file to an existing table.** Map file columns to table columns, check types, load, and show the new snapshot.
+3. **Same security model as everything else** (DESIGN §1): every object write and every commit runs with the user's own STS credentials. No service account, and no AIStor credentials in the browser.
+4. **Correct Iceberg.** Files written with field ids, column metrics, the table's partition spec, its location provider and, for v3 tables, row lineage, so Spark, Trino, DuckDB and PyIceberg read them like any other writer's.
+5. **Bounded.** One load never takes more than a fixed amount of BFF memory, whatever the file size, and the process limits how many loads run at once.
+
+### Non-goals
+- SQL, transformations, joins or deduplication during the load.
+- Upserts, deletes, `MERGE` or overwrite-by-filter (append only; full "replace table contents" is an open question, §12).
+- Streaming or scheduled ingestion, CDC, connectors to other databases.
+- Very large loads. Anything beyond the configured limit (default 512 MiB) belongs in Spark, Trino or PyIceberg; the UI says so.
+
+---
+
+## 2. Decisions at a glance
+
+| Question | Decision | Why |
+|---|---|---|
+| Where are files converted? | **In the BFF**, streaming | Keeps credentials server-side; the browser cannot be trusted to produce manifests and column metrics; no multi-MB WASM engine in the bundle (§5) |
+| Upload shape | **One streaming `multipart/form-data` request**: a JSON plan part, then the file part | No job state, so the BFF stays stateless across replicas; cancel = abort the request |
+| Iceberg write library | **apache/iceberg-go** (with arrow-go) if the spike passes; otherwise arrow-go's Parquet writer + our own manifest writer on the Avro library we already use | iceberg-go has a rolling and fanout partitioned writer, metrics, and v3 metadata; we only need its writer, not its catalog |
+| Commit | Standard **`add-snapshot` + `set-snapshot-ref main`** through our existing catalog proxy, with `assert-ref-snapshot-id` and `assert-current-schema-id` | Same validated path as every other commit (catalog/validate.go already allows both actions); retry on conflict without rewriting data |
+| Create from file | **Create the table, then append** (Phase 1); staged create in one commit later | Reuses CreateTablePage and the existing create route; failure leaves an empty table the user can load again |
+| Formats | Phase 1: **CSV** (optionally `.gz`) and **Parquet**. Phase 2: NDJSON. Later: Excel | Covers most hand-held data; Parquet keeps types exactly |
+| Bad rows | Phase 1: **fail the whole load** and report the first errors with line numbers | No partial loads; a skip-and-report mode is Phase 2 (§12) |
+| Off by default | `load.enabled: false` | New write surface with resource cost; operators opt in |
+
+---
+
+## 3. User flows
+
+### 3.1 Create a table from a file
+1. Namespace page → **New table** → **From a file**. The user picks a file (drag and drop or picker).
+2. The browser sends a **sample** to `…/load/preview` (§9): the first 4 MiB for CSV, or only the Parquet footer for Parquet (the browser reads the last 8 bytes, then slices the footer with the File API, so a 400 MB Parquet file costs a few KB to preview).
+3. The BFF returns the inferred schema, 50 preview rows (CSV), the row count (Parquet), and warnings ("column `amount`: 3 of 1000 sampled values are not numbers; typed as string").
+4. The **schema builder** (the existing `SchemaEditor`, prefilled) lets the user rename, retype, mark required, and set partitioning and format version, exactly as in CreateTablePage today. CSV options sit above it: delimiter, quote, header row, null markers, date and timestamp formats, encoding (UTF-8 only in Phase 1).
+5. **Create and load**: the browser creates the table (existing route), then streams the whole file to `…/t/{table}/data` (§9) with the final mapping. A progress bar shows bytes sent; the last step ("committing") follows.
+6. Success opens the table on the **Preview** tab, with a toast giving rows loaded and the snapshot id. Failure keeps the (empty) table, shows the errors, and offers **Load again**.
+
+### 3.2 Append a file to an existing table
+1. Table page → **Load data…** (shown only when the table is a table, not a view, and the user's policy allows `UpdateTable`; permission is checked by AIStor at commit time anyway).
+2. Same preview call. The **mapping step** matches file columns to table columns by name (case-insensitive), then lets the user change matches:
+   - matched with a safe conversion (int → long, float → double, string → date with the chosen format) → ok;
+   - table column with no file column → null if optional, **error** if required (AIStor does not support default values, so there is no `write-default` to fall back on);
+   - file column with no table column → ignored, listed as such. Adding it to the table (schema evolution in the same commit) is Phase 2.
+3. Load and result as in 3.1.
+
+### 3.3 Add existing Parquet files (later, Phase 3)
+For data that is already Parquet in a bucket the user can read: pick objects under a prefix, the BFF reads their footers (ranged GETs), checks the schema, **copies** them into the table's data location with server-side `CopyObject` (no rewrite) and commits them. Copying, rather than referencing files in place, keeps every data file under the table location, where maintenance, purge-on-drop and the Files tab expect them. Files without Iceberg field ids need the table property `schema.name-mapping.default`, which the commit sets when missing.
+
+---
+
+## 4. Formats and type mapping
+
+### 4.1 CSV (Phase 1)
+- RFC 4180 with options (delimiter `, ; \t |`, quote, escape, header yes/no, null markers default `""` and `\N`, trim spaces). UTF-8 only; a byte-order mark is skipped; invalid UTF-8 fails with the line number.
+- **Inference** on the sample (up to 10 000 rows), per column, first match wins:
+
+| Values in the sample | Iceberg type |
+|---|---|
+| all empty / null markers | `string` (`unknown` on v3 tables, with a warning that it must be retyped before data arrives) |
+| `true/false` (any case), `t/f`, `yes/no` | `boolean` |
+| integers within int64 | `long` (`int` only if the user chooses it) |
+| decimals with a fixed scale ≤ 38 digits total | `decimal(p, s)`, p rounded up to the next of 9/18/38 |
+| other numbers, `NaN`, `Infinity` | `double` |
+| ISO dates | `date` |
+| ISO date-times without offset | `timestamp` (`timestamp_ns` on v3 when any value has more than 6 fraction digits) |
+| ISO date-times with `Z` or offset | `timestamptz` (`timestamptz_ns` likewise) |
+| canonical UUIDs | `uuid` |
+| anything else | `string` |
+
+- Columns are always **optional** after inference; the user may mark them required.
+- Decimal values are parsed exactly (big integers, never floats). A value that overflows the chosen precision is a row error, not a silent rounding.
+
+### 4.2 Parquet (Phase 1)
+- Types come from the Parquet schema (logical types: `DECIMAL`, `DATE`, `TIME`, `TIMESTAMP(isAdjustedToUTC, unit)`, `UUID`, `STRING`, lists, maps, structs). `TIMESTAMP(NANOS)` maps to `timestamp_ns`/`timestamptz_ns` on v3 tables and is refused on v1/v2 tables (the user can choose `timestamp`, which truncates to microseconds, with a warning).
+- Parquet input is **rewritten** (read row group by row group, written as new files) in Phase 1, because the output needs Iceberg field ids, the table's partitioning, and our column metrics. Reading needs random access, so the BFF reads the file from a **staging object** (§6.1) with ranged GETs rather than from the request stream.
+- Parquet `INT96` timestamps (old Spark/Impala) map to `timestamp` with a warning.
+
+### 4.3 NDJSON (Phase 2)
+One JSON object per line. Nested objects map to `struct`, arrays to `list`, mixed types fall back to `string`. On v3 tables a column may be loaded as **`variant`** only when the Parquet writer in use supports the Variant encoding [verify for arrow-go]; until then, `string` with the JSON text.
+
+### 4.4 v3 types
+| Type | Loadable in | Notes |
+|---|---|---|
+| `timestamp_ns`, `timestamptz_ns` | Phase 1 (CSV, Parquet) | v3 tables only |
+| `unknown` | — | Never written: a column must be retyped before it holds data |
+| `variant` | Phase 3 | Needs Variant encoding support in the writer |
+| `geometry`, `geography` | Phase 3 | From WKT or WKB columns; needs the writer to emit Parquet `GEOMETRY`/`GEOGRAPHY` logical types and bounding-box metrics [verify] |
+
+---
+
+## 5. Where the conversion happens
+
+### Decision: in the BFF, streaming
+
+```
+Browser ──multipart (plan JSON, file bytes)──▶ BFF handler
+                                               │ parse CSV / read Parquet in row batches
+                                               │ convert to Arrow record batches (bounded)
+                                               │ partition fanout → rolling Parquet writers
+                                               │ S3 multipart upload per data file (user's creds)
+                                               │ manifest (Avro) + manifest list
+                                               └▶ CommitTable (add-snapshot + set-snapshot-ref)
+```
+
+### Alternatives considered
+- **In the browser (DuckDB-WASM or a JS Parquet writer), uploading with presigned URLs.** Rejected:
+  - the browser would need write access to object storage, so either presigned URLs (bearer secrets in the browser, against DESIGN §1 goal 2) or vended credentials;
+  - manifests and column metrics would come from the client. A bug or a hostile client could commit wrong statistics, which makes engines skip data. The BFF would have to re-read every file to check them;
+  - DuckDB-WASM adds tens of MB to the bundle;
+  - browser memory is the limit for large files.
+- **Spool the upload to local disk, then convert.** Rejected for Phase 1: the container runs `read_only` (TrueNAS and Kubernetes manifests), and a disk spool needs a volume and quota per replica. Streaming needs neither.
+- **Stage the whole upload as one object, then convert in a second request.** Used only for Parquet input (random access needed, §6.1), not for CSV.
+
+### Memory budget
+- CSV: one Arrow batch (default 8 192 rows, capped at 16 MiB) per load, plus the open Parquet writer's row group buffer per partition.
+- Row group size **32 MiB** (not Parquet's usual 128 MiB) and at most **8 open partition writers** per load (fanout); a ninth partition closes the least recently written file. Worst case about 300 MiB per load.
+- A process-wide semaphore (`load.concurrency`, default 2) bounds the total, like `decodeSlots` in `inspect`. A load that cannot get a slot gets `429 LoadBusy`, not a queue.
+- TrueNAS's default memory limit is 1 GiB, so the defaults fit with room for normal traffic.
+
+---
+
+## 6. Write path
+
+### 6.1 Steps
+1. **Load the table** with the user's credentials (`GetTable`), keep `metadata` (schema, spec, sort order, properties, `format-version`, `next-row-id`, current `main` snapshot).
+2. **Validate the plan** against it: the plan carries `schema-id`; a mismatch means someone evolved the table since the preview → `409`, the browser reloads the mapping.
+3. **Data location**: `write.data.path` if set, else `<location>/data`. When `write.object-storage.enabled` is true, use Iceberg's hashed object-storage layout. Every key must be under the table location (the same `under()` check `inspect` uses for reads). File names: `<partition path>/<load-id>-<n>.parquet`, with `load-id` a random UUID, so files from one load are recognisable.
+4. **Parquet input only**: upload the file as `<data>/_staging/<load-id>.parquet` (S3 multipart), then read it back with ranged GETs. The staging object is deleted (or left to unreferenced-file removal, §7) after the commit.
+5. **Write data files**: Parquet v2 pages, `zstd` unless `write.parquet.compression-codec` says otherwise, Iceberg **field ids** in the Parquet schema, rolling to a new file at `write.target-file-size-bytes` (Iceberg default 512 MiB). Each file is one **S3 multipart upload** with 16 MiB parts. `aistor.Client.DoObject` takes the body as `[]byte` and hashes it for SigV4, so parts stay in memory one at a time, which fits the memory budget. Bucket default encryption applies; the BFF never sets encryption headers itself.
+6. **Metrics** per file: record count, file size, and per column value counts, null counts, NaN counts, lower/upper bounds, honouring `write.metadata.metrics.default` / `write.metadata.metrics.column.*` (Iceberg default `truncate(16)`).
+7. **Partitioning**: rows are routed by the table's default spec. Phase 1 supports identity and the time transforms (`year`, `month`, `day`, `hour`); `bucket` and `truncate` in Phase 2. Sort order is not applied in Phase 1; files are written with sort order id 0 (unsorted), which the spec allows.
+8. **Manifest**: one Avro manifest for the added files (status ADDED), written under `<location>/metadata/`. Then a **manifest list** with the previous snapshot's manifests plus the new one.
+9. **v3 row lineage**: the snapshot carries `first-row-id` = the table's `next-row-id` and `added-rows` = rows written; the new manifest list entry gets `first_row_id`; data files leave `first_row_id` null so they inherit it [verify that AIStor validates `first-row-id` like the Java REST catalog].
+10. **Commit** through `catalog.Deps.Upstream` (the same credentials, refresh and audit path as the proxy):
+    - requirements: `assert-table-uuid`, `assert-current-schema-id`, `assert-default-spec-id`, `assert-ref-snapshot-id` (main, previous id or null);
+    - updates: `add-snapshot` (operation `append`, summary with `added-data-files`, `added-records`, `added-files-size`, and `aistor-ui.load-id`), `set-snapshot-ref` main.
+    - The body goes through `validateCommit` like any browser commit.
+
+AIStor also accepts its own `append` update (a manifest-list path) [verify semantics]. The design uses the standard actions so the same code works against any Iceberg REST catalog.
+
+### 6.2 Library choice (Phase 0 spike)
+`backend/go.mod` has **no Arrow, Parquet or Iceberg library today**; it has `iskorotkov/avro` (manifest reading in `inspect`).
+
+- **iceberg-go** (Apache) has `Transaction.AppendTable` for Arrow data, a rolling data writer and a fanout partition writer, and the 0.5.0 release notes claim full v3 metadata support [verify current version and v3 write support]. We would use its **writer pieces**, not its REST catalog client or its `io` layer:
+  - our commit must go through the BFF's catalog proxy and per-user STS;
+  - object I/O must use `DoObject` with the user's credentials.
+  The spike checks whether iceberg-go lets us supply both: a custom `io.IO` and a catalog adapter whose `CommitTable` calls our client. If it does not, it is not worth forking.
+- **Fallback**: arrow-go's `pqarrow` writer for data files, plus our own manifest and manifest list writer using the Avro library we already have. `inspect` already decodes these files, so it can verify them in tests. This is perhaps 600–900 lines of Go, but every line is under our control.
+- Either way, arrow-go adds noticeably to the binary size [verify: measure in the spike]; the image is distroless, so only size matters, not new system packages.
+
+---
+
+## 7. Failure handling
+
+| Failure | Behaviour |
+|---|---|
+| Bad row (parse error, overflow, null in a required column) | Stop reading, abort open multipart uploads, no commit. Report the first 20 errors with line/row numbers. Phase 2 adds "skip bad rows (up to N) and report them" |
+| Client cancels / connection drops | Request context ends → abort multipart uploads, no commit |
+| Commit conflict (`409`, main moved) | Reload metadata. If schema id and spec id are unchanged, rebuild **only the manifest list and snapshot** (data files and the new manifest stay valid; on v3 the new `first-row-id` goes into the manifest list) and retry, up to 3 times with jitter. If the schema or spec changed → fail with "the table changed during the load; load again" |
+| Commit response lost (timeout, 5xx after send) | Reload the table and look for a snapshot whose summary has our `aistor-ui.load-id`. Found → success. Not found → treat as conflict (above). This makes the commit idempotent per load |
+| Credentials expire mid-load | `Upstream` refreshes STS as for any request; if re-authentication is needed the load fails before commit |
+| Partial files after a failure | Completed data files, manifests and the staging object are not referenced by any snapshot. The BFF tries `DeleteObject` with the user's credentials. AIStor advertises `s3.delete-enabled=false` in `/config` and the user may lack `s3:DeleteObject`, so this can fail. **Unreferenced file removal** (maintenance) then removes them after its configured age. The failure message says so |
+
+No retry ever rewrites data: only manifests, the manifest list and the commit are redone.
+
+---
+
+## 8. Security
+
+- **Authorization stays with AIStor.** Object PUTs and the commit use the user's STS credentials. The needed permissions:
+  - `s3tables:GetTable` and `s3tables:UpdateTable` on the table, plus `s3tables:CreateTable` for create-from-file;
+  - object writes under the table location: `s3:PutObject` and `s3:AbortMultipartUpload` on the warehouse bucket [verify: AIStor may authorise table data with s3tables-specific actions, as AWS does with `s3tables:PutTableData`; the Files tab's reads suggest plain `s3:GetObject` works for reads].
+  The UI computes nothing about permissions; it reports AIStor's 403 with the operation that failed.
+- **Same request protections as other writes:** session cookie, the CSRF header and Origin check (`Server.csrf`), and the per-user API rate limiter, plus a dedicated per-user limit (1 concurrent load, 30 loads/hour by default).
+- **Size limits.** The data route does not use `limits.maxBodyBytes` (2 MiB). It applies its own `load.maxBytes` with `http.MaxBytesReader`; the plan part is capped at 64 KiB and the preview sample at 4 MiB (CSV) or 16 MiB (Parquet footer).
+- **Timeouts.** The server's `ReadTimeout` (60 s) and `WriteTimeout` (120 s) would kill a long upload. The handler extends deadlines per chunk with `http.ResponseController` (idle read timeout 60 s, overall `load.timeout` 30 min).
+- **Content checks.** The format comes from the plan, never from the file name or `Content-Type`:
+  - Parquet must start and end with `PAR1`, and its footer length must be smaller than the file;
+  - CSV must be valid UTF-8 without NUL bytes;
+  - the cap on columns (`load.maxColumns`, 1 000) and on field size (1 MiB) applies before allocation.
+- **Compressed input.** Only gzip, detected by magic bytes. Decompressed bytes are counted against `load.maxBytes × 10` and an absolute 4 GiB, so a gzip bomb fails early. No zip or tar archives.
+- **Parquet input is untrusted.** Footer sizes, row group counts, page sizes and dictionary sizes are bounded before allocation, like the Avro limits in `inspect`. Nested depth is capped at 32.
+- **No path control from the client.** Object keys are built by the BFF from the table location and a random load id. The client never sends a key or a location.
+- **Audit.** One record per load: operation `LoadTableData` (or `CreateTableFromFile`), the table ARN, format, bytes in, rows, files written, snapshot id, outcome and error. Plus the normal access log line with the user. File contents are never logged.
+- **Precision.** Decimals are exact; timestamps are never rounded silently. Truncating `TIMESTAMP(NANOS)` to microseconds needs an explicit choice and produces a warning.
+
+---
+
+## 9. BFF API
+
+| Method | Path | Body | Result |
+|---|---|---|---|
+| POST | `/api/v1/clusters/{c}/wh/{wh}/ns/{ns}/load/preview` | `multipart`: `options` (JSON: format, CSV options, target table if appending, file size), `sample` (bytes) | Inferred schema (Iceberg JSON), preview rows, row count when known, warnings; for appends, the proposed mapping and its problems |
+| POST | `/api/v1/clusters/{c}/wh/{wh}/ns/{ns}/t/{table}/data` | `multipart`: `plan` (JSON: format, options, `schema-id`, column mapping, load id), then `file` (streamed) | `{snapshotId, rows, dataFiles, bytesRead, bytesWritten, warnings}` |
+
+- The `file` part must come after `plan`. The Go handler reads parts in order with `mime/multipart.Reader` and never buffers the file.
+- Errors use the usual `apierr` shape. Row errors return `422 LoadRejected` with a list of `{line, column, message}`.
+- **Progress.** The browser uses `XMLHttpRequest` for upload progress, since `fetch` has no upload progress events. Conversion happens as bytes arrive, so bytes sent ≈ work done. After the last byte the UI shows "Writing metadata and committing…" until the response arrives.
+- **Cancellation.** `xhr.abort()` ends the request context (§7). Navigating away triggers the existing unsaved-changes guard while a load is running.
+- Feature discovery: `/api/v1/me` (or the cluster capabilities call) reports `load: {enabled, maxBytes, formats}` so the UI hides the entry points when loading is off.
+
+Configuration (`load.*`, all also `AISTOR_UI_LOAD_*`):
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `load.enabled` | `false` | Turns the feature on |
+| `load.maxBytes` | `512MiB` | Largest upload (compressed size) |
+| `load.concurrency` | `2` | Loads running at once per process |
+| `load.perUserPerHour` | `30` | Rate limit per user |
+| `load.timeout` | `30m` | Whole request |
+| `load.maxColumns` | `1000` | Columns in a file |
+
+---
+
+## 10. Testing
+
+- **Unit:**
+  - CSV inference and parsing, table-driven, including every row of §4.1, quoting edge cases, BOM, CRLF, invalid UTF-8 and decimal overflow;
+  - type coercion matrix (file type × table type × format version);
+  - Parquet logical type mapping, including NANOS on v2 vs v3 and INT96;
+  - partition routing for each supported transform;
+  - fuzz tests for the CSV reader and the Parquet footer checks.
+- **Round trip:** write data files and manifests, then read them back with arrow-go (data) and with `inspect` (manifests, metrics and partitions). `inspect` already turns the same Avro into the Files and Partitions tabs.
+- **Commit:** the generated commit body passes `validateCommit`. Conflict retry, and lost-response detection through `aistor-ui.load-id`, run against `aistortest`.
+- **`aistortest` fake:** extend it with S3 multipart upload (create, upload part, complete, abort) and with applying `add-snapshot`/`set-snapshot-ref` (it already serves manifests and commits). Tests check that an aborted load leaves no completed objects other than those listed in the failure report.
+- **Limits:** oversize body, gzip bomb, too many columns, slow client (idle timeout), cancel mid-stream, concurrency slot exhaustion (`429`).
+- **e2e (Playwright):** against the lab cluster, only with `uitest_*` tables in `edw1.scratch`:
+  - create `uitest_load_csv` from a fixture CSV, check the Preview tab and the snapshot summary, append a second file, check the row count, drop the table;
+  - the same for a Parquet fixture;
+  - a CSV with a bad row is rejected and leaves the table unchanged.
+- **Manual interoperability:** read the loaded tables with Spark or PyIceberg and DuckDB once per release.
+
+---
+
+## 11. Delivery plan
+
+| Phase | Content | Exit criteria |
+|---|---|---|
+| **0. Spike** (2–3 days) | iceberg-go writer pieces with our `io` and commit adapter vs arrow-go + own manifests; binary size and memory per load; on the lab cluster, one append each to a v2 and a v3 table, checking object-write permissions and v3 `first-row-id` handling; check AIStor's `append` update | A written choice of library, measured numbers, and the [verify] items in this document resolved |
+| **1. MVP** | CSV (+gzip) and Parquet (rewritten); append; create-from-file (create, then append); preview and mapping UI; unpartitioned, identity and time-transform partitions; limits, audit, `load.enabled` flag; ≤ 512 MiB | e2e green; reading back with Spark/PyIceberg works |
+| **2.** | NDJSON; `bucket`/`truncate` partitions; sort order; add new file columns to the table in the same commit; skip-bad-rows mode with a report; staged create (create and load in one commit) | |
+| **3.** | Add existing Parquet files (copy + commit); v3 `variant`, `geometry`, `geography`; Excel (`.xlsx`, first sheet) | |
+
+---
+
+## 12. Open questions for the product owner
+
+1. **Typical sizes and formats.** Is 512 MiB a sensible default limit? Is CSV + Parquet the right first pair, or is Excel needed early?
+2. **Who may load data?** Anyone whose AIStor policy allows the writes (consistent with the rest of the UI), or also a UI-side allow-list (for example only `adminUsers`)?
+3. **Append only, or also "replace contents"?** A replace (overwrite) snapshot is straightforward to add, but it is destructive and would need the type-the-name confirmation used for drops.
+4. **Bad rows.** Should the default be "fail the load" (proposed) or "skip and report"?
+5. **Memory on TrueNAS.** The app's limit is 1 GiB. Keep `load.concurrency: 2`, or raise the memory limit in the YAML when loading is on?
+6. **Permissions on the lab cluster.** Which policy actions do AIStor table data writes need (`s3:PutObject` or an `s3tables:*` data action)? The answer goes into `docs/SERVING.md`-style policy examples.
+7. **Dependencies.** Is a larger binary acceptable for arrow-go (and possibly iceberg-go), or should the fallback (own manifest writer) be preferred?
+
+---
+
+## References
+- Iceberg table spec (v3 types, row lineage, manifests): https://iceberg.apache.org/spec
+- Iceberg REST catalog `CommitTable` updates and requirements: https://github.com/apache/iceberg/blob/main/open-api/rest-catalog-open-api.yaml
+- AIStor Tables API reference (commit updates, `append`, register; no upload endpoint; no default values): https://docs.min.io/aistor/developers/aistor-tables/aistor-tables-api/
+- AIStor table maintenance (unreferenced file removal): https://docs.min.io/aistor/administration/aistor-tables/table-maintenance/
+- iceberg-go (writer, `AppendTable`, release notes 0.5.0/0.6.0): https://go.iceberg.apache.org/ · https://iceberg.apache.org/blog/apache-iceberg-go-0.5.0-release/ · https://iceberg.apache.org/blog/apache-iceberg-go-0.6.0-release/
+- This repository: `docs/DESIGN.md` (security model), `backend/internal/inspect` (manifest reading and limits), `backend/internal/catalog/validate.go` (commit validation), `frontend/src/features/tables/CreateTablePage.tsx` (schema builder).
