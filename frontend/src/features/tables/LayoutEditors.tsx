@@ -2,6 +2,7 @@ import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { defaultPartitionName, transformsFor, type SpecFieldDraft } from '@/lib/commits'
 import type { NestedField, SortField, StructType } from '@/lib/iceberg'
+import { isUnorderable } from '@/lib/schemaModel'
 
 export interface SourceColumn {
   id: number
@@ -15,7 +16,10 @@ export function sourceColumns(s: StructType | { fields: NestedField[] }): Source
   const walk = (fs: NestedField[], prefix: string) =>
     fs.forEach((f) => {
       const name = prefix ? `${prefix}.${f.name}` : f.name
-      if (typeof f.type === 'string') out.push({ id: f.id, name, type: f.type })
+      // v3 variant, geometry, geography and unknown cannot be partitioned or sorted on.
+      if (typeof f.type === 'string') {
+        if (!isUnorderable(f.type)) out.push({ id: f.id, name, type: f.type })
+      }
       else if (f.type.type === 'struct') walk(f.type.fields, name)
     })
   walk(s.fields, '')

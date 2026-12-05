@@ -4,6 +4,28 @@ All notable changes to this project are documented here. Versions follow
 [Semantic Versioning](https://semver.org/). Container images are published as
 `ghcr.io/arturborycki/aistore-ui:<version>`.
 
+## [Unreleased]
+
+### Tables
+- **Iceberg v3 types.** The column type list now depends on the table's
+  format version: v3 tables offer `timestamp_ns`, `timestamptz_ns`,
+  `variant`, `geometry` and `geography` (with an optional CRS and, for
+  geography, an edge algorithm) and `unknown`. v1 and v2 tables no longer
+  offer the nanosecond timestamps, which they cannot hold. Switching a new
+  table back to v2 flags any v3 column. `variant`, `geometry`, `geography`
+  and `unknown` cannot be partition, sort or row-key columns or map keys;
+  `unknown` columns must be optional and, on v3, can later become any type.
+- **Upgrade a namespace's tables to v3.** Namespace actions → "Upgrade
+  tables to Iceberg v3…" lists the tables with their format versions and
+  upgrades the selected ones, one commit per table, reporting each result.
+- **Run snapshot expiration now.** AIStor has no API to start a maintenance
+  job on demand, which the Maintenance tab now says. Snapshot expiration can
+  still be run from there: "Run now" applies the configured policy (minimum
+  snapshots per branch and maximum age; S3 Tables defaults when none is
+  configured) as a catalog commit with your credentials, after showing the
+  snapshots it removes. Compaction and unreferenced file removal run only
+  on AIStor's schedule.
+
 ## [0.3.0] - 2026-12-01
 
 Security update with new features. **Upgrade soon if access-key sign-in

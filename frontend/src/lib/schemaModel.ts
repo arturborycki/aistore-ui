@@ -38,13 +38,44 @@ export const PRIMITIVES = [
   'time',
   'timestamp',
   'timestamptz',
-  'timestamp_ns',
-  'timestamptz_ns',
   'string',
   'uuid',
   'fixed[16]',
   'binary',
 ] as const
+
+/**
+ * Types added by Iceberg format v3. geometry and geography take an optional
+ * CRS (default OGC:CRS84) and geography an edge algorithm (default spherical),
+ * written as geometry(srid:4326) or geography(srid:4326, karney).
+ */
+export const V3_PRIMITIVES = ['timestamp_ns', 'timestamptz_ns', 'variant', 'geometry', 'geography', 'unknown'] as const
+
+export const GEOGRAPHY_ALGORITHMS = ['spherical', 'vincenty', 'thomas', 'andoyer', 'karney'] as const
+
+/** Primitive types a table of this format version may use. */
+export function primitivesFor(formatVersion: number): string[] {
+  return formatVersion >= 3 ? [...PRIMITIVES, ...V3_PRIMITIVES] : [...PRIMITIVES]
+}
+
+const GEOMETRY = /^geometry(?:\(\s*([^,()]+?)\s*\))?$/
+const GEOGRAPHY = /^geography(?:\(\s*([^,()]+?)\s*(?:,\s*([a-z]+)\s*)?\))?$/
+
+/** The base name of a primitive: decimal(10, 2) → decimal, geometry(srid:4326) → geometry. */
+export function baseType(name: string): string {
+  const m = /^([a-z_]+)/.exec(name)
+  return m ? m[1] : name
+}
+
+/** Lowest Iceberg format version that has this primitive type. */
+export function minFormatVersion(name: string): number {
+  return (V3_PRIMITIVES as readonly string[]).includes(baseType(name)) ? 3 : 1
+}
+
+/** Types that cannot be partitioned, sorted on, or used in the row key (Iceberg v3). */
+export function isUnorderable(name: string): boolean {
+  return ['variant', 'geometry', 'geography', 'unknown'].includes(baseType(name))
+}
 
 export function fromIceberg(t: IcebergType): EType {
   if (typeof t === 'string') return { kind: 'primitive', name: t }
@@ -127,7 +158,28 @@ export function validPrimitive(name: string): string | null {
   }
   const f = FIXED.exec(name)
   if (f) return Number(f[1]) > 0 ? null : 'Fixed length must be positive'
-  return (PRIMITIVES as readonly string[]).includes(name) || name === 'variant' || name === 'unknown' ? null : `Unknown type "${name}"`
+  if (GEOMETRY.test(name)) return null
+  const g = GEOGRAPHY.exec(name)
+  if (g) return !g[2] || (GEOGRAPHY_ALGORITHMS as readonly string[]).includes(g[2]) ? null : `Unknown edge algorithm "${g[2]}" (${GEOGRAPHY_ALGORITHMS.join(', ')})`
+  if (/^(geometry|geography)\b/.test(name)) return `Write ${baseType(name)} as ${baseType(name)} or ${baseType(name)}(crs)`
+  return (PRIMITIVES as readonly string[]).includes(name) || (V3_PRIMITIVES as readonly string[]).includes(name) ? null : `Unknown type "${name}"`
+}
+
+/** CRS and algorithm of a geometry or geography type, as typed (undefined = default). */
+export function geoParams(name: string): { crs?: string; algorithm?: string } | null {
+  const m = GEOMETRY.exec(name)
+  if (m) return { crs: m[1] }
+  const g = GEOGRAPHY.exec(name)
+  return g ? { crs: g[1], algorithm: g[2] } : null
+}
+
+/** Writes a geometry or geography type from its parts, omitting defaults. */
+export function geoType(base: 'geometry' | 'geography', crs?: string, algorithm?: string): string {
+  const c = crs?.trim()
+  const a = algorithm && algorithm !== 'spherical' ? algorithm : undefined
+  if (base === 'geometry') return c ? `geometry(${c})` : 'geometry'
+  if (a) return `geography(${c || 'OGC:CRS84'}, ${a})`
+  return c ? `geography(${c})` : 'geography'
 }
 
 /** Iceberg type promotions allowed during schema evolution. */
@@ -139,6 +191,8 @@ export function canPromote(from: string, to: string, formatVersion: number): boo
   const b = DECIMAL.exec(to)
   if (a && b) return a[2] === b[2] && Number(b[1]) >= Number(a[1])
   if (formatVersion >= 3 && from === 'date' && (to === 'timestamp' || to === 'timestamp_ns')) return true
+  // v3: a column of the unknown type (always null) can become any type.
+  if (formatVersion >= 3 && from === 'unknown') return true
   return false
 }
 
@@ -177,19 +231,22 @@ export function validateFields(fields: EField[], opts: { evolution?: boolean; fo
           }
         }
       }
-      checkType(f.type, f.uid)
+      checkType(f.type, f.uid, f.required)
     }
   }
-  const checkType = (t: EType, uid: string) => {
+  const checkType = (t: EType, uid: string, required?: boolean) => {
     if (t.kind === 'primitive') {
       const e = validPrimitive(t.name)
       if (e) problems.push({ uid, message: e })
+      else if (minFormatVersion(t.name) > fv) problems.push({ uid, message: `${baseType(t.name)} needs Iceberg format v3 (this table is v${fv})` })
+      else if (t.name === 'unknown' && required) problems.push({ uid, message: 'A column of type unknown must be optional (it is always null)' })
     } else if (t.kind === 'struct') walk(t.fields, uid)
-    else if (t.kind === 'list') checkType(t.element, uid)
+    else if (t.kind === 'list') checkType(t.element, uid, t.elementRequired)
     else {
       if (t.key.kind !== 'primitive') problems.push({ uid, message: 'Map keys must be a primitive type' })
+      else if (isUnorderable(t.key.name)) problems.push({ uid, message: `Map keys cannot be ${baseType(t.key.name)}` })
       checkType(t.key, uid)
-      checkType(t.value, uid)
+      checkType(t.value, uid, t.valueRequired)
     }
   }
   walk(fields, 'root')
@@ -234,7 +291,7 @@ export function identifierCandidates(fields: NestedField[], prefix: string[] = [
     if (!f.required) continue
     const path = [...prefix, f.name]
     if (typeof f.type === 'string') {
-      if (f.type !== 'float' && f.type !== 'double') out.push({ id: f.id, path: path.join('.') })
+      if (f.type !== 'float' && f.type !== 'double' && !isUnorderable(f.type)) out.push({ id: f.id, path: path.join('.') })
     } else if (f.type.type === 'struct') {
       out.push(...identifierCandidates(f.type.fields, path))
     }

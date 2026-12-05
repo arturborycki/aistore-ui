@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/switch'
 import { Tooltip } from '@/components/ui/tooltip'
 import { cn } from '@/lib/cn'
-import { canPromote, newField, PRIMITIVES, type EField, type EType, type SchemaProblem } from '@/lib/schemaModel'
+import { baseType, canPromote, GEOGRAPHY_ALGORITHMS, geoParams, geoType, newField, primitivesFor, type EField, type EType, type SchemaProblem } from '@/lib/schemaModel'
 
 /** Field tree with a "dropped" marker used by the evolution editor. */
 export type DraftField = EField & { dropped?: boolean }
@@ -13,9 +13,7 @@ const NESTED = ['struct', 'list', 'map'] as const
 
 function kindOf(t: EType): string {
   if (t.kind !== 'primitive') return t.kind
-  if (t.name.startsWith('decimal')) return 'decimal'
-  if (t.name.startsWith('fixed')) return 'fixed'
-  return t.name
+  return baseType(t.name)
 }
 
 function makeType(kind: string, prev?: EType): EType {
@@ -30,19 +28,41 @@ function makeType(kind: string, prev?: EType): EType {
       return prev?.kind === 'primitive' && prev.name.startsWith('decimal') ? prev : { kind: 'primitive', name: 'decimal(10, 2)' }
     case 'fixed':
       return prev?.kind === 'primitive' && prev.name.startsWith('fixed') ? prev : { kind: 'primitive', name: 'fixed[16]' }
+    case 'geometry':
+    case 'geography':
+      return prev?.kind === 'primitive' && prev.name.startsWith(kind) ? prev : { kind: 'primitive', name: kind }
     default:
       return { kind: 'primitive', name: kind }
   }
 }
 
-const baseKinds = [...new Set(PRIMITIVES.map((p) => (p.startsWith('decimal') ? 'decimal' : p.startsWith('fixed') ? 'fixed' : p)))]
+/** Primitive type choices for a format version (decimal and fixed as one entry each). */
+const baseKinds = (fv: number) => [...new Set(primitivesFor(fv).map(baseType))]
 
 /** Type picker; `allowed` restricts choices (e.g. to legal promotions). */
-function TypePicker({ value, onChange, allowed, label, nested = true }: { value: EType; onChange: (t: EType) => void; allowed?: string[]; label: string; nested?: boolean }) {
+function TypePicker({
+  value,
+  onChange,
+  allowed,
+  label,
+  formatVersion,
+  nested = true,
+}: {
+  value: EType
+  onChange: (t: EType) => void
+  allowed?: string[]
+  label: string
+  formatVersion: number
+  nested?: boolean
+}) {
   const kind = kindOf(value)
-  const options = allowed ?? [...baseKinds, ...(nested ? NESTED : [])]
+  const options = [...(allowed ?? [...baseKinds(formatVersion), ...(nested ? NESTED : [])])]
+  // Keep a type the table already has selectable, even if this version lacks it.
+  if (!options.includes(kind)) options.unshift(kind)
   const dec = value.kind === 'primitive' ? /^decimal\((\d+),\s*(\d+)\)$/.exec(value.name) : null
   const fix = value.kind === 'primitive' ? /^fixed\[(\d+)\]$/.exec(value.name) : null
+  const geo = value.kind === 'primitive' ? geoParams(value.name) : null
+  const geoBase = kind === 'geography' ? 'geography' : 'geometry'
   return (
     <span className="inline-flex items-center gap-1">
       <select
@@ -90,6 +110,33 @@ function TypePicker({ value, onChange, allowed, label, nested = true }: { value:
           className="h-7 w-16 rounded-[var(--radius-control)] border border-border-control bg-bg px-1.5 font-mono text-[12px]"
         />
       )}
+      {geo && !allowed && (
+        <>
+          <input
+            aria-label={`${label} CRS`}
+            value={geo.crs ?? ''}
+            placeholder="OGC:CRS84"
+            spellCheck={false}
+            title="Coordinate reference system, e.g. srid:4326 or projjson:<table property>. Empty: OGC:CRS84"
+            onChange={(e) => onChange({ kind: 'primitive', name: geoType(geoBase, e.target.value, geo.algorithm) })}
+            className="h-7 w-28 rounded-[var(--radius-control)] border border-border-control bg-bg px-1.5 font-mono text-[12px]"
+          />
+          {geoBase === 'geography' && (
+            <select
+              aria-label={`${label} edge algorithm`}
+              value={geo.algorithm ?? 'spherical'}
+              onChange={(e) => onChange({ kind: 'primitive', name: geoType('geography', geo.crs, e.target.value) })}
+              className="h-7 rounded-[var(--radius-control)] border border-border-control bg-bg px-1.5 font-mono text-[12px]"
+            >
+              {GEOGRAPHY_ALGORITHMS.map((a) => (
+                <option key={a} value={a}>
+                  {a}
+                </option>
+              ))}
+            </select>
+          )}
+        </>
+      )}
     </span>
   )
 }
@@ -110,7 +157,7 @@ interface RowProps {
 /** Allowed type choices for an existing primitive column during evolution. */
 function promotionsFor(from: string, fv: number): string[] {
   const kinds = new Set<string>()
-  for (const k of baseKinds) {
+  for (const k of baseKinds(fv)) {
     const probe = k === 'decimal' ? from : k === 'fixed' ? 'fixed[1]' : k
     if (canPromote(from, probe, fv)) kinds.add(k)
   }
@@ -161,11 +208,12 @@ function FieldRow({ field: f, depth, evolution, formatVersion, problems, onChang
         <td className="px-2 py-1">
           {!f.dropped && (
             <span className="flex flex-wrap items-center gap-1">
-              <TypePicker label={`Type of ${f.name || 'column'}`} value={f.type} allowed={allowed} onChange={(type) => onChange({ ...f, type })} />
+              <TypePicker formatVersion={formatVersion} label={`Type of ${f.name || 'column'}`} value={f.type} allowed={allowed} onChange={(type) => onChange({ ...f, type })} />
               {f.type.kind === 'list' && (
                 <>
                   <span className="text-[11px] text-subtle">of</span>
                   <TypePicker
+                    formatVersion={formatVersion}
                     label={`Element type of ${f.name}`}
                     value={f.type.element}
                     allowed={evolution && f.origin ? [kindOf(f.type.element)] : undefined}
@@ -176,9 +224,9 @@ function FieldRow({ field: f, depth, evolution, formatVersion, problems, onChang
               {f.type.kind === 'map' && (
                 <>
                   <span className="text-[11px] text-subtle">key</span>
-                  <TypePicker label={`Key type of ${f.name}`} value={f.type.key} nested={false} allowed={evolution && f.origin ? [kindOf(f.type.key)] : undefined} onChange={(key) => f.type.kind === 'map' && onChange({ ...f, type: { ...f.type, key } })} />
+                  <TypePicker formatVersion={formatVersion} label={`Key type of ${f.name}`} value={f.type.key} nested={false} allowed={evolution && f.origin ? [kindOf(f.type.key)] : undefined} onChange={(key) => f.type.kind === 'map' && onChange({ ...f, type: { ...f.type, key } })} />
                   <span className="text-[11px] text-subtle">value</span>
-                  <TypePicker label={`Value type of ${f.name}`} value={f.type.value} allowed={evolution && f.origin ? [kindOf(f.type.value)] : undefined} onChange={(value) => f.type.kind === 'map' && onChange({ ...f, type: { ...f.type, value } })} />
+                  <TypePicker formatVersion={formatVersion} label={`Value type of ${f.name}`} value={f.type.value} allowed={evolution && f.origin ? [kindOf(f.type.value)] : undefined} onChange={(value) => f.type.kind === 'map' && onChange({ ...f, type: { ...f.type, value } })} />
                 </>
               )}
             </span>
