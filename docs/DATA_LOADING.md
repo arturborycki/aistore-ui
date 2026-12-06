@@ -17,7 +17,7 @@ Facts marked **[verify]** come from documentation or memory, not from a test aga
 
 ### Non-goals
 - SQL, transformations, joins or deduplication during the load.
-- Upserts, deletes, `MERGE` or overwrite-by-filter (append only; full "replace table contents" is an open question, §12).
+- Upserts, deletes, `MERGE` or overwrite-by-filter (append only; a full "replace table contents" comes in Phase 2, §12).
 - Streaming or scheduled ingestion, CDC, connectors to other databases.
 - Very large loads. Anything beyond the configured limit (default 512 MiB) belongs in Spark, Trino or PyIceberg; the UI says so.
 
@@ -251,20 +251,22 @@ Configuration (`load.*`, all also `AISTOR_UI_LOAD_*`):
 |---|---|---|
 | **0. Spike** (2–3 days) | iceberg-go writer pieces with our `io` and commit adapter vs arrow-go + own manifests; binary size and memory per load; on the lab cluster, one append each to a v2 and a v3 table, checking object-write permissions and v3 `first-row-id` handling; check AIStor's `append` update | A written choice of library, measured numbers, and the [verify] items in this document resolved |
 | **1. MVP** | CSV (+gzip) and Parquet (rewritten); append; create-from-file (create, then append); preview and mapping UI; unpartitioned, identity and time-transform partitions; limits, audit, `load.enabled` flag; ≤ 512 MiB | e2e green; reading back with Spark/PyIceberg works |
-| **2.** | NDJSON; `bucket`/`truncate` partitions; sort order; add new file columns to the table in the same commit; skip-bad-rows mode with a report; staged create (create and load in one commit) | |
+| **2.** | NDJSON; `bucket`/`truncate` partitions; sort order; add new file columns to the table in the same commit; skip-bad-rows mode with a report; replace table contents (type-the-name confirmation); staged create (create and load in one commit) | |
 | **3.** | Add existing Parquet files (copy + commit); v3 `variant`, `geometry`, `geography`; Excel (`.xlsx`, first sheet) | |
 
 ---
 
-## 12. Open questions for the product owner
+## 12. Decisions (product owner, 2026-12-05)
 
-1. **Typical sizes and formats.** Is 512 MiB a sensible default limit? Is CSV + Parquet the right first pair, or is Excel needed early?
-2. **Who may load data?** Anyone whose AIStor policy allows the writes (consistent with the rest of the UI), or also a UI-side allow-list (for example only `adminUsers`)?
-3. **Append only, or also "replace contents"?** A replace (overwrite) snapshot is straightforward to add, but it is destructive and would need the type-the-name confirmation used for drops.
-4. **Bad rows.** Should the default be "fail the load" (proposed) or "skip and report"?
-5. **Memory on TrueNAS.** The app's limit is 1 GiB. Keep `load.concurrency: 2`, or raise the memory limit in the YAML when loading is on?
-6. **Permissions on the lab cluster.** Which policy actions do AIStor table data writes need (`s3:PutObject` or an `s3tables:*` data action)? The answer goes into `docs/SERVING.md`-style policy examples.
-7. **Dependencies.** Is a larger binary acceptable for arrow-go (and possibly iceberg-go), or should the fallback (own manifest writer) be preferred?
+The product owner accepted the proposals in this document:
+
+1. **Sizes and formats.** 512 MiB default limit; CSV (+gzip) and Parquet first. Excel stays in Phase 3.
+2. **Who may load data.** Anyone whose AIStor policy allows the writes, as for every other action in the UI. No UI-side allow-list.
+3. **Replace contents.** Yes, but not in the MVP: a "replace table contents" (overwrite snapshot) comes in Phase 2, behind the type-the-name confirmation used for drops. Phase 1 is append only.
+4. **Bad rows.** Fail the whole load by default. Skip-and-report is a Phase 2 option.
+5. **Memory on TrueNAS.** Keep `load.concurrency: 2` within the app's 1 GiB limit. The spike measures memory per load; if two loads do not fit, the YAML raises the limit when loading is on.
+6. **Permissions.** Still to be found in the Phase 0 spike on the lab cluster (only `uitest_*` tables in the scratch namespace). The result goes into policy examples like `docs/SERVING.md`.
+7. **Dependencies.** A larger binary is acceptable, so arrow-go (and iceberg-go if the spike passes) may be used.
 
 ---
 
