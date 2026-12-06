@@ -1,22 +1,19 @@
 # Next session memo
 
-_Last updated: 2026-12-03._
+_Last updated: 2026-12-05._
 
 ## State of the repository
 
-- **Latest release: v0.3.0** (2026-12-03, security and features), from tag
-  `v0.3.0` on `b8c51e8`.
-  - Image: `ghcr.io/arturborycki/aistore-ui:0.3.0`, index digest
-    `sha256:105478fc379fca99cbf6fea3cdff6f7e8c20af779330a086226823289abfa867`,
-    for amd64 and arm64. Smoke-tested locally with the TrueNAS settings plus
-    serving: it reports `v0.3.0`, serves both Ossie schemas, and asks for
-    Basic auth on `/ossie/v1/models`.
-  - Earlier releases: v0.2.1 (2026-11-22), v0.2.0 (2026-11-05), v0.1.1
+- **Latest release: v0.3.1** (2026-12-05, Iceberg v3 table features), from
+  tag `v0.3.1` on `3c9dcce`.
+  - Image: `ghcr.io/arturborycki/aistore-ui:0.3.1`, index digest
+    `sha256:e8ad0eeebb9bc4b575a70dd66ed324505b50b115afaef2d962a7d01b08898149`,
+    for amd64 and arm64. Smoke-tested locally: reports `v0.3.1`, serves the
+    login page, and the binary contains the v3 UI.
+  - Earlier releases: v0.3.0 (2026-12-03), v0.2.1 (2026-11-22), v0.2.0 (2026-11-05), v0.1.1
     (2026-11-04), v0.1.0 (2026-10-09). Notes are in `CHANGELOG.md`.
   - `latest` follows `main`.
-- Open Dependabot PRs at release time, not yet reviewed: #44
-  (jest-dom 8, a major version), #51 (axe-core), #52 (Go minor group), #53
-  (npm minor group).
+- No open Dependabot PRs (#44, #51, #52, #53 merged 2026-12-05).
 - **`main` is protected**:
   - changes must come through pull requests;
   - 12 required checks must pass;
@@ -34,14 +31,26 @@ _Last updated: 2026-12-03._
 
 ## Done in the last sessions
 
+- **2026-12-05: v0.3.1** (#55, #56, #44, #51–#53, #58; #59 pins the TrueNAS
+  YAML app).
+  - #55: column types follow the format version (v3: `timestamp_ns`,
+    `timestamptz_ns`, `variant`, `geometry`, `geography`, `unknown`);
+    namespace action "Upgrade tables to Iceberg v3…"; Maintenance tab
+    "Run now…" for snapshot expiration. AIStor has **no API to start a
+    maintenance job**, so compaction and unreferenced-file removal only run
+    on AIStor's schedule. Not yet tried against the user's AIStor.
+  - #56: `docs/DATA_LOADING.md`, design for CSV/Parquet loading in the BFF.
+    The user accepted all proposals (§12). Next: the Phase 0 spike (§11).
+  - Advisory GHSA-52v8-fjmv-939x (high) published for the 0.1.0–0.2.1
+    sign-in bypass.
 - **2026-12-03: v0.3.0** (#45, #48, #47, #49, #50; #54 pins the TrueNAS YAML
   app).
   - **Security: access-key sign-in bypass in 0.1.0–0.2.1.** aws-sdk-go-v2's
     `v4.Signer` caches the derived signing key per access key and day,
     ignoring the secret, and `aistor.Client` shared one signer. After one
     good sign-in, the same access key with any secret was accepted that day.
-    Fixed by a signer per request (`Client.sign`). A GitHub security
-    advisory was suggested to the user (not published).
+    Fixed by a signer per request (`Client.sign`). Advisory
+    GHSA-52v8-fjmv-939x, published 2026-12-05.
   - Ossie 0.3.0.dev0 (the default for new models) alongside 0.2.0.dev0:
     per-version schemas pinned to upstream commits, conversion, cardinality,
     dataset metrics, `?spec=` on serving.
@@ -103,26 +112,27 @@ _Last updated: 2026-12-03._
 ## Deployments
 
 - **TrueNAS custom YAML app** `aistor-catalog-ui` (port 30443). To upgrade:
-  Edit → change the image tag to `:0.3.0` → Save. If the install is on
+  Edit → change the image tag to `:0.3.1` → Save. If the install is on
   `:latest`, run this from System → Shell:
   `sudo midclt call -j app.pull_images aistor-catalog-ui '{"redeploy": true}'`.
   The agent has no SSH or API access to the NAS.
 - **Local workstation container** `aistor-ui-local`: stopped, on an old
   build. HTTPS on 443 with mkcert; config in the git-ignored `deploy/local/`
-  (never commit it). Recreate it with `ghcr.io/arturborycki/aistore-ui:0.3.0`
+  (never commit it). Recreate it with `ghcr.io/arturborycki/aistore-ui:0.3.1`
   if needed. Node tools need
   `NODE_EXTRA_CA_CERTS="$(mkcert -CAROOT)/rootCA.pem"`.
 
 ## Next steps
 
-1. **Upgrade the user's TrueNAS app to 0.3.0** (urgent: the sign-in fix;
-   the user does it, see Deployments). Then run a live sign-in test,
-   including a wrong secret for a known access key, which must fail.
-2. **Watch for the Renovate PR on truenas/apps** bumping
-   `iceberg-catalog-ui` to 0.3.0, then refresh `deploy/truenas-catalog/`.
+1. **The user upgrades the TrueNAS app to 0.3.1** (they run 0.3.0 since
+   2026-12-04). Then try a v3 table with the new types, the namespace
+   upgrade, and "Run now" on the user's AIStor.
+2. **Data loading, Phase 0 spike** (`docs/DATA_LOADING.md` §11): library
+   choice, memory per load, permissions; writes only to `uitest_*` tables
+   in `edw1.scratch`.
+3. **Watch for the Renovate PR on truenas/apps** bumping
+   `iceberg-catalog-ui` to 0.3.x, then refresh `deploy/truenas-catalog/`.
    Optional: our own PR adding a serving toggle to the catalog form.
-3. **Security advisory** for the sign-in bypass (0.1.0–0.2.1): only if the
-   user decides to publish one.
 4. **TypeScript 7:** Dependabot ignores the major version. typescript-eslint
    8.72.1 still supports TypeScript below 6.1 only. When that changes,
    comment `@dependabot unignore typescript` and upgrade both.
