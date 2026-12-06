@@ -6,6 +6,10 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-05
+
+Table features that were missing for Iceberg v3. No configuration changes.
+
 ### Tables
 - **Iceberg v3 types.** The column type list now depends on the table's
   format version: v3 tables offer `timestamp_ns`, `timestamptz_ns`,
@@ -25,6 +29,14 @@ All notable changes to this project are documented here. Versions follow
   configured) as a catalog commit with your credentials, after showing the
   snapshots it removes. Compaction and unreferenced file removal run only
   on AIStor's schedule.
+
+### Documentation
+- `docs/DATA_LOADING.md`: design for loading CSV and Parquet files into
+  tables from the UI (not built yet).
+
+### Dependencies
+- Minor updates of the Go and frontend dependencies, and
+  `@testing-library/jest-dom` 8 for the frontend tests.
 
 ## [0.3.0] - 2026-12-01
 
@@ -54,7 +66,8 @@ Security item.
   order, a wrong secret sent first made the right one fail. Every request
   now gets its own signer. LDAP and OIDC sign-in were not affected.
   **Upgrade if access-key sign-in (`auth.builtin`) is enabled**, as it is
-  in the TrueNAS apps.
+  in the TrueNAS apps. Advisory:
+  [GHSA-52v8-fjmv-939x](https://github.com/arturborycki/aistore-ui/security/advisories/GHSA-52v8-fjmv-939x).
 - **`auth.adminUsers` entries name the sign-in method:** `ldap:alice`,
   `builtin:ACCESSKEY` or `oidc:<username or subject>`. Before, a bare
   `alice` also matched an access key named `alice`. A bare name still works
@@ -298,6 +311,7 @@ First release.
 - `-healthcheck auto` probes the server's own listener.
 - Light, dark and system themes. WCAG 2.1 AA contrast is checked in CI.
 
+[0.3.1]: https://github.com/arturborycki/aistore-ui/releases/tag/v0.3.1
 [0.3.0]: https://github.com/arturborycki/aistore-ui/releases/tag/v0.3.0
 [0.2.1]: https://github.com/arturborycki/aistore-ui/releases/tag/v0.2.1
 [0.2.0]: https://github.com/arturborycki/aistore-ui/releases/tag/v0.2.0
