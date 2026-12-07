@@ -33,6 +33,27 @@ type Config struct {
 	Audit    Audit     `yaml:"audit"`
 	Limits   Limits    `yaml:"limits"`
 	Semantic Semantic  `yaml:"semantic"`
+	Load     DataLoad  `yaml:"load"`
+}
+
+// DataLoad configures loading CSV and Parquet files into tables from the browser
+// (docs/DATA_LOADING.md). Every write uses the signed-in user's credentials.
+type DataLoad struct {
+	Enabled bool `yaml:"enabled"`
+	// MaxBytes is the largest upload, as sent (compressed size). Default 512 MiB.
+	MaxBytes int64 `yaml:"maxBytes"`
+	// Concurrency is how many loads may run at once in this process (default
+	// 2). A load that finds no free slot is refused with 429, not queued.
+	Concurrency int `yaml:"concurrency"`
+	// PerUserPerHour limits how many loads one user may start per hour (default 30).
+	PerUserPerHour int `yaml:"perUserPerHour"`
+	// Timeout bounds a whole load request (default 30m).
+	Timeout time.Duration `yaml:"timeout"`
+	// MaxColumns bounds the columns of an uploaded file (default 1000).
+	MaxColumns int `yaml:"maxColumns"`
+	// MaxPartitions bounds the distinct partitions one load may write
+	// (default 32); each open partition costs writer memory.
+	MaxPartitions int `yaml:"maxPartitions"`
 }
 
 // Semantic configures Apache Ossie semantic models, stored as objects in a
@@ -329,6 +350,24 @@ func (c *Config) applyDefaults() {
 	if c.Audit.Retain == 0 {
 		c.Audit.Retain = 500
 	}
+	if c.Load.MaxBytes == 0 {
+		c.Load.MaxBytes = 512 << 20
+	}
+	if c.Load.Concurrency == 0 {
+		c.Load.Concurrency = 2
+	}
+	if c.Load.PerUserPerHour == 0 {
+		c.Load.PerUserPerHour = 30
+	}
+	if c.Load.Timeout == 0 {
+		c.Load.Timeout = 30 * time.Minute
+	}
+	if c.Load.MaxColumns == 0 {
+		c.Load.MaxColumns = 1000
+	}
+	if c.Load.MaxPartitions == 0 {
+		c.Load.MaxPartitions = 32
+	}
 	if c.Limits.RequestsPerMinute == 0 {
 		c.Limits.RequestsPerMinute = 600
 	}
@@ -530,10 +569,33 @@ func (c *Config) validateRanges() []error {
 		"limits.previewMaxRows":              int64(c.Limits.PreviewMaxRows),
 		"semantic.maxScan":                   int64(c.Semantic.MaxScan),
 		"semantic.serving.requestsPerMinute": int64(c.Semantic.Serving.RequestsPerMinute),
+		"load.maxBytes":                      c.Load.MaxBytes,
+		"load.concurrency":                   int64(c.Load.Concurrency),
+		"load.perUserPerHour":                int64(c.Load.PerUserPerHour),
+		"load.timeout":                       int64(c.Load.Timeout),
+		"load.maxColumns":                    int64(c.Load.MaxColumns),
+		"load.maxPartitions":                 int64(c.Load.MaxPartitions),
 	}
 	for k, v := range nonNeg {
 		if v < 0 {
 			errs = append(errs, fmt.Errorf("%s must not be negative", k))
+		}
+	}
+	if l := c.Load; l.Enabled {
+		if l.MaxBytes < 1<<20 || l.MaxBytes > 64<<30 {
+			errs = append(errs, errors.New("load.maxBytes must be between 1 MiB and 64 GiB"))
+		}
+		if l.Concurrency < 1 || l.Concurrency > 64 {
+			errs = append(errs, errors.New("load.concurrency must be between 1 and 64"))
+		}
+		if l.Timeout < time.Minute || l.Timeout > 24*time.Hour {
+			errs = append(errs, errors.New("load.timeout must be between 1m and 24h"))
+		}
+		if l.MaxColumns < 1 || l.MaxColumns > 10000 {
+			errs = append(errs, errors.New("load.maxColumns must be between 1 and 10000"))
+		}
+		if l.MaxPartitions < 1 || l.MaxPartitions > 1000 {
+			errs = append(errs, errors.New("load.maxPartitions must be between 1 and 1000"))
 		}
 	}
 	if c.Session.IdleTimeout > c.Session.AbsoluteTTL && c.Session.AbsoluteTTL > 0 {

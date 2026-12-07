@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useNavigate } from 'react-router'
 import { CreateViewDialog, RegisterDialog } from '@/features/views/ViewEditors'
-import { Ellipsis, Eye, Pencil, Plus, Search, Table2, Trash2 } from 'lucide-react'
+import { Ellipsis, Eye, FileUp, Pencil, Plus, Search, Table2, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { DataTable, Pagination, type Column } from '@/components/ui/data-table'
 import { InlineColumns } from './InlineColumns'
@@ -18,6 +18,8 @@ import { qk } from '@/lib/queryKeys'
 import { useStatsList } from '@/lib/useStatsList'
 import { paths } from '@/layout/paths'
 import { DropTableDialog, DropViewDialog, RenameDialog } from './EntityDialogs'
+import { useLoadCapabilities } from '@/features/load/useLoad'
+import { canLoad } from '@/lib/load'
 
 interface Row {
   id: TableIdentifier
@@ -47,6 +49,7 @@ function RowMenu({ name, onOpen, onRename, onDrop }: { name: string; onOpen: () 
 export function TablesList({ cluster, wh, ns }: { cluster: string; wh: string; ns: Namespace }) {
   const navigate = useNavigate()
   const [pending, setPending] = useState<Pending>(null)
+  const loadable = canLoad(useLoadCapabilities())
   const list = useStatsList(qk.tables(cluster, wh, ns), (p) => listTables(cluster, wh, ns, p), 50)
   const data = list.query.data
   const rows: Row[] = (data?.items ?? []).map((id) => ({ id, stats: data?.stats[id.name] }))
@@ -76,6 +79,11 @@ export function TablesList({ cluster, wh, ns }: { cluster: string; wh: string; n
         </div>
         <div className="flex-1" />
         <RegisterDialog kind="table" cluster={cluster} wh={wh} ns={ns} />
+        {loadable && (
+          <Link to={`${paths.createTable(cluster, wh, ns)}?source=file`} className="inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-bg px-2.5 text-[12px] font-medium text-fg hover:bg-surface [&_svg]:size-4">
+            <FileUp /> From a file
+          </Link>
+        )}
         <Link to={paths.createTable(cluster, wh, ns)} className="inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-control)] bg-accent px-2.5 text-[12px] font-medium text-accent-fg hover:bg-accent-hover [&_svg]:size-4">
           <Plus /> New table
         </Link>

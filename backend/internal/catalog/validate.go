@@ -606,6 +606,13 @@ var (
 	vCommitView  = commitValidator(viewRequirementTypes, viewUpdateActions, false, "view")
 )
 
+// ValidateTableCommit checks a CommitTable body exactly as the proxy checks
+// one from the browser, for commits the server builds itself (data loading).
+func ValidateTableCommit(p *Params, raw []byte) error {
+	_, err := vCommitTable(p, raw)
+	return err
+}
+
 func vTransaction(_ *Params, raw []byte) ([]byte, error) {
 	if err := checkDepth(raw); err != nil {
 		return nil, err

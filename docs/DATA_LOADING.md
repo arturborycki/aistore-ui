@@ -1,6 +1,6 @@
 # Loading data into tables — Design
 
-Status: **proposal**, not implemented. Written 2026-12-04 against UI v0.3.0. · Scope: create a table from a file, and append a file's rows to an existing table, from the browser, as the signed-in user.
+Status: **Phase 1 implemented** (2026-12-07; off by default, `load.enabled`), Phases 2–3 proposed. Written 2026-12-04 against UI v0.3.0. Where the implementation differs from this design, §14 says so. · Scope: create a table from a file, and append a file's rows to an existing table, from the browser, as the signed-in user.
 
 Facts marked **[verify]** come from documentation or memory, not from a test against AIStor, and must be confirmed in the Phase 0 spike (§11). The spike resolved those for Phase 1 (§13); the remaining ones concern Phase 2–3 types.
 
@@ -334,6 +334,23 @@ Run against AIStor on the lab cluster, on `uitest_*` tables in `edw1.scratch` on
 | `first-row-id` validation | Hand-made `add-snapshot` commits on a v3 table with `next-row-id` 30 000: equal → accepted; 5 (behind) → `500 CommitFailedException "Unable to commit to table"`; missing → the same 500; 45 000 (ahead) → accepted, and `next-row-id` becomes old + `added-rows` (40 000), as in the Java catalog. The validation error is a generic 500, which §7 handles |
 | AIStor `append` update | `{"action": "append", "manifest-list": …}` with an existing manifest list, a fresh copy of one, with and without `identifier` and requirements: always `400 The request contains invalid arguments`, nothing in the server log. Not usable; not needed |
 | Permissions | Found by starting from `GetTable` + `UpdateTable` and adding one action per refusal: data PUT → `PutTableData`; reading the parent manifest list → `GetTableData`; creating → `CreateTable`. Plain `s3:PutObject` + `s3:GetObject` on the warehouse bucket also work instead of the two data actions. Deleting an object → 403 with this policy. Result in §8 |
+
+## 14. Phase 1 implementation (2026-12-07)
+
+Code: `backend/internal/load/source` (CSV and Parquet to Arrow), `backend/internal/load` (routes, writer, commit), `frontend/src/features/load` and `frontend/src/lib/load.ts`. Off unless `load.enabled` is true.
+
+**Differences from the design above:**
+- **Retries are the loader's, not iceberg-go's.** iceberg-go v0.8.0's `AddDataFiles` refuses v3 data files without an explicit `first_row_id`, so the loader turns iceberg-go's commit retries off and, on each attempt, numbers rows from the table's current `next-row-id`. Data files carry explicit row ids instead of inheriting them from the manifest, which the spec allows. iceberg-go has no setter for that field, so it is set by reflection, guarded and checked (an iceberg-go upgrade that renames the field fails loads with a clear error, never with wrong ids).
+- **Commit requirements** also include `assert-current-schema-id` and `assert-default-spec-id`, as §6.1 lists; every commit body passes `catalog.ValidateTableCommit`.
+- **A repeated load id** (a browser retry after a lost response) is answered from the existing snapshot (`replayed: true`); nothing is loaded twice.
+- **Limits** (`load.concurrency`, one load per user, `load.perUserPerHour`) are per process, not shared between replicas.
+- **Tables the loader refuses (422):** `bucket`/`truncate` partitions (Phase 2), a write format other than Parquet, and `write.data.path` outside the table location.
+- **Row errors:** after the first bad value the reader finishes the current batch (or 20 errors), then stops; it does not scan the rest of the file.
+- **Null markers:** absent means `""` and `\N`; an empty list means none, so an empty field is `""` in a string column and an error elsewhere. A quoted `""` is never null.
+- **Nanosecond timestamps into `timestamp` on v1/v2** are truncated to microseconds with a warning at preview time, as §4.2 allows; there is no "refuse instead" option yet.
+- **The plan carries the preview's `fileSchema`**, so the server checks types before reading; mapping problems found then are a 422 with `details.problems`.
+
+**Checked against the lab cluster** as a user with only the §8 policy, through the UI server's API: preview and create of a v3 table partitioned by `month(ordered_at)`, a 20 000-row CSV (10 data files, one per month), a 5 000-row Parquet append through the staging object, and a bad row rejected with its line and column. Read back with PyIceberg: 25 000 rows, the amount total equal to the source files', UTF-8 and quoted commas intact, `first-row-id` 0 then 20 000, `next-row-id` 25 000. The staging object could not be deleted by that user, which the result reports as a warning (§7).
 
 ---
 

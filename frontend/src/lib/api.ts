@@ -151,9 +151,51 @@ export interface RequestOptions {
 
 const SAFE = new Set(['GET', 'HEAD'])
 
+/**
+ * Headers every state-changing request carries, for writes not made through
+ * request() (an XMLHttpRequest upload, which needs progress events). Counts
+ * as user activity.
+ */
+export function writeHeaders(): Record<string, string> {
+  lastActivity = Date.now()
+  return csrfToken ? { 'X-CSRF-Token': csrfToken } : {}
+}
+
+/** Builds the ApiError for a failed response from its status, headers and body text. */
+export function apiErrorFrom(status: number, statusText: string, text: string, headers?: Headers): ApiError {
+  let type = 'HttpError'
+  let message = statusText || `Request failed (${status})`
+  let body: Record<string, unknown> | undefined
+  try {
+    body = text ? JSON.parse(text) : undefined
+    const e = body?.error as { type?: string; message?: string } | undefined
+    if (e && typeof e === 'object') {
+      type = e.type || type
+      message = e.message || message
+    }
+  } catch {
+    body = undefined /* non-JSON error body */
+  }
+  return new ApiError({ status, type, message, headers, body })
+}
+
+/**
+ * For a write made outside request(): recovers from a stale CSRF token or a
+ * re-authentication request the way request() does, and resolves true when
+ * the write may be sent once more. Reports an ended session.
+ */
+export async function recoverWrite(err: ApiError, path: string): Promise<boolean> {
+  if (err.status === 403 && err.type === 'CSRFRejected') return refreshCsrf()
+  if (err.type === 'StepUpRequired' || err.type === 'CredentialsExpired') return reauthenticate(err.type === 'StepUpRequired' ? 'step-up' : 'credentials')
+  if (err.isSessionExpired && !path.startsWith('/auth/')) expiredListeners.forEach((l) => l())
+  return false
+}
+
 export async function request<T>(method: string, path: string, opts: RequestOptions = {}): Promise<ApiResponse<T>> {
   const headers: Record<string, string> = { Accept: opts.text ? '*/*' : 'application/json' }
-  if (opts.body !== undefined) headers['Content-Type'] = 'application/json'
+  // A FormData body (multipart) sets its own Content-Type with the boundary.
+  const form = typeof FormData !== 'undefined' && opts.body instanceof FormData
+  if (opts.body !== undefined && !form) headers['Content-Type'] = 'application/json'
   if (!SAFE.has(method) && csrfToken) headers['X-CSRF-Token'] = csrfToken
   if (opts.background) headers['X-Aistor-Background'] = '1'
   else lastActivity = Date.now()
@@ -164,7 +206,7 @@ export async function request<T>(method: string, path: string, opts: RequestOpti
     resp = await fetch(path + buildQuery(opts.query), {
       method,
       headers,
-      body: opts.body === undefined ? undefined : stringifyJSON(opts.body),
+      body: opts.body === undefined ? undefined : form ? (opts.body as FormData) : stringifyJSON(opts.body),
       credentials: 'same-origin',
       cache: 'no-store',
       redirect: 'error',
@@ -181,20 +223,13 @@ export async function request<T>(method: string, path: string, opts: RequestOpti
     return { data: (text ? parseJSON<T>(text) : undefined) as T, headers: resp.headers, status: resp.status }
   }
 
-  let type = 'HttpError'
-  let message = resp.statusText || `Request failed (${resp.status})`
-  let body: Record<string, unknown> | undefined
+  let text = ''
   try {
-    body = await resp.json()
-    const e = body?.error as { type?: string; message?: string } | undefined
-    if (e && typeof e === 'object') {
-      type = e.type || type
-      message = e.message || message
-    }
+    text = await resp.text()
   } catch {
-    /* non-JSON error body */
+    /* unreadable error body */
   }
-  const err = new ApiError({ status: resp.status, type, message, headers: resp.headers, body })
+  const err = apiErrorFrom(resp.status, resp.statusText, text, resp.headers)
 
   if (err.status === 403 && err.type === 'CSRFRejected' && !opts._csrfRetried) {
     if (await refreshCsrf()) return request<T>(method, path, { ...opts, _csrfRetried: true })

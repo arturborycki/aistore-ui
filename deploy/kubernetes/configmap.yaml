@@ -37,3 +37,9 @@ data:
     #   enabled: true
     #   bucket: aistor-semantics
     #   serving: { enabled: true }   # /ossie/v1 and /ossie/mcp with OIDC bearer tokens
+    # Loading CSV/Parquet files into tables from the browser (off by default;
+    # each running load holds roughly 150-400 MiB: raise the memory limit).
+    # load:
+    #   enabled: true
+    #   maxBytes: 536870912   # 512 MiB
+    #   concurrency: 2

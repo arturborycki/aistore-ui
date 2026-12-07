@@ -31,6 +31,7 @@ See [`docs/DESIGN.md`](docs/DESIGN.md) for the architecture and threat model, an
   - **Row key:** choose identifier fields while evolving a schema. Only columns Iceberg allows are offered: required primitives other than float/double, not inside lists, maps or optional structs.
   - **Format upgrade** (v2 → v3).
 - **Safe concurrent editing:** every commit carries Iceberg requirements built from the metadata you were looking at. If someone else changed the table meanwhile, AIStor rejects the commit (409); nothing is overwritten, and the UI offers a reload.
+- **Load data from files** (opt-in): create a table from a CSV or Parquet file, or append one, with a preview, column mapping and row-level errors. The file is converted on the server and committed with your own AIStor credentials.
 - **Multi-table change sets:** stage edits across tables of one warehouse and apply them in **one atomic transaction** (`transactions/commit`). Staged changes survive a page reload and are dropped when you sign out.
 - **64-bit safety:** snapshot IDs are parsed and sent without precision loss.
 - **Sessions:** each user sees where they are signed in and can revoke any session or all others. Admins can list and revoke everyone's sessions. The UI warns before an idle or absolute timeout. Background polling does not keep an idle tab signed in.
@@ -201,6 +202,10 @@ The server reads a YAML file (`-config`, or `AISTOR_UI_CONFIG`), or YAML held in
 | `semantic.maxModelBytes` / `maxScan` | Largest model document (default 1 MiB); how many models a search, usage check or index reads (default 200) |
 | `semantic.catalogAliases` | Warehouse → catalog name that engines use, for dataset `source` values (default: the warehouse name) |
 | `semantic.serving` | `enabled`; `accessKeys` (accept AIStor access keys with HTTP Basic; needs an `https` public URL); `audiences` accepted in OIDC bearer tokens (default: the client ID); `requestsPerMinute` per caller (default 120). Needs `accessKeys` or `auth.oidc` |
+| `load.enabled` | Loading CSV and Parquet files into tables from the browser (off by default). Every object write and commit uses the user's own credentials; the policy needs `s3tables:GetTable`, `GetTableData`, `PutTableData`, `UpdateTable` (and `CreateTable` to create a table from a file) |
+| `load.maxBytes` / `timeout` | Largest upload in bytes (default 536870912 = 512 MiB) and the longest a load may take (default 30m). An upload that sends nothing for 60 s fails |
+| `load.concurrency` / `perUserPerHour` | Loads running at once in each process (default 2; more are refused with 429, not queued) and loads one user may start per hour (default 30). One load per user at a time. Counted per process |
+| `load.maxColumns` / `maxPartitions` | Columns in a file (default 1000); distinct partitions one load may write (default 32). Each load holds roughly 150–400 MiB while it runs, more with more partitions |
 | `audit.webhookUrl` | POST each audit record as JSON. Records are always logged to stdout as well |
 | `audit.webhookSecret[File]` | Sign webhook deliveries: `X-Aistor-Audit-Timestamp` (unix seconds) and `X-Aistor-Audit-Signature: sha256=<hex HMAC-SHA256(secret, timestamp + "." + body)>`. Receivers should reject timestamps older than a few minutes |
 

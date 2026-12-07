@@ -135,3 +135,41 @@ clusters: [{ id: lab, endpoint: "http://aistor:9000" }]
 		t.Fatalf("a variable used by the file must not count as an unknown setting: %v", err)
 	}
 }
+
+func TestLoadSettings(t *testing.T) {
+	base := []string{
+		"AISTOR_UI_SERVER_PUBLIC_URL=https://nas.local",
+		"AISTOR_UI_SESSION_KEY_VALUE=" + envKey,
+		"AISTOR_UI_AUTH_BUILTIN_ENABLED=true",
+		"AISTOR_UI_CLUSTER_ID=lab",
+		"AISTOR_UI_CLUSTER_ENDPOINT=http://aistor:9000",
+	}
+	c, err := parse(nil, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := DataLoad{MaxBytes: 512 << 20, Concurrency: 2, PerUserPerHour: 30, Timeout: 30 * time.Minute, MaxColumns: 1000, MaxPartitions: 32}
+	if c.Load != want {
+		t.Errorf("defaults: %+v", c.Load)
+	}
+	c, err = parse(nil, append(slices.Clone(base),
+		"AISTOR_UI_LOAD_ENABLED=true", "AISTOR_UI_LOAD_MAX_BYTES=1073741824", "AISTOR_UI_LOAD_CONCURRENCY=4",
+		"AISTOR_UI_LOAD_PER_USER_PER_HOUR=5", "AISTOR_UI_LOAD_TIMEOUT=10m", "AISTOR_UI_LOAD_MAX_COLUMNS=50",
+		"AISTOR_UI_LOAD_MAX_PARTITIONS=8"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = DataLoad{Enabled: true, MaxBytes: 1 << 30, Concurrency: 4, PerUserPerHour: 5, Timeout: 10 * time.Minute, MaxColumns: 50, MaxPartitions: 8}
+	if c.Load != want {
+		t.Errorf("from environment: %+v", c.Load)
+	}
+	for _, bad := range []string{"AISTOR_UI_LOAD_CONCURRENCY=100", "AISTOR_UI_LOAD_TIMEOUT=5s", "AISTOR_UI_LOAD_MAX_BYTES=1000", "AISTOR_UI_LOAD_MAX_PARTITIONS=-1"} {
+		if _, err := parse(nil, append(slices.Clone(base), "AISTOR_UI_LOAD_ENABLED=true", bad)); err == nil || !strings.Contains(err.Error(), "load.") {
+			t.Errorf("%s: want a load.* error, got %v", bad, err)
+		}
+	}
+	// Out-of-range values are only checked when loading is on.
+	if _, err := parse(nil, append(slices.Clone(base), "AISTOR_UI_LOAD_CONCURRENCY=100")); err != nil {
+		t.Errorf("disabled load with odd settings: %v", err)
+	}
+}

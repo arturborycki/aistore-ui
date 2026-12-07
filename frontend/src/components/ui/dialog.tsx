@@ -41,18 +41,23 @@ export function DialogContent({
   children,
   className,
   wide,
+  dismissible = true,
 }: {
   title: ReactNode
   description?: ReactNode
   children: ReactNode
   className?: string
   wide?: boolean
+  /** false: Escape, a click outside and the close button do nothing (e.g. while a load runs) */
+  dismissible?: boolean
 }) {
   const returnTo = useRef<HTMLElement | null>(null)
   return (
     <D.Portal>
       <D.Overlay className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[1px] data-[state=open]:animate-fade-in" />
       <D.Content
+        onEscapeKeyDown={dismissible ? undefined : (e) => e.preventDefault()}
+        onInteractOutside={dismissible ? undefined : (e) => e.preventDefault()}
         onOpenAutoFocus={() => {
           // Only a press that just happened can have opened this dialog.
           returnTo.current = lastPressed && Date.now() - lastPressed.at < 2000 ? lastPressed.el : null
@@ -80,9 +85,11 @@ export function DialogContent({
               <D.Description className="sr-only">{typeof title === 'string' ? title : 'Dialog'}</D.Description>
             )}
           </div>
-          <D.Close className="rounded p-1 text-muted hover:bg-surface hover:text-fg" aria-label="Close">
-            <X className="size-4" />
-          </D.Close>
+          {dismissible && (
+            <D.Close className="rounded p-1 text-muted hover:bg-surface hover:text-fg" aria-label="Close">
+              <X className="size-4" />
+            </D.Close>
+          )}
         </div>
         {children}
       </D.Content>

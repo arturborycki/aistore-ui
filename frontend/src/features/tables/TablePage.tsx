@@ -24,6 +24,7 @@ import {
   Rows3,
   SlidersHorizontal,
   Trash2,
+  Upload,
   Wrench,
 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
@@ -64,6 +65,9 @@ import { SettingsTab } from './SettingsTab'
 import { SnapshotsTab } from './SnapshotsTab'
 import { SemanticsTab } from '@/features/semantic/SemanticsTab'
 import { useSemanticEnabled } from '@/features/semantic/ModelsTab'
+import { LoadDataDialog } from '@/features/load/LoadDataDialog'
+import { useLoadCapabilities } from '@/features/load/useLoad'
+import { canLoad } from '@/lib/load'
 
 function OverviewTab({ data, wh, view }: { data: LoadTableResult; wh: string; view: TableView }) {
   const md = data.metadata
@@ -190,6 +194,8 @@ export function TablePage() {
   const navigate = useNavigate()
   const [renaming, setRenaming] = useState(false)
   const [dropping, setDropping] = useState(false)
+  const [loading, setLoading] = useState(false)
+  const loadable = canLoad(useLoadCapabilities())
   type DialogState =
     | { kind: 'schema' | 'spec' | 'sort' | 'upgrade' }
     | { kind: 'rollback'; snapshot: Int64 }
@@ -263,6 +269,14 @@ export function TablePage() {
               </Button>
             </MenuTrigger>
             <MenuContent>
+              {loadable && q.data && (
+                <>
+                  <MenuItem icon={<Upload />} onSelect={() => setLoading(true)}>
+                    Load data…
+                  </MenuItem>
+                  <MenuSeparator />
+                </>
+              )}
               <MenuItem icon={<Pencil />} onSelect={() => setRenaming(true)}>
                 Rename or move…
               </MenuItem>
@@ -491,6 +505,7 @@ export function TablePage() {
         }
         return null
       })()}
+      {loading && <LoadDataDialog cluster={cluster} wh={wh} ns={ns} table={table} onOpenChange={setLoading} onLoaded={() => setAt('', 'preview')} />}
       <RenameDialog
         kind="table"
         cluster={cluster}

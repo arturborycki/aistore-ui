@@ -29,7 +29,11 @@ export interface Me {
   /** earliest expiry of the AIStor credentials of a password session */
   credentialsExpireAt?: string | null
   sessionHandle?: string
-  features?: { semantic?: { enabled: boolean; bucket?: string; serving?: boolean } }
+  features?: {
+    semantic?: { enabled: boolean; bucket?: string; serving?: boolean }
+    /** loading files into tables (absent on servers without it: off) */
+    load?: { enabled: boolean; maxBytes?: number; formats?: string[] }
+  }
   version: string
 }
 
