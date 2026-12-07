@@ -6,7 +6,30 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+### Added
+- Files tab: v3 deletion vectors (the data file each one applies to,
+  blob offset and size), the columns equality deletes match on, a
+  breakdown of delete files, and an estimated live-row count ("at most"
+  when there are equality deletes).
+- v3 row lineage: next row ID in the overview, first row ID and added
+  rows in snapshot details, manifest and data-file `first_row_id` in the
+  Files tab.
+- The snapshot list shows delete counters (position and equality
+  deletes, delete files, deletion vectors); the overview shows total
+  position and equality deletes.
+- The v3 upgrade dialogs (table and namespace) flag tables with position
+  delete files and remind that AIStor and every engine must support v3.
+
+### Changed
+- Format upgrades are limited to v1→v2, v1→v3 and v2→v3.
+
 ### Fixed
+- Deletion vectors were shown as position delete files, and the delete
+  size counted their shared Puffin file once per vector.
+- Evolving the schema of a table with column default values (for example
+  a registered table) silently dropped them. Schema evolution is now
+  blocked for such tables, with an explanation. The server's check for
+  default values also covers structs inside lists and maps.
 - Object requests signed keys containing characters such as `=`, spaces
   or `:` with the double URI encoding AWS uses for non-S3 services, so
   AIStor would refuse them. They are now signed the way S3 expects. No
@@ -14,6 +37,8 @@ All notable changes to this project are documented here. Versions follow
   will.
 
 ### Development
+- The test server writes delete manifests (position deletes, deletion
+  vectors, equality deletes) and v3 row lineage for its sample tables.
 - The test server supports S3 multipart upload, ranged reads, unsigned
   payloads and the `add-snapshot` commit (with v3 row-lineage checks).
 - `docs/DATA_LOADING.md`: results of the Phase 0 spike (§13); the writer
