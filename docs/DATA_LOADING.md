@@ -2,7 +2,7 @@
 
 Status: **proposal**, not implemented. Written 2026-12-04 against UI v0.3.0. · Scope: create a table from a file, and append a file's rows to an existing table, from the browser, as the signed-in user.
 
-Facts marked **[verify]** come from documentation or memory, not from a test against AIStor, and must be confirmed in the Phase 0 spike (§11).
+Facts marked **[verify]** come from documentation or memory, not from a test against AIStor, and must be confirmed in the Phase 0 spike (§11). The spike resolved those for Phase 1 (§13); the remaining ones concern Phase 2–3 types.
 
 ---
 
@@ -145,23 +145,23 @@ Measured in the spike (§13):
 6. **Metrics** per file: record count, file size, and per column value counts, null counts, NaN counts, lower/upper bounds, honouring `write.metadata.metrics.default` / `write.metadata.metrics.column.*` (Iceberg default `truncate(16)`).
 7. **Partitioning**: rows are routed by the table's default spec. Phase 1 supports identity and the time transforms (`year`, `month`, `day`, `hour`); `bucket` and `truncate` in Phase 2. Sort order is not applied in Phase 1; files are written with sort order id 0 (unsorted), which the spec allows.
 8. **Manifest**: one Avro manifest for the added files (status ADDED), written under `<location>/metadata/`. Then a **manifest list** with the previous snapshot's manifests plus the new one.
-9. **v3 row lineage**: the snapshot carries `first-row-id` = the table's `next-row-id` and `added-rows` = rows written; the new manifest list entry gets `first_row_id`; data files leave `first_row_id` null so they inherit it. iceberg-go does this, and recomputes it when it retries a conflict (§13) [verify that AIStor validates `first-row-id` like the Java REST catalog].
+9. **v3 row lineage**: the snapshot carries `first-row-id` = the table's `next-row-id` and `added-rows` = rows written; the new manifest list entry gets `first_row_id`; data files leave `first_row_id` null so they inherit it. iceberg-go does this, and recomputes it when it retries a conflict (§13). AIStor checks it like the Java catalog: a missing `first-row-id`, or one behind `next-row-id`, is refused; one ahead is accepted (§13).
 10. **Commit** through `catalog.Deps.Upstream` (the same credentials, refresh and audit path as the proxy):
     - requirements: `assert-table-uuid`, `assert-current-schema-id`, `assert-default-spec-id`, `assert-ref-snapshot-id` (main, previous id or null);
     - updates: `add-snapshot` (operation `append`, summary with `added-data-files`, `added-records`, `added-files-size`, and `aistor-ui.load-id`), `set-snapshot-ref` main.
     - The body goes through `validateCommit` like any browser commit.
 
-AIStor also accepts its own `append` update (a manifest-list path) [verify semantics]. The design uses the standard actions so the same code works against any Iceberg REST catalog.
+AIStor's documentation also lists an `append` update (`{"action": "append", "manifest-list": "s3://…"}`). On the lab cluster every form of it we tried was refused with `400 The request contains invalid arguments` (§13). The design uses the standard actions, which work, and the same code works against any Iceberg REST catalog.
 
 ### 6.2 Library choice (Phase 0 spike)
 `backend/go.mod` has **no Arrow, Parquet or Iceberg library today**; it has `iskorotkov/avro` (manifest reading in `inspect`).
 
-- **iceberg-go** (Apache) has `Transaction.AppendTable` for Arrow data, a rolling data writer and a fanout partition writer, and the 0.5.0 release notes claim full v3 metadata support [verify current version and v3 write support]. We would use its **writer pieces**, not its REST catalog client or its `io` layer:
+- **iceberg-go** (Apache) has `Transaction.AppendTable` for Arrow data, a rolling data writer and a fanout partition writer, and the 0.5.0 release notes claim full v3 metadata support (spike: v0.8.0 writes v3 snapshots with row lineage, §13). We would use its **writer pieces**, not its REST catalog client or its `io` layer:
   - our commit must go through the BFF's catalog proxy and per-user STS;
   - object I/O must use `DoObject` with the user's credentials.
   The spike checks whether iceberg-go lets us supply both: a custom `io.IO` and a catalog adapter whose `CommitTable` calls our client. If it does not, it is not worth forking.
 - **Fallback**: arrow-go's `pqarrow` writer for data files, plus our own manifest and manifest list writer using the Avro library we already have. `inspect` already decodes these files, so it can verify them in tests. This is perhaps 600–900 lines of Go, but every line is under our control.
-- Either way, arrow-go adds noticeably to the binary size [verify: measure in the spike]; the image is distroless, so only size matters, not new system packages.
+- Either way, arrow-go adds noticeably to the binary size (measured: 26.9 → 54.6 MiB with iceberg-go, §13); the image is distroless, so only size matters, not new system packages.
 
 ---
 
@@ -172,9 +172,9 @@ AIStor also accepts its own `append` update (a manifest-list path) [verify seman
 | Bad row (parse error, overflow, null in a required column) | Stop reading, abort open multipart uploads, no commit. Report the first 20 errors with line/row numbers. Phase 2 adds "skip bad rows (up to N) and report them" |
 | Client cancels / connection drops | Request context ends → abort multipart uploads, no commit |
 | Commit conflict (`409`, main moved) | Reload metadata. If schema id and spec id are unchanged, rebuild **only the manifest list and snapshot** (data files and the new manifest stay valid; on v3 the new `first-row-id` goes into the manifest list) and retry, up to 3 times with jitter. If the schema or spec changed → fail with "the table changed during the load; load again" |
-| Commit response lost (timeout, 5xx after send) | Reload the table and look for a snapshot whose summary has our `aistor-ui.load-id`. Found → success. Not found → treat as conflict (above). This makes the commit idempotent per load |
+| Commit response lost (timeout, 5xx after send) | Reload the table and look for a snapshot whose summary has our `aistor-ui.load-id`. Found → success. Not found → treat as conflict (above). This makes the commit idempotent per load. AIStor also answers `500 CommitFailedException "Unable to commit to table"` when it rejects a commit as invalid (for example a bad `first-row-id`, §13), so a 500 is never reported as a definite failure before this check |
 | Credentials expire mid-load | `Upstream` refreshes STS as for any request; if re-authentication is needed the load fails before commit |
-| Partial files after a failure | Completed data files, manifests and the staging object are not referenced by any snapshot. The BFF tries `DeleteObject` with the user's credentials. AIStor advertises `s3.delete-enabled=false` in `/config` and the user may lack `s3:DeleteObject`, so this can fail. **Unreferenced file removal** (maintenance) then removes them after its configured age. The failure message says so |
+| Partial files after a failure | Completed data files, manifests and the staging object are not referenced by any snapshot. The BFF tries `DeleteObject` with the user's credentials. AIStor advertises `s3.delete-enabled=false` in `/config`, and a user with only the load policy (§8) gets `403` on delete (checked on the lab cluster), so this usually fails. **Unreferenced file removal** (maintenance) then removes them after its configured age; dropping the table with purge also removes them. The failure message says so |
 
 No retry ever rewrites data: only manifests, the manifest list and the commit are redone.
 
@@ -182,9 +182,31 @@ No retry ever rewrites data: only manifests, the manifest list and the commit ar
 
 ## 8. Security
 
-- **Authorization stays with AIStor.** Object PUTs and the commit use the user's STS credentials. The needed permissions:
-  - `s3tables:GetTable` and `s3tables:UpdateTable` on the table, plus `s3tables:CreateTable` for create-from-file;
-  - object writes under the table location: `s3:PutObject` and `s3:AbortMultipartUpload` on the warehouse bucket [verify: AIStor may authorise table data with s3tables-specific actions, as AWS does with `s3tables:PutTableData`; the Files tab's reads suggest plain `s3:GetObject` works for reads].
+- **Authorization stays with AIStor.** Object PUTs and the commit use the user's STS credentials. The permissions a load needs, found on the lab cluster by starting from `GetTable` + `UpdateTable` and adding one action per refusal (§13):
+
+  | Action | For |
+  |---|---|
+  | `s3tables:GetTable` | loading the table metadata |
+  | `s3tables:PutTableData` | data files, manifests, manifest list; single PUT and multipart |
+  | `s3tables:GetTableData` | reading the previous snapshot's manifest list and manifests |
+  | `s3tables:UpdateTable` | the commit |
+  | `s3tables:CreateTable` | create-from-file only |
+
+  ```json
+  {
+    "Version": "2012-10-17",
+    "Statement": [
+      { "Effect": "Allow",
+        "Action": ["s3tables:GetTable", "s3tables:GetTableData", "s3tables:PutTableData",
+                   "s3tables:UpdateTable", "s3tables:CreateTable"],
+        "Resource": ["arn:aws:s3tables:::bucket/<warehouse>", "arn:aws:s3tables:::bucket/<warehouse>/*"] }
+    ]
+  }
+  ```
+
+  Policies name tables by UUID (`bucket/<warehouse>/table/<uuid>`), not by name. Browsing to the table in the UI needs the usual list and read actions as well (`ListWarehouses`, `ListNamespaces`, `ListTables`, …; AIStor's built-in `tablesReadWrite` has all of them).
+
+  **Plain bucket permissions also reach table data.** `s3:PutObject` + `s3:GetObject` on `arn:aws:s3:::<warehouse>/*`, together with `GetTable` + `UpdateTable`, is enough to load as well. So a user with a broad bucket policy (such as `readwrite`) on the warehouse bucket can load into any table they can update. Restrict loads with `s3tables:UpdateTable`, not with the object actions.
   The UI computes nothing about permissions; it reports AIStor's 403 with the operation that failed.
 - **Same request protections as other writes:** session cookie, the CSRF header and Origin check (`Server.csrf`), and the per-user API rate limiter, plus a dedicated per-user limit (1 concurrent load, 30 loads/hour by default).
 - **Size limits.** The data route does not use `limits.maxBodyBytes` (2 MiB). It applies its own `load.maxBytes` with `http.MaxBytesReader`; the plan part is capped at 64 KiB and the preview sample at 4 MiB (CSV) or 16 MiB (Parquet footer).
@@ -267,7 +289,7 @@ The product owner accepted the proposals in this document:
 3. **Replace contents.** Yes, but not in the MVP: a "replace table contents" (overwrite snapshot) comes in Phase 2, behind the type-the-name confirmation used for drops. Phase 1 is append only.
 4. **Bad rows.** Fail the whole load by default. Skip-and-report is a Phase 2 option.
 5. **Memory on TrueNAS.** Keep `load.concurrency: 2` within the app's 1 GiB limit. The spike measures memory per load; if two loads do not fit, the YAML raises the limit when loading is on. *(Spike: they do not fit; the YAML raises it to 2 GiB, §5.)*
-6. **Permissions.** Still to be found in the Phase 0 spike on the lab cluster (only `uitest_*` tables in the scratch namespace). The result goes into policy examples like `docs/SERVING.md`.
+6. **Permissions.** Still to be found in the Phase 0 spike on the lab cluster (only `uitest_*` tables in the scratch namespace). The result goes into policy examples like `docs/SERVING.md`. *(Spike: §8 lists them; the user docs get the policy example in Phase 1.)*
 7. **Dependencies.** A larger binary is acceptable, so arrow-go (and iceberg-go if the spike passes) may be used.
 
 ## 13. Phase 0 spike results (2026-12-06)
@@ -298,12 +320,20 @@ Binary (`linux/amd64`, `-s -w`): 26.9 MiB today; **54.6 MiB** with iceberg-go's 
 
 **Bug found:** `aistor.Client` signed object keys with the double URI encoding AWS uses for non-S3 services. S3 (and AIStor) sign the path as sent, so a key such as `data/ts_month=2026-05/…` would be refused. Partitioned data files always have such keys; today's reads never did. Fixed in this change, with a test, and the test server now checks S3 signatures the S3 way.
 
-**Still to run on the lab cluster** (it was not reachable from the development machine):
-1. one append each to a v2 and a v3 `uitest_*` table in `edw1.scratch`, read back with PyIceberg;
-2. a partitioned table, which exercises the signing fix on keys with `=`;
-3. whether AIStor checks `first-row-id` against `next-row-id` like the Java catalog (send one wrong value on purpose);
-4. the permissions a non-admin user needs (a user with only the policy from §8);
-5. AIStor's own `append` update, for comparison only.
+### Lab cluster results (2026-12-07)
+
+Run against AIStor on the lab cluster, on `uitest_*` tables in `edw1.scratch` only; all were dropped (with purge) afterwards and left no objects behind.
+
+| Check | Result |
+|---|---|
+| v2 append, then appends as the limited user | OK. Read back with PyIceberg: row counts, nulls, quoted commas, field ids, filtered scans correct |
+| v3, two appends | OK. `first-row-id` 0 then 10 000, `next-row-id` 20 000 |
+| `month(ts)` partitions, 11 files per load | OK. Keys with `=` are accepted, so the signing fix holds against AIStor |
+| Multipart: 4M rows, one ~78 MiB data file in 5 parts | OK, 4.4 s, as the limited user |
+| Create-from-file (v3) as the limited user | OK with `CreateTable` added |
+| `first-row-id` validation | Hand-made `add-snapshot` commits on a v3 table with `next-row-id` 30 000: equal → accepted; 5 (behind) → `500 CommitFailedException "Unable to commit to table"`; missing → the same 500; 45 000 (ahead) → accepted, and `next-row-id` becomes old + `added-rows` (40 000), as in the Java catalog. The validation error is a generic 500, which §7 handles |
+| AIStor `append` update | `{"action": "append", "manifest-list": …}` with an existing manifest list, a fresh copy of one, with and without `identifier` and requirements: always `400 The request contains invalid arguments`, nothing in the server log. Not usable; not needed |
+| Permissions | Found by starting from `GetTable` + `UpdateTable` and adding one action per refusal: data PUT → `PutTableData`; reading the parent manifest list → `GetTableData`; creating → `CreateTable`. Plain `s3:PutObject` + `s3:GetObject` on the warehouse bucket also work instead of the two data actions. Deleting an object → 403 with this policy. Result in §8 |
 
 ---
 
