@@ -6,6 +6,19 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+### Fixed
+- Object requests signed keys containing characters such as `=`, spaces
+  or `:` with the double URI encoding AWS uses for non-S3 services, so
+  AIStor would refuse them. They are now signed the way S3 expects. No
+  current screen reads such keys; loading data into partitioned tables
+  will.
+
+### Development
+- The test server supports S3 multipart upload, ranged reads, unsigned
+  payloads and the `add-snapshot` commit (with v3 row-lineage checks).
+- `docs/DATA_LOADING.md`: results of the Phase 0 spike (§13); the writer
+  library is iceberg-go.
+
 ## [0.3.1] - 2026-12-05
 
 Table features that were missing for Iceberg v3. No configuration changes.
