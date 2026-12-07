@@ -16,8 +16,8 @@ with upstream.
 `load.enabled: true` (or `AISTOR_UI_LOAD_ENABLED=true`). A load holds
 roughly 150–400 MiB while it runs, so raise the container memory limit
 when turning it on (the TrueNAS YAML app: 2 GiB). The policy a user needs
-to load data is in the README (`load.enabled`). The binary and image grow
-by about 28 MiB (Apache iceberg-go and arrow-go).
+to load data is in the README (`load.enabled`). The image grows from about
+30 MB to 74 MB (Apache iceberg-go and arrow-go).
 
 ### Added
 - **Loading data from files** (off by default; `load.enabled`,
