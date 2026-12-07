@@ -210,7 +210,10 @@ func (f *Fake) verify(r *http.Request, body []byte, service string, secretFor fu
 	}
 	sum := sha256.Sum256(body)
 	ph := hex.EncodeToString(sum[:])
-	if got := r.Header.Get("X-Amz-Content-Sha256"); got != ph {
+	// S3 also accepts an unsigned payload (as PyArrow and boto3 send for reads).
+	if got := r.Header.Get("X-Amz-Content-Sha256"); got == "UNSIGNED-PAYLOAD" && service == "s3" {
+		ph = got
+	} else if got != ph {
 		return "", false
 	}
 	t, err := time.Parse("20060102T150405Z", r.Header.Get("X-Amz-Date"))
@@ -232,7 +235,8 @@ func (f *Fake) verify(r *http.Request, body []byte, service string, secretFor fu
 		clone.Header[http.CanonicalHeaderKey(h)] = r.Header.Values(h)
 	}
 	clone.Header.Del("Authorization")
-	signer := v4.NewSigner()
+	// S3 does not double-encode the canonical URI; other services do.
+	signer := v4.NewSigner(func(o *v4.SignerOptions) { o.DisableURIPathEscaping = service == "s3" })
 	if err := signer.SignHTTP(context.Background(), aws.Credentials{AccessKeyID: ak, SecretAccessKey: secret, SessionToken: token}, clone, ph, service, f.Region, t); err != nil {
 		return "", false
 	}

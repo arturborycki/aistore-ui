@@ -15,13 +15,20 @@ import (
 	"time"
 )
 
-// ObjectStore is a minimal versioned S3 object store: path-style GET, HEAD,
-// PUT (with If-Match / If-None-Match), DELETE, ListObjectsV2 and
-// ListObjectVersions, enough for semantic model storage.
+// ObjectStore is a minimal versioned S3 object store: path-style GET (with a
+// single Range), HEAD, PUT (with If-Match / If-None-Match), multipart upload,
+// DELETE, ListObjectsV2 and ListObjectVersions.
 type ObjectStore struct {
 	mu      sync.Mutex
 	buckets map[string]*bucket
 	seq     int
+	uploads map[string]*upload
+}
+
+// upload is an open multipart upload.
+type upload struct {
+	bucket, key string
+	parts       map[int][]byte
 }
 
 type bucket struct {
@@ -38,7 +45,9 @@ type objVersion struct {
 	marker   bool // delete marker
 }
 
-func NewObjectStore() *ObjectStore { return &ObjectStore{buckets: map[string]*bucket{}} }
+func NewObjectStore() *ObjectStore {
+	return &ObjectStore{buckets: map[string]*bucket{}, uploads: map[string]*upload{}}
+}
 
 // CreateBucket adds a bucket (versioned keeps every version).
 func (s *ObjectStore) CreateBucket(name string, versioned bool) {
@@ -142,6 +151,19 @@ func (f *Fake) serveObjects(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case key != "" && r.Method == http.MethodPost && q.Has("uploads"):
+		s.seq++
+		id := fmt.Sprintf("upload-%06d", s.seq)
+		s.uploads[id] = &upload{bucket: bucketName, key: key, parts: map[int][]byte{}}
+		w.Header().Set("Content-Type", "application/xml")
+		fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><InitiateMultipartUploadResult><Bucket>%s</Bucket><Key>%s</Key><UploadId>%s</UploadId></InitiateMultipartUploadResult>`, bucketName, key, id)
+	case key != "" && q.Has("uploadId"):
+		up := s.uploads[q.Get("uploadId")]
+		if up == nil || up.bucket != bucketName || up.key != key {
+			s3Error(w, http.StatusNotFound, "NoSuchUpload", "The specified upload does not exist.")
+			return
+		}
+		s.serveUpload(w, r, b, q.Get("uploadId"), up, body)
 	case key == "" && r.Method == http.MethodGet && q.Has("versions"):
 		s.listVersions(w, b, q)
 	case key == "" && r.Method == http.MethodGet:
@@ -168,10 +190,20 @@ func (f *Fake) serveObjects(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("ETag", `"`+v.etag+`"`)
 		w.Header().Set("Last-Modified", v.modified.Format(http.TimeFormat))
 		w.Header().Set("X-Amz-Version-Id", v.id)
-		w.Header().Set("Content-Length", strconv.Itoa(len(v.body)))
-		w.WriteHeader(http.StatusOK)
+		data, status := v.body, http.StatusOK
+		if rg := r.Header.Get("Range"); rg != "" && r.Method == http.MethodGet {
+			from, to, ok := parseRange(rg, len(v.body))
+			if !ok {
+				s3Error(w, http.StatusRequestedRangeNotSatisfiable, "InvalidRange", "The requested range is not satisfiable")
+				return
+			}
+			data, status = v.body[from:to+1], http.StatusPartialContent
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", from, to, len(v.body)))
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		w.WriteHeader(status)
 		if r.Method == http.MethodGet {
-			_, _ = w.Write(v.body)
+			_, _ = w.Write(data)
 		}
 	case key != "" && r.Method == http.MethodPut:
 		vs := b.objects[key]
@@ -332,4 +364,75 @@ func (s *ObjectStore) Object(bucketName, key string) ([]byte, bool) {
 	}
 	v := b.objects[key][len(b.objects[key])-1]
 	return v.body, !v.marker
+}
+
+// parseRange parses a single "bytes=a-b" or "bytes=a-" range.
+func parseRange(h string, size int) (int, int, bool) {
+	spec, ok := strings.CutPrefix(h, "bytes=")
+	if !ok || strings.Contains(spec, ",") {
+		return 0, 0, false
+	}
+	a, b, _ := strings.Cut(spec, "-")
+	from, err := strconv.Atoi(a)
+	if err != nil || from >= size {
+		return 0, 0, false
+	}
+	to := size - 1
+	if b != "" {
+		if to, err = strconv.Atoi(b); err != nil || to < from {
+			return 0, 0, false
+		}
+		to = min(to, size-1)
+	}
+	return from, to, true
+}
+
+// serveUpload handles UploadPart, CompleteMultipartUpload and AbortMultipartUpload.
+func (s *ObjectStore) serveUpload(w http.ResponseWriter, r *http.Request, b *bucket, id string, up *upload, body []byte) {
+	switch r.Method {
+	case http.MethodPut:
+		n, err := strconv.Atoi(r.URL.Query().Get("partNumber"))
+		if err != nil || n < 1 || n > 10000 {
+			s3Error(w, http.StatusBadRequest, "InvalidArgument", "Part number must be an integer between 1 and 10000")
+			return
+		}
+		up.parts[n] = append([]byte(nil), body...)
+		sum := md5.Sum(body)
+		w.Header().Set("ETag", `"`+hex.EncodeToString(sum[:])+`"`)
+		w.WriteHeader(http.StatusOK)
+	case http.MethodPost:
+		var req struct {
+			Parts []struct {
+				PartNumber int
+				ETag       string
+			} `xml:"Part"`
+		}
+		if err := xml.Unmarshal(body, &req); err != nil || len(req.Parts) == 0 {
+			s3Error(w, http.StatusBadRequest, "MalformedXML", "The XML you provided was not well-formed")
+			return
+		}
+		var all []byte
+		for i, p := range req.Parts {
+			data, ok := up.parts[p.PartNumber]
+			sum := md5.Sum(data)
+			if !ok || p.PartNumber != i+1 || strings.Trim(p.ETag, `"`) != hex.EncodeToString(sum[:]) {
+				s3Error(w, http.StatusBadRequest, "InvalidPart", "One or more of the specified parts could not be found")
+				return
+			}
+			if i < len(req.Parts)-1 && len(data) < 5<<20 {
+				s3Error(w, http.StatusBadRequest, "EntityTooSmall", "Your proposed upload is smaller than the minimum allowed object size")
+				return
+			}
+			all = append(all, data...)
+		}
+		delete(s.uploads, id)
+		v := s.put(b, up.key, all, nil)
+		w.Header().Set("Content-Type", "application/xml")
+		fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><CompleteMultipartUploadResult><Key>%s</Key><ETag>"%s"</ETag></CompleteMultipartUploadResult>`, up.key, v.etag)
+	case http.MethodDelete:
+		delete(s.uploads, id)
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		s3Error(w, http.StatusMethodNotAllowed, "MethodNotAllowed", "The specified method is not allowed against this resource.")
+	}
 }

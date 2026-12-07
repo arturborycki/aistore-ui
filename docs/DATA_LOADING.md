@@ -29,8 +29,8 @@ Facts marked **[verify]** come from documentation or memory, not from a test aga
 |---|---|---|
 | Where are files converted? | **In the BFF**, streaming | Keeps credentials server-side; the browser cannot be trusted to produce manifests and column metrics; no multi-MB WASM engine in the bundle (§5) |
 | Upload shape | **One streaming `multipart/form-data` request**: a JSON plan part, then the file part | No job state, so the BFF stays stateless across replicas; cancel = abort the request |
-| Iceberg write library | **apache/iceberg-go** (with arrow-go) if the spike passes; otherwise arrow-go's Parquet writer + our own manifest writer on the Avro library we already use | iceberg-go has a rolling and fanout partitioned writer, metrics, and v3 metadata; we only need its writer, not its catalog |
-| Commit | Standard **`add-snapshot` + `set-snapshot-ref main`** through our existing catalog proxy, with `assert-ref-snapshot-id` and `assert-current-schema-id` | Same validated path as every other commit (catalog/validate.go already allows both actions); retry on conflict without rewriting data |
+| Iceberg write library | **apache/iceberg-go v0.8.0** (with arrow-go v18), chosen in the Phase 0 spike (§13) | Its writer runs over our own object I/O and catalog adapter, so every request uses the user's credentials; it costs only ~8 MiB more than arrow-go alone |
+| Commit | Standard **`add-snapshot` + `set-snapshot-ref main`** through our existing catalog proxy, with `assert-ref-snapshot-id` and `assert-table-uuid` (what iceberg-go sends) | Same validated path as every other commit (the spike's bodies pass `validateCommit` unchanged); iceberg-go retries a conflict by rewriting only manifests |
 | Create from file | **Create the table, then append** (Phase 1); staged create in one commit later | Reuses CreateTablePage and the existing create route; failure leaves an empty table the user can load again |
 | Formats | Phase 1: **CSV** (optionally `.gz`) and **Parquet**. Phase 2: NDJSON. Later: Excel | Covers most hand-held data; Parquet keeps types exactly |
 | Bad rows | Phase 1: **fail the whole load** and report the first errors with line numbers | No partial loads; a skip-and-report mode is Phase 2 (§12) |
@@ -125,10 +125,12 @@ Browser ──multipart (plan JSON, file bytes)──▶ BFF handler
 - **Stage the whole upload as one object, then convert in a second request.** Used only for Parquet input (random access needed, §6.1), not for CSV.
 
 ### Memory budget
-- CSV: one Arrow batch (default 8 192 rows, capped at 16 MiB) per load, plus the open Parquet writer's row group buffer per partition.
-- Row group size **32 MiB** (not Parquet's usual 128 MiB) and at most **8 open partition writers** per load (fanout); a ninth partition closes the least recently written file. Worst case about 300 MiB per load.
-- A process-wide semaphore (`load.concurrency`, default 2) bounds the total, like `decodeSlots` in `inspect`. A load that cannot get a slot gets `429 LoadBusy`, not a queue.
-- TrueNAS's default memory limit is 1 GiB, so the defaults fit with room for normal traffic.
+Measured in the spike (§13):
+- iceberg-go's partitioned writer keeps **one open file per partition until the load ends** (no least-recently-used closing), and each open file holds a zstd encoder per column and one multipart part. Memory therefore grows with partitions × columns, not with file size.
+- The loader sets, **in memory only** (never committed): `write.parquet.row-group-limit` 65 536 rows, `write.parquet.compression-level` 1 when the codec is zstd, and 5 MiB multipart parts. The process sets a Go memory limit (`GOMEMLIMIT`).
+- With these, an 8M-row high-entropy CSV (664 MiB) peaked at ~150 MiB heap unpartitioned and ~225 MiB heap / ~400 MiB RSS with 11 partitions.
+- A load stops with a clear error past `load.maxPartitions` (default 32) distinct partitions, counted while reading.
+- A process-wide semaphore (`load.concurrency`) bounds the total, like `decodeSlots` in `inspect`. A load that cannot get a slot gets `429 LoadBusy`, not a queue. Default **2**, as decided (§12). Two partitioned loads take ~800 MiB RSS, which does not leave room in TrueNAS's 1 GiB limit, so the TrueNAS YAML raises the limit to 2 GiB when loading is turned on.
 
 ---
 
@@ -139,11 +141,11 @@ Browser ──multipart (plan JSON, file bytes)──▶ BFF handler
 2. **Validate the plan** against it: the plan carries `schema-id`; a mismatch means someone evolved the table since the preview → `409`, the browser reloads the mapping.
 3. **Data location**: `write.data.path` if set, else `<location>/data`. When `write.object-storage.enabled` is true, use Iceberg's hashed object-storage layout. Every key must be under the table location (the same `under()` check `inspect` uses for reads). File names: `<partition path>/<load-id>-<n>.parquet`, with `load-id` a random UUID, so files from one load are recognisable.
 4. **Parquet input only**: upload the file as `<data>/_staging/<load-id>.parquet` (S3 multipart), then read it back with ranged GETs. The staging object is deleted (or left to unreferenced-file removal, §7) after the commit.
-5. **Write data files**: Parquet v2 pages, `zstd` unless `write.parquet.compression-codec` says otherwise, Iceberg **field ids** in the Parquet schema, rolling to a new file at `write.target-file-size-bytes` (Iceberg default 512 MiB). Each file is one **S3 multipart upload** with 16 MiB parts. `aistor.Client.DoObject` takes the body as `[]byte` and hashes it for SigV4, so parts stay in memory one at a time, which fits the memory budget. Bucket default encryption applies; the BFF never sets encryption headers itself.
+5. **Write data files**: Parquet v2 pages, `zstd` unless `write.parquet.compression-codec` says otherwise, Iceberg **field ids** in the Parquet schema, rolling to a new file at `write.target-file-size-bytes` (Iceberg default 512 MiB). Each file is one **S3 multipart upload** with 5 MiB parts (§13). `aistor.Client.DoObject` takes the body as `[]byte` and hashes it for SigV4, so parts stay in memory one at a time, which fits the memory budget. Bucket default encryption applies; the BFF never sets encryption headers itself.
 6. **Metrics** per file: record count, file size, and per column value counts, null counts, NaN counts, lower/upper bounds, honouring `write.metadata.metrics.default` / `write.metadata.metrics.column.*` (Iceberg default `truncate(16)`).
 7. **Partitioning**: rows are routed by the table's default spec. Phase 1 supports identity and the time transforms (`year`, `month`, `day`, `hour`); `bucket` and `truncate` in Phase 2. Sort order is not applied in Phase 1; files are written with sort order id 0 (unsorted), which the spec allows.
 8. **Manifest**: one Avro manifest for the added files (status ADDED), written under `<location>/metadata/`. Then a **manifest list** with the previous snapshot's manifests plus the new one.
-9. **v3 row lineage**: the snapshot carries `first-row-id` = the table's `next-row-id` and `added-rows` = rows written; the new manifest list entry gets `first_row_id`; data files leave `first_row_id` null so they inherit it [verify that AIStor validates `first-row-id` like the Java REST catalog].
+9. **v3 row lineage**: the snapshot carries `first-row-id` = the table's `next-row-id` and `added-rows` = rows written; the new manifest list entry gets `first_row_id`; data files leave `first_row_id` null so they inherit it. iceberg-go does this, and recomputes it when it retries a conflict (§13) [verify that AIStor validates `first-row-id` like the Java REST catalog].
 10. **Commit** through `catalog.Deps.Upstream` (the same credentials, refresh and audit path as the proxy):
     - requirements: `assert-table-uuid`, `assert-current-schema-id`, `assert-default-spec-id`, `assert-ref-snapshot-id` (main, previous id or null);
     - updates: `add-snapshot` (operation `append`, summary with `added-data-files`, `added-records`, `added-files-size`, and `aistor-ui.load-id`), `set-snapshot-ref` main.
@@ -235,7 +237,7 @@ Configuration (`load.*`, all also `AISTOR_UI_LOAD_*`):
   - fuzz tests for the CSV reader and the Parquet footer checks.
 - **Round trip:** write data files and manifests, then read them back with arrow-go (data) and with `inspect` (manifests, metrics and partitions). `inspect` already turns the same Avro into the Files and Partitions tabs.
 - **Commit:** the generated commit body passes `validateCommit`. Conflict retry, and lost-response detection through `aistor-ui.load-id`, run against `aistortest`.
-- **`aistortest` fake:** extend it with S3 multipart upload (create, upload part, complete, abort) and with applying `add-snapshot`/`set-snapshot-ref` (it already serves manifests and commits). Tests check that an aborted load leaves no completed objects other than those listed in the failure report.
+- **`aistortest` fake:** it has S3 multipart upload (create, upload part, complete, abort), ranged reads and `add-snapshot` with v3 row-lineage checks (added for the spike). Tests check that an aborted load leaves no completed objects other than those listed in the failure report.
 - **Limits:** oversize body, gzip bomb, too many columns, slow client (idle timeout), cancel mid-stream, concurrency slot exhaustion (`429`).
 - **e2e (Playwright):** against the lab cluster, only with `uitest_*` tables in `edw1.scratch`:
   - create `uitest_load_csv` from a fixture CSV, check the Preview tab and the snapshot summary, append a second file, check the row count, drop the table;
@@ -264,9 +266,44 @@ The product owner accepted the proposals in this document:
 2. **Who may load data.** Anyone whose AIStor policy allows the writes, as for every other action in the UI. No UI-side allow-list.
 3. **Replace contents.** Yes, but not in the MVP: a "replace table contents" (overwrite snapshot) comes in Phase 2, behind the type-the-name confirmation used for drops. Phase 1 is append only.
 4. **Bad rows.** Fail the whole load by default. Skip-and-report is a Phase 2 option.
-5. **Memory on TrueNAS.** Keep `load.concurrency: 2` within the app's 1 GiB limit. The spike measures memory per load; if two loads do not fit, the YAML raises the limit when loading is on.
+5. **Memory on TrueNAS.** Keep `load.concurrency: 2` within the app's 1 GiB limit. The spike measures memory per load; if two loads do not fit, the YAML raises the limit when loading is on. *(Spike: they do not fit; the YAML raises it to 2 GiB, §5.)*
 6. **Permissions.** Still to be found in the Phase 0 spike on the lab cluster (only `uitest_*` tables in the scratch namespace). The result goes into policy examples like `docs/SERVING.md`.
 7. **Dependencies.** A larger binary is acceptable, so arrow-go (and iceberg-go if the spike passes) may be used.
+
+## 13. Phase 0 spike results (2026-12-06)
+
+Code: `backend/cmd/loadspike` on the branch `claude/load-spike` (not merged). It appends a CSV or Parquet file with iceberg-go's writer, sending every object and catalog request through `aistor.Client` with one user's STS credentials (`table.CatalogIO` and `io.WriteFileIO` adapters, ~450 lines).
+
+**Run against the local test server** (extended with multipart upload, ranged reads and `add-snapshot`):
+
+| Check | Result |
+|---|---|
+| v2 append, unpartitioned; second append | OK. 1 data file + manifest + manifest list per load; commit = `add-snapshot` + `set-snapshot-ref` with `assert-ref-snapshot-id` + `assert-table-uuid` |
+| v3 append, `month(ts)` partitions, two loads | OK. `first-row-id` 0 then 10 000, `next-row-id` 20 000; 11 files per load |
+| Read back with PyIceberg 0.12 / PyArrow 26 | Row counts, nulls, quoted commas, Iceberg field ids 1–6 in every file, bounds for every column, partition values and filtered scans all correct |
+| BFF validation | The commit bodies pass `validateCommit` unchanged |
+| Four concurrent appends to one table | All committed; conflicts retried by rewriting manifests only; row ids contiguous (0, 10, 300 010, 600 010, 900 010) |
+| Parquet input without field ids | Columns matched by name, rewritten with field ids, partitioned |
+| Bad value in row 250 001 | The load fails and leaves no objects. The error names neither line nor column, so Phase 1 needs its own CSV-to-Arrow reader for row-level errors |
+
+**Measurements** (Apple M-series, local test server):
+
+| Load | CSV | Time | Peak heap | Max RSS |
+|---|---|---|---|---|
+| 8M rows, unpartitioned, loader settings (§5 Memory budget) | 664 MiB | 5.3 s | 147 MiB | 226 MiB |
+| 8M rows, 11 partitions, loader settings | 664 MiB | 5.6 s | 225 MiB | 399 MiB |
+| 8M rows, 11 partitions, iceberg-go defaults | 664 MiB | 12.9 s | 407 MiB | 522 MiB |
+
+Binary (`linux/amd64`, `-s -w`): 26.9 MiB today; **54.6 MiB** with iceberg-go's writer; 46.9 MiB with arrow-go alone. The fallback (own manifest writer) would save only ~8 MiB, so iceberg-go is chosen.
+
+**Bug found:** `aistor.Client` signed object keys with the double URI encoding AWS uses for non-S3 services. S3 (and AIStor) sign the path as sent, so a key such as `data/ts_month=2026-05/…` would be refused. Partitioned data files always have such keys; today's reads never did. Fixed in this change, with a test, and the test server now checks S3 signatures the S3 way.
+
+**Still to run on the lab cluster** (it was not reachable from the development machine):
+1. one append each to a v2 and a v3 `uitest_*` table in `edw1.scratch`, read back with PyIceberg;
+2. a partitioned table, which exercises the signing fix on keys with `=`;
+3. whether AIStor checks `first-row-id` against `next-row-id` like the Java catalog (send one wrong value on purpose);
+4. the permissions a non-admin user needs (a user with only the policy from §8);
+5. AIStor's own `append` update, for comparison only.
 
 ---
 

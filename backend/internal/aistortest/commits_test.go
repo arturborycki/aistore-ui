@@ -199,3 +199,40 @@ func TestRemoveSnapshotsAndIdentifierFields(t *testing.T) {
 		t.Fatalf("optional identifier accepted")
 	}
 }
+
+func TestAddSnapshotRowLineage(t *testing.T) {
+	c := newTestCatalog(t)
+	if code, out := call(t, c, "POST", "/wh1/namespaces/ns/tables", `{"name":"t3","schema":{"type":"struct","fields":[{"id":1,"name":"id","type":"long","required":true}]},"properties":{"format-version":"3"}}`); code != 200 {
+		t.Fatalf("create: %d %v", code, out)
+	}
+	if md := mdOf(t, c, "t3"); mustNum(md["next-row-id"]) != 0 {
+		t.Fatalf("new v3 table: next-row-id %v", md["next-row-id"])
+	}
+	appendSnap := func(id, seq, first, added int) (int, map[string]any) {
+		snap := `{"snapshot-id":` + itoa(id) + `,"sequence-number":` + itoa(seq) + `,"timestamp-ms":1,"manifest-list":"s3://wh1/ns/t3/metadata/snap-` + itoa(id) + `.avro",` +
+			`"summary":{"operation":"append"},"schema-id":0,"first-row-id":` + itoa(first) + `,"added-rows":` + itoa(added) + `}`
+		return call(t, c, "POST", "/wh1/namespaces/ns/tables/t3", `{"requirements":[],"updates":[{"action":"add-snapshot","snapshot":`+snap+`},{"action":"set-snapshot-ref","ref-name":"main","type":"branch","snapshot-id":`+itoa(id)+`}]}`)
+	}
+	if code, out := appendSnap(11, 1, 0, 100); code != 200 {
+		t.Fatalf("first append: %d %v", code, out)
+	}
+	md := mdOf(t, c, "t3")
+	if mustNum(md["next-row-id"]) != 100 || mustNum(md["last-sequence-number"]) != 1 || mustNum(md["current-snapshot-id"]) != 11 {
+		t.Fatalf("after append: next-row-id %v seq %v current %v", md["next-row-id"], md["last-sequence-number"], md["current-snapshot-id"])
+	}
+	for name, args := range map[string][4]int{
+		"stale first-row-id": {12, 2, 0, 10},
+		"stale sequence":     {12, 1, 100, 10},
+		"duplicate snapshot": {11, 2, 100, 10},
+	} {
+		if code, _ := appendSnap(args[0], args[1], args[2], args[3]); code == 200 {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if code, out := appendSnap(12, 2, 100, 5); code != 200 {
+		t.Fatalf("second append: %d %v", code, out)
+	}
+	if md := mdOf(t, c, "t3"); mustNum(md["next-row-id"]) != 105 {
+		t.Fatalf("next-row-id %v", md["next-row-id"])
+	}
+}

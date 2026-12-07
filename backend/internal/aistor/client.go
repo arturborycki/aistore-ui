@@ -114,9 +114,13 @@ func (c *Client) Cluster() config.Cluster { return c.cfg }
 // with the same key and a wrong secret would be signed with the cached
 // correct key (and a wrong secret signed first would break the right one).
 // Deriving the key costs four HMACs.
+//
+// S3 signs the canonical URI as sent, with a single round of percent-encoding
+// (as the AWS SDK's S3 client does); other services, such as the catalog,
+// encode it twice unless disableDoubleEncoding is set.
 func (c *Client) sign(ctx context.Context, cred aws.Credentials, req *http.Request, payloadHash, service string) error {
 	signer := v4.NewSigner(func(o *v4.SignerOptions) {
-		o.DisableURIPathEscaping = c.disableURIEscaping
+		o.DisableURIPathEscaping = c.disableURIEscaping || service == S3SigningService
 	})
 	return signer.SignHTTP(ctx, cred, req, payloadHash, service, c.cfg.Region, c.now())
 }

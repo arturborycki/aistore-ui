@@ -222,6 +222,9 @@ func applyTableUpdates(md map[string]any, updates []any) error {
 				return bad("cannot change format version from %d to %d", cur, v)
 			}
 			md["format-version"] = v
+			if v >= 3 && md["next-row-id"] == nil {
+				md["next-row-id"] = int64(0)
+			}
 		case "add-schema":
 			s := obj(up["schema"])
 			if s == nil || s["type"] != "struct" {
@@ -303,6 +306,38 @@ func applyTableUpdates(md map[string]any, updates []any) error {
 				return bad("unknown sort order id %v", up["sort-order-id"])
 			}
 			md["default-sort-order-id"] = id
+		case "add-snapshot":
+			// As the Java catalog: a new id, a sequence number above the
+			// table's, and on v3 a first-row-id equal to next-row-id.
+			snap := obj(up["snapshot"])
+			if snap == nil || snap["snapshot-id"] == nil || snap["manifest-list"] == nil {
+				return bad("snapshot with snapshot-id and manifest-list is required")
+			}
+			if findSnapshot(md, snap["snapshot-id"]) != nil {
+				return bad("snapshot %v already exists", snap["snapshot-id"])
+			}
+			fv, _ := num(md["format-version"])
+			last, _ := num(md["last-sequence-number"])
+			seq, ok := num(snap["sequence-number"])
+			if fv >= 2 && (!ok || seq <= last) {
+				return bad("sequence number %v is not above the last sequence number %v", snap["sequence-number"], last)
+			}
+			if fv >= 3 {
+				next, _ := num(md["next-row-id"])
+				first, ok1 := num(snap["first-row-id"])
+				added, ok2 := num(snap["added-rows"])
+				if !ok1 || !ok2 {
+					return bad("v3 snapshots need first-row-id and added-rows")
+				}
+				if first != next {
+					return bad("first-row-id %v does not match next-row-id %v", first, next)
+				}
+				md["next-row-id"] = next + added
+			}
+			if seq > last {
+				md["last-sequence-number"] = seq
+			}
+			md["snapshots"] = append(arr(md["snapshots"]), snap)
 		case "set-snapshot-ref":
 			name, _ := up["ref-name"].(string)
 			if name == "" {
@@ -518,6 +553,9 @@ func createTable(wh string, ns []string, body map[string]any) (*tableState, erro
 		"properties": props, "current-snapshot-id": -1, "refs": map[string]any{}, "snapshots": []any{},
 		"snapshot-log": []any{}, "metadata-log": []any{},
 	}).(map[string]any)
+	if fv >= 3 {
+		md["next-row-id"] = int64(0)
+	}
 	t := &tableState{name: name, uuid: uuid, metadata: md, version: 1,
 		metaLoc: fmt.Sprintf("s3://%s/.aistor-tables/%s/%s/metadata/v1.metadata.json", wh, strings.Join(ns, "/"), name),
 		maint: map[string]map[string]any{
