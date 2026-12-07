@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { CircleCheck, CircleX, History } from 'lucide-react'
+import { CircleCheck, CircleX, History, TriangleAlert } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogBody, DialogContent, DialogFooter } from '@/components/ui/dialog'
@@ -9,14 +9,15 @@ import { ErrorState } from '@/components/ui/states'
 import { Checkbox } from '@/components/ui/switch'
 import { useToast } from '@/components/ui/toast'
 import { commitTableChange, listAllTables, loadTable } from '@/lib/catalog'
-import { upgradeFormatChange } from '@/lib/commits'
+import { POSITION_DELETES_IN_V3, preflightSummary, upgradeFormatChange, upgradePreflight, V3_COMPATIBILITY_NOTE } from '@/lib/commits'
 import { mapLimit } from '@/lib/limit'
 import { namespaceLabel, type Namespace } from '@/lib/namespace'
 import { invalidateCluster } from '@/features/warehouses/WarehouseDialogs'
 
 const TARGET = 3
 
-type Row = { name: string; version?: number; error?: string }
+/** `deletes`: the preflight finding (position deletes on a branch head), from snapshot summaries. */
+type Row = { name: string; version?: number; deletes?: string | null; error?: string }
 type Outcome = { ok: true } | { ok: false; error: string }
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
@@ -43,8 +44,9 @@ export function UpgradeTablesDialog({ cluster, wh, ns, open, onOpenChange }: { c
       const ids = await listAllTables(cluster, wh, ns)
       return mapLimit(ids, 6, async (id): Promise<Row> => {
         try {
+          // 'refs' keeps the branch heads, whose summaries the preflight reads.
           const r = await loadTable(cluster, wh, ns, id.name, 'refs')
-          return { name: id.name, version: r.metadata['format-version'] }
+          return { name: id.name, version: r.metadata['format-version'], deletes: preflightSummary(upgradePreflight(r.metadata, TARGET)) }
         } catch (e) {
           return { name: id.name, error: message(e) }
         }
@@ -53,6 +55,7 @@ export function UpgradeTablesDialog({ cluster, wh, ns, open, onOpenChange }: { c
   })
   const rows = useMemo(() => scan.data ?? [], [scan.data])
   const upgradable = rows.filter((r) => r.version != null && r.version < TARGET)
+  const withDeletes = upgradable.filter((r) => r.deletes).length
 
   useEffect(() => {
     if (open && scan.data) setSelected(new Set(scan.data.filter((r) => r.version != null && r.version < TARGET).map((r) => r.name)))
@@ -143,6 +146,12 @@ export function UpgradeTablesDialog({ cluster, wh, ns, open, onOpenChange }: { c
                       <Checkbox aria-label={`Upgrade ${r.name}`} checked={can && selected.has(r.name)} disabled={!can || running || done} onCheckedChange={(v) => toggle(r.name, v)} />
                       <span className="font-mono">{r.name}</span>
                       {r.version != null && <Badge tone={r.version >= TARGET ? 'success' : 'neutral'}>v{r.version}</Badge>}
+                      {r.deletes && can && !o && (
+                        <span className="flex min-w-0 items-center gap-1 text-warning" title={r.deletes}>
+                          <TriangleAlert className="size-3.5 shrink-0" />
+                          <span className="truncate">{r.deletes}</span>
+                        </span>
+                      )}
                       <span className="ml-auto flex min-w-0 items-center gap-1.5">
                         {r.error && <span className="truncate text-danger" title={r.error}>could not load: {r.error}</span>}
                         {o?.ok && (
@@ -161,9 +170,19 @@ export function UpgradeTablesDialog({ cluster, wh, ns, open, onOpenChange }: { c
                   )
                 })}
               </ul>
+              {withDeletes > 0 && (
+                <p className="flex items-start gap-2 rounded-[var(--radius-control)] border border-warning/40 px-3 py-2 text-[12.5px] text-warning">
+                  <TriangleAlert className="mt-0.5 size-4 shrink-0" />
+                  <span>
+                    {withDeletes} table{withDeletes === 1 ? ' has' : 's have'} position deletes (see the list). {POSITION_DELETES_IN_V3}
+                  </span>
+                </p>
+              )}
               <p className="flex items-start gap-2 rounded-[var(--radius-control)] bg-warning-subtle px-3 py-2 text-[12.5px] text-warning">
                 <History className="mt-0.5 size-4 shrink-0" />
-                Upgrading cannot be undone. Engines that only support v1 or v2 can no longer write these tables (and may not read them). Each table is upgraded on its own, so a failure leaves the others upgraded.
+                <span>
+                  Upgrading cannot be undone. {V3_COMPATIBILITY_NOTE} Each table is upgraded on its own, so a failure leaves the others upgraded.
+                </span>
               </p>
             </>
           )}

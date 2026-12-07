@@ -6,7 +6,8 @@
  */
 import type { Int64 } from './json'
 import type { NestedField, PartitionField, SortField, TableIdentifier, TableMetadata } from './iceberg'
-import { currentSchema, fieldNames, fieldsWithDefaults, transformLabel } from './iceberg'
+import { currentSchema, fieldNames, fieldsWithDefaults, summaryNumber, transformLabel } from './iceberg'
+import { formatNumber } from './format'
 
 export type Requirement = { type: string; [k: string]: unknown }
 export type Update = { action: string; [k: string]: unknown }
@@ -277,9 +278,58 @@ export function removeRefChange(md: TableMetadata, id: TableIdentifier, name: st
   }
 }
 
+/** Format upgrades the UI offers: v1 → v2, v1 → v3 and v2 → v3. */
+export function canUpgradeFormat(from: number, to: number): boolean {
+  return (from === 1 && (to === 2 || to === 3)) || (from === 2 && to === 3)
+}
+
 export function upgradeFormatChange(md: TableMetadata, id: TableIdentifier, version: number): TableChange {
   if (version <= md['format-version']) throw new Error('Format version can only be upgraded')
+  if (!canUpgradeFormat(md['format-version'], version)) throw new Error(`Upgrading from format v${md['format-version']} to v${version} is not supported`)
   return { identifier: id, kind: 'format', summary: `Upgrade format v${md['format-version']} → v${version}`, requirements: [uuidReq(md)], updates: [{ action: 'upgrade-format-version', 'format-version': version }] }
+}
+
+/** One-line caution shown before any upgrade to v3. */
+export const V3_COMPATIBILITY_NOTE =
+  'Before upgrading, check that AIStor and every engine that reads or writes these tables support Iceberg v3: engines limited to v2 can no longer write them and may fail to read them.'
+
+/** What the Iceberg spec requires of writers for position delete files that exist when a table becomes v3. */
+export const POSITION_DELETES_IN_V3 =
+  'Existing position delete files stay valid after the upgrade, but writers must not add new ones to a v3 table: they write deletion vectors and must merge the position deletes of a data file into its deletion vector when they create one. Position delete files that cover several data files stay until all their deletes are replaced by deletion vectors.'
+
+export interface UpgradePreflight {
+  /** branches whose head snapshot has position deletes, with the record count */
+  positionDeletes: { ref: string; records: number }[]
+  /** branches whose head has delete files of a kind the summary does not record */
+  unknownDeletes: string[]
+}
+
+/**
+ * Checks before upgrading a table to v3, from the snapshot summaries of its
+ * branch heads (so no manifest has to be read): a v1/v2 table's position
+ * deletes are all position delete files, which v3 treats specially.
+ */
+export function upgradePreflight(md: TableMetadata, target: number): UpgradePreflight {
+  const out: UpgradePreflight = { positionDeletes: [], unknownDeletes: [] }
+  if (target < 3 || md['format-version'] >= 3) return out
+  const branches = Object.entries(md.refs ?? {}).filter(([, r]) => r.type === 'branch')
+  const heads = branches.length ? branches.map(([name, r]) => [name, r['snapshot-id']] as const) : md['current-snapshot-id'] != null ? [['main', md['current-snapshot-id']] as const] : []
+  for (const [ref, sid] of heads) {
+    const snap = md.snapshots?.find((s) => String(s['snapshot-id']) === String(sid))
+    const pos = summaryNumber(snap, 'total-position-deletes')
+    if (pos != null && pos > 0) out.positionDeletes.push({ ref, records: pos })
+    else if (pos == null && (summaryNumber(snap, 'total-delete-files') ?? 0) > 0) out.unknownDeletes.push(ref)
+  }
+  return out
+}
+
+/** A one-line description of a preflight finding, or null when there is none. */
+export function preflightSummary(p: UpgradePreflight): string | null {
+  const parts = [
+    ...p.positionDeletes.map((x) => `${x.ref}: ${formatNumber(x.records)} position deletes`),
+    ...p.unknownDeletes.map((ref) => `${ref}: delete files of unrecorded kind`),
+  ]
+  return parts.length ? parts.join(' · ') : null
 }
 
 // ---------------------------------------------------------------- change sets

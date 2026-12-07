@@ -15,7 +15,10 @@ import {
   stageChange,
   toTransaction,
   transformsFor,
+  canUpgradeFormat,
+  preflightSummary,
   upgradeFormatChange,
+  upgradePreflight,
 } from './commits'
 import { canPromote, droppedIds, identifierCandidates, fieldFromIceberg, newField, toIcebergFields, validateFields } from './schemaModel'
 
@@ -146,9 +149,27 @@ describe('refs and snapshots', () => {
     expect(() => removeRefChange(md, id, 'main')).toThrow()
     expect(removeRefChange(md, id, 't1').updates[0]).toEqual({ action: 'remove-snapshot-ref', 'ref-name': 't1' })
   })
-  it('format can only go up', () => {
+  it('format can only go up, to v2 or v3', () => {
     expect(() => upgradeFormatChange(md, id, 2)).toThrow()
     expect(upgradeFormatChange(md, id, 3).updates[0]).toEqual({ action: 'upgrade-format-version', 'format-version': 3 })
+    expect(() => upgradeFormatChange(md, id, 4)).toThrow(/v2 to v4 is not supported/)
+    expect(upgradeFormatChange({ ...md, 'format-version': 1 }, id, 3).summary).toBe('Upgrade format v1 → v3')
+    expect([canUpgradeFormat(1, 2), canUpgradeFormat(1, 3), canUpgradeFormat(2, 3), canUpgradeFormat(3, 4), canUpgradeFormat(3, 2)]).toEqual([true, true, true, false, false])
+  })
+  it('preflights a v3 upgrade from the branch heads\' snapshot summaries', () => {
+    const snaps = (summaries: Record<string, Record<string, string>>) =>
+      Object.entries(summaries).map(([sid, summary]) => ({ 'snapshot-id': sid, 'timestamp-ms': 0, summary: { operation: 'delete', ...summary } }))
+    const t = {
+      ...md,
+      refs: { main: { 'snapshot-id': '1', type: 'branch' }, audit: { 'snapshot-id': '2', type: 'branch' }, old: { 'snapshot-id': '3', type: 'tag' }, legacy: { 'snapshot-id': '4', type: 'branch' } },
+      snapshots: snaps({ 1: { 'total-position-deletes': '1200' }, 2: { 'total-position-deletes': '0', 'total-delete-files': '0' }, 3: { 'total-position-deletes': '9' }, 4: { 'total-delete-files': '2' } }),
+    } as unknown as TableMetadata
+    const p = upgradePreflight(t, 3)
+    // Tags are not written to, so only branches count.
+    expect(p).toEqual({ positionDeletes: [{ ref: 'main', records: 1200 }], unknownDeletes: ['legacy'] })
+    expect(preflightSummary(p)).toBe('main: 1,200 position deletes · legacy: delete files of unrecorded kind')
+    expect(upgradePreflight(t, 2)).toEqual({ positionDeletes: [], unknownDeletes: [] })
+    expect(preflightSummary(upgradePreflight({ ...t, 'format-version': 3 }, 3))).toBeNull()
   })
 })
 
