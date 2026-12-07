@@ -41,13 +41,24 @@ _Last updated: 2026-12-07._
     on AIStor's schedule. Not yet tried against the user's AIStor.
   - #56: `docs/DATA_LOADING.md`, design for CSV/Parquet loading in the BFF.
     The user accepted all proposals (§12).
-  - #60 and this PR: Phase 0 spike done (§13). iceberg-go v0.8.0 chosen;
+  - #60 and #61: Phase 0 spike done (§13). iceberg-go v0.8.0 chosen;
     S3 signing fix for keys with `=` (in Unreleased); test server supports
     writes. Lab cluster: v2/v3/partitioned appends OK, `first-row-id`
     validated (bad value → generic 500), AIStor `append` update unusable,
     load permissions in §8. Spike program on branch `claude/load-spike`
     (not for merge). Lab user `uitest-loader` (policy `uitest-loader`,
     secret in git-ignored `deploy/local/uitest-loader.env`).
+  - #62: Iceberg v3 gaps: deletion vectors in the Files tab (delete size
+    bug fixed), row lineage display, snapshot delete counters, v3 upgrade
+    preflight, schema evolution blocked on tables with default values.
+  - #63: Ossie re-pinned to apache/ossie 66438e7 (0.2.0.dev0 abandoned
+    upstream, now legacy); display_name/extended_metadata; conversion
+    warnings; stricter validation; `ossie-conformance` CI job. Open:
+    nested struct leaves are generated as `a.b`, which OSSIE_SQL_2026
+    cannot express (CI skips that field).
+  - #64: **Data loading Phase 1** (off by default, `load.enabled`): create
+    from CSV/Parquet and append, checked on the lab cluster as the limited
+    user `uitest-loader`. Differences from the design in DATA_LOADING.md §14.
   - Lab access from this Mac needs macOS Local Network permission for the
     terminal app (Swarm); without it non-Apple binaries get "no route to
     host" while `curl` works.
@@ -137,9 +148,11 @@ _Last updated: 2026-12-07._
 1. **The user upgrades the TrueNAS app to 0.3.1** (they run 0.3.0 since
    2026-12-04). Then try a v3 table with the new types, the namespace
    upgrade, and "Run now" on the user's AIStor.
-2. **Data loading, Phase 1** (`docs/DATA_LOADING.md` §11): own CSV-to-Arrow
-   reader (line/column errors), `load.maxPartitions`, 500-on-commit check
-   by load id (§7). Lab writes only to `uitest_*` tables in `edw1.scratch`.
+2. **Data loading follow-ups:** release it (needs the user's OK); a
+   Phase 1 browser walk on the lab cluster (e2e-live-write); then Phase 2
+   (NDJSON, bucket/truncate partitions, new columns, skip bad rows,
+   replace contents). Watch iceberg-go for a first_row_id setter to drop
+   the reflection in `assignRowIDs`.
 3. **Watch for the Renovate PR on truenas/apps** bumping
    `iceberg-catalog-ui` to 0.3.x, then refresh `deploy/truenas-catalog/`.
    Optional: our own PR adding a serving toggle to the catalog form.
