@@ -1,0 +1,180 @@
+// Package source turns an uploaded CSV or Parquet file into Arrow record
+// batches shaped like an Iceberg table schema (docs/DATA_LOADING.md §4).
+//
+// It knows nothing about AIStor, HTTP or Iceberg metadata files: the load
+// package (one level up) owns the request, the writer and the commit. This
+// file is the contract between the two; the function bodies are filled in
+// by the source implementation.
+package source
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+
+	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/memory"
+	"github.com/apache/iceberg-go"
+)
+
+// Format of an uploaded file.
+type Format string
+
+const (
+	CSV     Format = "csv"
+	Parquet Format = "parquet"
+)
+
+// CSVOptions are the user's CSV settings (§3.1 step 4, §4.1). Zero values
+// mean the defaults: delimiter ",", quote `"`, header true, null markers
+// "" and `\N`, no trimming, ISO dates and timestamps.
+type CSVOptions struct {
+	Delimiter       string   `json:"delimiter,omitempty"`
+	Quote           string   `json:"quote,omitempty"`
+	Escape          string   `json:"escape,omitempty"`
+	Header          *bool    `json:"header,omitempty"`
+	NullMarkers     []string `json:"nullMarkers,omitempty"`
+	TrimSpace       bool     `json:"trimSpace,omitempty"`
+	DateFormat      string   `json:"dateFormat,omitempty"`      // Go layout; empty = ISO 8601
+	TimestampFormat string   `json:"timestampFormat,omitempty"` // Go layout; empty = ISO 8601
+}
+
+// Options for reading one file.
+type Options struct {
+	Format Format     `json:"format"`
+	CSV    CSVOptions `json:"csv"`
+	// FormatVersion of the target table (1, 2 or 3); decides whether
+	// nanosecond timestamps and `unknown` may be inferred or written.
+	FormatVersion int `json:"formatVersion"`
+}
+
+// Limits bound what a file may cost before anything is allocated (§8).
+type Limits struct {
+	MaxColumns     int   // load.maxColumns, default 1000
+	MaxFieldBytes  int   // one CSV field, default 1 MiB
+	MaxInflated    int64 // gzip: decompressed bytes allowed in total
+	MaxNestedDepth int   // Parquet, default 32
+}
+
+// RowError is one rejected value. Line is 1-based in the (decompressed)
+// file, counting the header; Row is 1-based among data rows. Column is the
+// file column name ("" when the whole line is bad).
+type RowError struct {
+	Line    int64  `json:"line,omitempty"`
+	Row     int64  `json:"row,omitempty"`
+	Column  string `json:"column,omitempty"`
+	Message string `json:"message"`
+}
+
+// RowErrors is returned (wrapped or not) by a reader when values cannot be
+// converted. It holds at most MaxRowErrors entries; the load fails (§12.4).
+type RowErrors struct {
+	Errors []RowError
+}
+
+// MaxRowErrors is how many row errors are collected before a reader stops.
+const MaxRowErrors = 20
+
+func (e *RowErrors) Error() string {
+	if len(e.Errors) == 0 {
+		return "row errors"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d row error(s); first: ", len(e.Errors))
+	f := e.Errors[0]
+	if f.Line > 0 {
+		fmt.Fprintf(&b, "line %d ", f.Line)
+	}
+	if f.Column != "" {
+		fmt.Fprintf(&b, "column %q ", f.Column)
+	}
+	b.WriteString(f.Message)
+	return b.String()
+}
+
+// ErrLimit marks a violated limit (too many columns, field too large,
+// gzip bomb, bad Parquet footer sizes...). Wrap it with details.
+var ErrLimit = errors.New("limit exceeded")
+
+// ErrFormat marks input that is not the declared format (not UTF-8, no PAR1
+// magic, broken footer...). Wrap it with details.
+var ErrFormat = errors.New("invalid file")
+
+// Warning is a non-fatal note shown to the user, e.g. "column `amount`: 3 of
+// 1000 sampled values are not numbers; typed as string".
+type Warning struct {
+	Column  string `json:"column,omitempty"`
+	Message string `json:"message"`
+	// Blocking marks a problem that prevents the load (CheckMapping only).
+	Blocking bool `json:"blocking,omitempty"`
+}
+
+// Preview is what a sample tells about a file (§3.1 step 3).
+type Preview struct {
+	// Schema is the inferred Iceberg schema, field ids 1..n, all optional.
+	Schema *iceberg.Schema
+	// Columns are the file's column names in file order (CSV header or
+	// generated col_1.., Parquet top-level fields).
+	Columns []string
+	// Rows are up to 50 sample rows as strings (CSV: as written; Parquet:
+	// empty, the footer has no rows). nil marks a null.
+	Rows [][]*string
+	// RowCount is known for Parquet (from the footer), -1 for CSV.
+	RowCount int64
+	Warnings []Warning
+}
+
+// Infer reads a sample: the first bytes of a CSV file (possibly gzip, the
+// sample may end mid-line; drop the partial last line), or for Parquet the
+// footer bytes (the file's last N bytes, ending with the 4-byte length and
+// "PAR1"; fileSize is the whole file's size).
+func Infer(ctx context.Context, opts Options, sample []byte, fileSize int64, lim Limits) (*Preview, error) {
+	return nil, errors.ErrUnsupported
+}
+
+// ColumnMapping maps one top-level table column to a file column.
+// File == "" means "no file column": the value is null (an error when the
+// table column is required).
+type ColumnMapping struct {
+	Table string `json:"table"`
+	File  string `json:"file"`
+}
+
+// Input is a file to read. CSV is read sequentially from Reader (gzip
+// detected by magic bytes). Parquet needs random access: ReaderAt + Size.
+type Input struct {
+	Reader   io.Reader
+	ReaderAt io.ReaderAt
+	Size     int64
+}
+
+// Open returns a reader of record batches whose Arrow schema is the one
+// iceberg-go expects for target (table.SchemaToArrowSchema(target, nil,
+// true, false)), so the batches can be passed to iceberg-go's append. Every
+// target column appears; mapping says where its values come from. Values
+// are converted per the coercion rules of §3.2/§4 (safe widenings, string
+// to date/timestamp with the chosen format, exact decimals); a value that
+// cannot be converted is a RowError. Next() stops with the error (a
+// *RowErrors, ErrLimit or ErrFormat, possibly wrapped) available from
+// Err(). batchRows bounds rows per batch (0 = 8192).
+func Open(ctx context.Context, opts Options, in Input, target *iceberg.Schema, mapping []ColumnMapping, mem memory.Allocator, lim Limits, batchRows int) (array.RecordReader, error) {
+	return nil, errors.ErrUnsupported
+}
+
+// CheckMapping reports problems with a mapping before any data is read
+// (§3.2 step 2): unknown columns, required table columns without a file
+// column, impossible conversions. fileTypes are the file's inferred or
+// declared column types (from Preview.Schema). It returns nil when the
+// mapping is usable; the messages are user-facing, and Blocking ones stop
+// the load.
+func CheckMapping(target *iceberg.Schema, fileTypes *iceberg.Schema, mapping []ColumnMapping, formatVersion int) []Warning {
+	return nil
+}
+
+// DefaultMapping matches file columns to table columns by name,
+// case-insensitively.
+func DefaultMapping(target *iceberg.Schema, fileColumns []string) []ColumnMapping {
+	return nil
+}
