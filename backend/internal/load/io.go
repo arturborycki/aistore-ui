@@ -272,6 +272,13 @@ func (o *objectIO) notePartition(name string) error {
 	return nil
 }
 
+// tooManyPartitions reports whether the load went past maxPartitions.
+func (o *objectIO) tooManyPartitions() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.overLimit
+}
+
 func (o *objectIO) forget(name string) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
