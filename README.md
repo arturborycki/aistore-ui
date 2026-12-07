@@ -47,7 +47,7 @@ Semantic models describe the data in business terms: dataset and field descripti
 
 ![Building a semantic model from a table: dataset details, relationships, catalog sync and table maintenance (2× speed)](docs/media/semantic-models-demo.gif)
 
-- **Built from the catalog.** Pick tables and each one becomes a dataset: columns become fields (struct leaves as `shipping.city`), types map to Ossie datatypes, column docs become descriptions, and the row key becomes the primary key.
+- **Built from the catalog.** Pick tables and each one becomes a dataset: columns become fields (struct leaves as a DuckDB expression `shipping.city`, since portable Ossie SQL has no nested access), types map to Ossie datatypes, column docs become descriptions, and the row key becomes the primary key.
 - **Where to edit them:**
   - a namespace's **Semantic models** tab;
   - the model editor: overview, datasets, relationships with join suggestions and a diagram, metrics with `dataset.field` autocomplete, YAML, history, catalog sync;

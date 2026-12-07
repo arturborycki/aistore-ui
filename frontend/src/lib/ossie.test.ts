@@ -110,6 +110,10 @@ describe('cascading edits', () => {
     expect(otherDialects(portable)).toHaveLength(1)
     expect(withOtherDialects(portable, [])).toEqual({ sql: 's' })
     expect(allExpressions(portable)).toEqual(['s', 'a'])
+    // A struct leaf has no portable sql, only DuckDB's; the editor edits that.
+    const leaf = { nonportable_dialects: [{ dialect: 'DUCKDB', expression: 'shipping.city' }] }
+    expect(sqlOf(leaf)).toBe('shipping.city')
+    expect(withSql(leaf, 'shipping.town')).toEqual({ nonportable_dialects: [{ dialect: 'DUCKDB', expression: 'shipping.town' }] })
   })
 
   it('keeps other dialects when editing SQL and applies is_time defaults', () => {

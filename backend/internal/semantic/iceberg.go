@@ -204,9 +204,23 @@ func FieldFromColumn(c Column) Field {
 	if c.Nested {
 		dt = "Opaque"
 	}
-	f := Field{Name: FieldName(c.Path), Expression: Simple(columnExpr(c.Path)), Datatype: dt, Description: c.Doc}
+	f := Field{Name: FieldName(c.Path), Expression: ColumnExpression(c.Path), Datatype: dt, Description: c.Doc}
 	f.SetExt(FieldExt{FieldID: c.ID, IcebergType: c.Type})
 	return f
+}
+
+// nestedDialect is the dialect of a struct leaf's expression. OSSIE_SQL_2026
+// has no nested access (a dotted name means dataset.field or source.column),
+// so a leaf such as shipping.city gets no portable sql, only this dialect.
+const nestedDialect = "DUCKDB"
+
+// ColumnExpression is the expression of a field that is just the column at
+// path: portable for a top-level column, DuckDB-only for a struct leaf.
+func ColumnExpression(path string) Expression {
+	if strings.Contains(path, ".") {
+		return Expression{Dialects: []DialectExpression{{Dialect: nestedDialect, Expression: columnExpr(path)}}}
+	}
+	return Simple(columnExpr(path))
 }
 
 func columnExpr(path string) string {

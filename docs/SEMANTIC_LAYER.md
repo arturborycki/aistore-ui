@@ -131,7 +131,7 @@ semantic:
 | `timestamptz`, `timestamptz_ns` | `DateTimeTz` | true |
 | `string`, `uuid` | `String` | — |
 | `binary`, `fixed[n]`, `variant`, `geometry`, `geography`, `unknown` | `Opaque` | — |
-| `struct` | not a field itself; each primitive leaf becomes a field, with a dotted expression `shipping.city` | — |
+| `struct` | not a field itself; each primitive leaf becomes a field `shipping_city` whose expression is only a `DUCKDB` dialect entry, `shipping.city`. OSSIE_SQL_2026 has no nested access (a dotted name there means `dataset.field` or `source.column`), so the leaf has no portable `sql`. Renaming the column keeps it that way | — |
 | `list`, `map` | `Opaque` field (whole value); users may add derived fields such as `cardinality(items)` | — |
 
 The exact precision (for example `decimal(12,2)`) is kept in the field's
@@ -177,7 +177,7 @@ datasets:
         nonportable_extensions:
           - { vendor_name: AISTOR_CATALOG, data: { fieldId: 3, icebergType: timestamptz } }
       - name: shipping_country
-        expression: { sql: shipping.country }
+        expression: { nonportable_dialects: [{ dialect: DUCKDB, expression: shipping.country }] }
         datatype: String
         label: filter
         ai_context: { synonyms: [destination country] }

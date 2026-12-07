@@ -167,7 +167,7 @@ func ApplyFixes(m *Model, res []Resolution, items []DriftItem, ids []string, sou
 			if f := d.Field(it.Field); f != nil {
 				if x, ok := f.Ext(); ok {
 					if col := t.ByID(x.FieldID); col != nil {
-						f.Expression = rewriteSQL(f.Expression, columnExpr(col.Path))
+						f.Expression = rewriteSQL(f.Expression, col.Path)
 					}
 				}
 			}
@@ -238,16 +238,29 @@ func ApplyFixes(m *Model, res []Resolution, items []DriftItem, ids []string, sou
 	return c
 }
 
-func rewriteSQL(e Expression, expr string) Expression {
+// rewriteSQL points a column field's SQL expressions at the column's new
+// path. A struct leaf cannot be portable, so a portable expression of a
+// nested path becomes a DuckDB one.
+func rewriteSQL(e Expression, path string) Expression {
+	expr := columnExpr(path)
+	nested := strings.Contains(path, ".")
 	out := Expression{}
-	if e.Portable != "" {
+	if e.Portable != "" && !nested {
 		out.Portable = expr
 	}
+	hasNested := false
 	for _, d := range e.Dialects {
 		if sqlDialects[d.Dialect] {
+			if nested && d.Dialect == portableDialect {
+				continue
+			}
 			d.Expression = expr
 		}
+		hasNested = hasNested || d.Dialect == nestedDialect
 		out.Dialects = append(out.Dialects, d)
+	}
+	if nested && !hasNested {
+		out.Dialects = append(out.Dialects, DialectExpression{Dialect: nestedDialect, Expression: expr})
 	}
 	return out
 }

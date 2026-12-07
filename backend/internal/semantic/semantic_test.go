@@ -186,8 +186,9 @@ func TestGenerateAndValidate(t *testing.T) {
 	if strings.Join(names, " ") != "order_id:Integer customer_id:Integer ts:DateTimeTz amount:Decimal shipping_city:String tags:Opaque" {
 		t.Fatalf("fields: %v", names)
 	}
-	if e := d.Field("shipping_city").Expression.Portable; e != "shipping.city" {
-		t.Fatalf("struct leaf expression: %s", e)
+	// OSSIE_SQL_2026 has no nested access: a struct leaf has no portable sql, only DuckDB's.
+	if e := d.Field("shipping_city").Expression; e.Portable != "" || len(e.Dialects) != 1 || e.Dialects[0] != (DialectExpression{Dialect: "DUCKDB", Expression: "shipping.city"}) {
+		t.Fatalf("struct leaf expression: %+v", e)
 	}
 	m.Relationships = []Relationship{{Name: "orders_customer", From: "orders", To: "customers", FromColumns: []string{"customer_id"}, ToColumns: []string{"customer_id"}}}
 	m.Metrics = []Metric{{Name: "revenue", Expression: Simple("SUM(orders.amount)"), Datatype: "Decimal"}}
