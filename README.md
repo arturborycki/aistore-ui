@@ -42,7 +42,7 @@ See [`docs/DESIGN.md`](docs/DESIGN.md) for the architecture and threat model, an
 
 ## Semantic models (Apache Ossie)
 
-Semantic models describe the data in business terms: dataset and field descriptions, synonyms, keys, relationships (joins), metrics (SQL) and instructions for AI agents. They are standard [Apache Ossie](https://github.com/apache/ossie) documents: `0.3.0.dev0` for new models, and `0.2.0.dev0` is still read and written.
+Semantic models describe the data in business terms: dataset and field descriptions, synonyms, keys, relationships (joins), metrics (SQL) and instructions for AI agents. They are standard [Apache Ossie](https://github.com/apache/ossie) documents: `0.3.0.dev0` for new models; the legacy `0.2.0.dev0` (abandoned upstream) is still read, upgraded and written.
 
 ![Building a semantic model from a table: dataset details, relationships, catalog sync and table maintenance (2× speed)](docs/media/semantic-models-demo.gif)
 
@@ -51,7 +51,7 @@ Semantic models describe the data in business terms: dataset and field descripti
   - a namespace's **Semantic models** tab;
   - the model editor: overview, datasets, relationships with join suggestions and a diagram, metrics with `dataset.field` autocomplete, YAML, history, catalog sync;
   - a table's **Semantics** tab.
-- **Ossie 0.3.0.dev0 and 0.2.0.dev0.** New models use 0.3.0.dev0 (`semantic.specVersion` changes that). A model keeps the version it has; "Upgrade to 0.3.0.dev0" on its Overview tab converts it. Relationship cardinality and dataset-scoped metrics are supported.
+- **Ossie 0.3.0.dev0 and 0.2.0.dev0.** New models use 0.3.0.dev0 (`semantic.specVersion` changes that). A model keeps the version it has; "Upgrade to 0.3.0.dev0" on its Overview tab converts it. Relationship cardinality, dataset-scoped metrics, and display names and extended metadata (grouping, hidden, default aggregation and time granularity, desired direction) of fields and metrics are supported.
 - **Validated.** Every edit is checked live against the official JSON Schema of the model's version, for structure (unique names, joins and metric references that exist), and against the catalog (columns and types).
 - **Stored as plain YAML objects** in a bucket (`s3://<bucket>/<warehouse>/<namespace…>/<model>.ossie.yaml`):
   - they are read and written with each user's own AIStor credentials, so PBAC on the bucket prefix decides who may read or edit;
@@ -63,7 +63,7 @@ Semantic models describe the data in business terms: dataset and field descripti
   - The schema evolution dialog warns when a column you change is used by a model.
 - **Served to tools and agents** (`semantic.serving`). The endpoints are read-only. Callers authenticate with an AIStor access key (HTTP Basic, `semantic.serving.accessKeys`) or an OIDC bearer token; either is exchanged for the caller's own AIStor credentials, as at sign-in. See [docs/SERVING.md](docs/SERVING.md), which includes a read-only policy for agent users.
   - `GET /ossie/v1/models`: index of models the caller may read.
-  - `GET /ossie/v1/models/{cluster}/{warehouse}/{namespace}/{model}`: YAML, or JSON with `?format=json` or `Accept: application/json`. `?spec=0.3.0.dev0` (or `0.2.0.dev0`) converts the model to that spec version. Supports ETag and `If-None-Match`. Namespace levels are joined with `%1F`.
+  - `GET /ossie/v1/models/{cluster}/{warehouse}/{namespace}/{model}`: YAML, or JSON with `?format=json` or `Accept: application/json`. `?spec=0.3.0.dev0` (or `0.2.0.dev0`) converts the model to that spec version; what the conversion leaves out is listed in the `Ossie-Conversion-Warnings` header. Supports ETag and `If-None-Match`. Namespace levels are joined with `%1F`.
   - `GET /ossie/v1/search?q=`: search names, synonyms and descriptions.
   - `GET /ossie/v1/schema`: the Ossie JSON Schema (public; `?version=0.2.0.dev0` for the older one).
   - `POST /ossie/mcp`: an MCP server (Streamable HTTP, JSON responses) with the read-only tools `list_models`, `get_model` and `search_semantics`. `/.well-known/oauth-protected-resource` tells MCP clients where to get tokens.
@@ -197,7 +197,7 @@ The server reads a YAML file (`-config`, or `AISTOR_UI_CONFIG`), or YAML held in
 | `clusters[]` | `id`, `name`, `endpoint`, `stsEndpoint`, `region`, `caFile`, `stsDuration` (at least 15m, the shortest AIStor STS grants; default 1h), `timeout` |
 | `limits` | `requestsPerMinute` (per session), `loginPerMinute` (per IP), `maxBodyBytes`, `previewMaxRows` (≤1000). With a Redis session store, the limits are shared by all replicas (fixed one-minute windows). If Redis is unreachable, requests are allowed rather than failed |
 | `semantic.enabled` / `bucket` | Apache Ossie semantic models stored in this bucket on each cluster (versioning recommended) |
-| `semantic.specVersion` | Ossie version of new models: `0.3.0.dev0` (default) or `0.2.0.dev0`. Existing models keep theirs |
+| `semantic.specVersion` | Ossie version of new models: `0.3.0.dev0` (default) or the legacy `0.2.0.dev0`. Existing models keep theirs |
 | `semantic.maxModelBytes` / `maxScan` | Largest model document (default 1 MiB); how many models a search, usage check or index reads (default 200) |
 | `semantic.catalogAliases` | Warehouse → catalog name that engines use, for dataset `source` values (default: the warehouse name) |
 | `semantic.serving` | `enabled`; `accessKeys` (accept AIStor access keys with HTTP Basic; needs an `https` public URL); `audiences` accepted in OIDC bearer tokens (default: the client ID); `requestsPerMinute` per caller (default 120). Needs `accessKeys` or `auth.oidc` |
