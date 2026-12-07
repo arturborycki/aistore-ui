@@ -223,6 +223,33 @@ export function flattenSchema(s: StructType): FlatField[] {
   return s.fields.flatMap((f) => flattenField(f, [], 0))
 }
 
+/**
+ * Dotted paths of the fields (nested ones included) that have an Iceberg v3
+ * `initial-default` or `write-default`, e.g. in a registered table.
+ */
+export function fieldsWithDefaults(s: StructType): string[] {
+  const out: string[] = []
+  const walkType = (t: IcebergType, path: string) => {
+    if (typeof t === 'string') return
+    if (t.type === 'struct') walkFields(t.fields, path)
+    else if (t.type === 'list') walkType(t.element, `${path}.element`)
+    else {
+      walkType(t.key, `${path}.key`)
+      walkType(t.value, `${path}.value`)
+    }
+  }
+  const walkFields = (fs: NestedField[], prefix: string) => {
+    for (const f of fs) {
+      const path = prefix ? `${prefix}.${f.name}` : f.name
+      // A null default is the same as none, so dropping it changes nothing.
+      if (f['initial-default'] != null || f['write-default'] != null) out.push(path)
+      walkType(f.type, path)
+    }
+  }
+  walkFields(s.fields, '')
+  return out
+}
+
 /** Maps field id → dotted column name for the given schema. */
 export function fieldNames(s: StructType): Map<number, string> {
   return new Map(flattenSchema(s).map((f) => [f.id, f.path.join('.')]))

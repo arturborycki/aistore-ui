@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { NestedField, TableMetadata } from './iceberg'
+import { fieldsWithDefaults, type NestedField, type TableMetadata } from './iceberg'
 import { stringifyJSON } from './json'
 import {
   assignPartitionFieldIds,
@@ -9,6 +9,7 @@ import {
   removeSnapshotsChange,
   rollbackChange,
   schemaChange,
+  schemaEvolutionBlocked,
   sortChange,
   specChange,
   stageChange,
@@ -60,6 +61,32 @@ describe('schema evolution', () => {
     expect(ch.requirements).toContainEqual({ type: 'assert-last-assigned-field-id', 'last-assigned-field-id': 3 })
     expect(ch.updates[0]).toMatchObject({ action: 'add-schema', 'last-column-id': 4, schema: { 'schema-id': 1, 'identifier-field-ids': [1] } })
     expect(ch.updates[1]).toEqual({ action: 'set-current-schema', 'schema-id': -1 })
+  })
+  it('refuses to evolve a schema that has default values, which would drop them', () => {
+    const withDefaults = {
+      ...md,
+      schemas: [
+        {
+          ...md.schemas[0],
+          fields: [
+            ...md.schemas[0].fields,
+            { id: 4, name: 'status', type: 'string', required: false, 'initial-default': 'new', 'write-default': 'new' },
+            { id: 5, name: 'addr', required: false, type: { type: 'struct', fields: [{ id: 6, name: 'country', type: 'string', required: false, 'write-default': 'PL' }] } },
+            { id: 7, name: 'note', type: 'string', required: false, 'initial-default': null },
+          ],
+        },
+      ],
+    } as TableMetadata
+    // A null default is the same as none.
+    expect(fieldsWithDefaults(withDefaults.schemas[0])).toEqual(['status', 'addr.country'])
+    expect(schemaEvolutionBlocked(md)).toBeNull()
+    const why = schemaEvolutionBlocked(withDefaults)
+    expect(why).toMatch(/AIStor does not support column default values/)
+    expect(why).toContain('status, addr.country')
+    // The editor would rebuild the fields without their defaults; the commit is refused instead.
+    const { fields, lastId } = toIcebergFields(withDefaults.schemas[0].fields.map(fieldFromIceberg), 8)
+    expect(JSON.stringify(fields)).not.toContain('default')
+    expect(() => schemaChange(withDefaults, id, fields, lastId, 'rename')).toThrow(/would drop them/)
   })
   it('enforces evolution rules', () => {
     const bad = [

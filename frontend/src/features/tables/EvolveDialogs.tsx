@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useParams } from 'react-router'
-import { ArrowUpCircle, GitBranch, History, KeyRound, Tag } from 'lucide-react'
+import { ArrowUpCircle, GitBranch, History, KeyRound, Tag, TriangleAlert } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { Dialog, DialogBody, DialogContent, DialogFooter } from '@/components/ui/dialog'
 import { Field, Input, Label } from '@/components/ui/input'
 import { InlineError } from '@/components/ui/states'
@@ -15,6 +16,7 @@ import {
   removeSnapshotsChange,
   rollbackChange,
   schemaChange,
+  schemaEvolutionBlocked,
   sortChange,
   specChange,
   updateRefChange,
@@ -85,6 +87,8 @@ export function EvolveSchemaDialog({ md, id, commit, open, onOpenChange }: Base)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, cur])
 
+  // Defaults are not sent (AIStor rejects them), so a table that has some cannot be evolved here.
+  const defaultsBlock = schemaEvolutionBlocked(md)
   const kept = useMemo(() => withoutDropped(fields), [fields])
   const problems = validateFields(kept, { evolution: true, formatVersion: md['format-version'] })
   const built = useMemo(() => toIcebergFields(kept, md['last-column-id'] + 1), [kept, md])
@@ -121,6 +125,29 @@ export function EvolveSchemaDialog({ md, id, commit, open, onOpenChange }: Base)
     if (all.length || nothing) return null
     const parts = [...changes.map(describeChange), ...(orderChanged ? ['Reorder columns'] : []), ...(identsChanged ? [identSummary] : [])]
     return schemaChange(md, id, built.fields, built.lastId, `Schema: ${parts.join('; ')}`, idents)
+  }
+
+  if (defaultsBlock) {
+    return (
+      <Dialog open={open} onOpenChange={onOpenChange}>
+        <DialogContent title="Evolve schema">
+          <DialogBody>
+            <div role="alert" className="flex items-start gap-2 rounded-[var(--radius-card)] border border-warning/40 bg-warning-subtle px-3 py-2.5 text-[12.5px] text-warning">
+              <TriangleAlert className="mt-0.5 size-4 shrink-0" />
+              <div>
+                <p className="mb-0.5 font-medium">Schema evolution is not available for this table</p>
+                <p>{defaultsBlock}</p>
+              </div>
+            </div>
+          </DialogBody>
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => onOpenChange(false)}>
+              Close
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    )
   }
 
   return (

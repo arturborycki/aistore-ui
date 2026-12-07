@@ -6,7 +6,7 @@
  */
 import type { Int64 } from './json'
 import type { NestedField, PartitionField, SortField, TableIdentifier, TableMetadata } from './iceberg'
-import { currentSchema, fieldNames, transformLabel } from './iceberg'
+import { currentSchema, fieldNames, fieldsWithDefaults, transformLabel } from './iceberg'
 
 export type Requirement = { type: string; [k: string]: unknown }
 export type Update = { action: string; [k: string]: unknown }
@@ -38,8 +38,22 @@ export function propertiesChange(md: TableMetadata, id: TableIdentifier, updates
 
 // ---------------------------------------------------------------- schema
 
+/**
+ * Why the schema of this table cannot be evolved here, or null. AIStor does
+ * not support column default values (initial-default / write-default), and a
+ * new schema without them would silently drop the defaults the table has.
+ */
+export function schemaEvolutionBlocked(md: TableMetadata): string | null {
+  const cur = currentSchema(md)
+  const withDefaults = cur ? fieldsWithDefaults(cur) : []
+  if (!withDefaults.length) return null
+  return `The current schema has default values (${withDefaults.join(', ')}). AIStor does not support column default values, and evolving the schema here would drop them, so schema evolution is disabled for this table. Use an engine that supports Iceberg v3 defaults.`
+}
+
 /** `identifierIds` replaces the row-key fields; omitted, the current ones are kept. */
 export function schemaChange(md: TableMetadata, id: TableIdentifier, fields: NestedField[], lastColumnId: number, summary: string, identifierIds?: number[]): TableChange {
+  const blocked = schemaEvolutionBlocked(md)
+  if (blocked) throw new Error(blocked)
   const cur = currentSchema(md)
   const nextId = maxOf(md.schemas.map((s) => s['schema-id'])) + 1
   const schema: Record<string, unknown> = { type: 'struct', 'schema-id': nextId, fields }
