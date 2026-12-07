@@ -6,6 +6,13 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+### Fixed
+- Ossie models generated from tables with struct columns gave each leaf
+  the portable expression `shipping.city`, which Ossie's portable SQL
+  reads as "field `city` of dataset `shipping`", so upstream's validator
+  rejected them. Struct leaves now carry only a `DUCKDB` dialect
+  expression; renaming the column keeps it that way.
+
 ## [0.4.0] - 2026-12-07
 
 Loading CSV and Parquet files into tables (opt-in), Iceberg v3 deletion
