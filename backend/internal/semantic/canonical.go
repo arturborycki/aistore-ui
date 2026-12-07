@@ -92,6 +92,14 @@ func normalize(m *Model) *Model {
 			if f.Dimension != nil && f.Dimension.IsTime == nil {
 				f.Dimension = nil
 			}
+			if x := f.ExtendedMetadata; x != nil {
+				if len(x.GroupLabels) == 0 {
+					x.GroupLabels = nil
+				}
+				if x.DefaultAggregation == "" && x.DefaultTimeGranularity == "" && x.Hidden == nil && x.GroupLabels == nil {
+					f.ExtendedMetadata = nil
+				}
+			}
 		}
 		normMetrics(d.Metrics)
 		if len(d.Metrics) == 0 {
@@ -109,6 +117,14 @@ func normMetrics(ms []Metric) {
 	for i := range ms {
 		ms[i].AIContext = normAI(ms[i].AIContext)
 		ms[i].Expression = normExpr(ms[i].Expression)
+		if x := ms[i].ExtendedMetadata; x != nil {
+			if len(x.GroupLabels) == 0 {
+				x.GroupLabels = nil
+			}
+			if x.DesiredDirection == "" && x.Hidden == nil && x.GroupLabels == nil {
+				ms[i].ExtendedMetadata = nil
+			}
+		}
 	}
 }
 

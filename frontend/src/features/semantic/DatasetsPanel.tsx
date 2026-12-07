@@ -19,6 +19,7 @@ import {
   DATATYPES,
   datasetExt,
   fieldExt,
+  hasPresentation,
   isTime,
   metricsUsing,
   ossie,
@@ -39,6 +40,7 @@ import {
   type Problem,
 } from '@/lib/ossie'
 import { AIContextEditor } from './AIContextEditor'
+import { PresentationEditor } from './PresentationEditor'
 
 const cellInput =
   'h-7 w-full rounded-[var(--radius-control)] border border-border-control bg-transparent px-1.5 text-[12.5px] hover:border-muted focus:border-accent focus:outline-none'
@@ -132,6 +134,7 @@ function FieldRow({
           <input aria-label={`Description of ${f.name}`} value={f.description ?? ''} onChange={(e) => onChange({ ...f, description: e.target.value || undefined })} placeholder="What it means" className={cellInput} />
         </td>
         <td className="whitespace-nowrap px-1 text-right">
+          {f.extended_metadata?.hidden && <Badge className="mr-1">hidden</Badge>}
           {synonymsOf(f.ai_context).length > 0 && <Badge className="mr-1">{synonymsOf(f.ai_context).length} syn.</Badge>}
           <Tooltip content={usedBy.length ? `Used by ${usedBy.join(', ')}` : 'Remove field'}>
             <Button size="icon-sm" variant="ghost" aria-label={`Remove field ${f.name}`} onClick={onRemove}>
@@ -155,6 +158,15 @@ function FieldRow({
                 </div>
                 {x && <p className="text-[11.5px] text-subtle">Iceberg field ID {x.fieldId}; renames of the column are followed automatically.</p>}
                 {usedBy.length > 0 && <p className="text-[11.5px] text-muted">Used by metrics: {usedBy.join(', ')}</p>}
+                <PresentationEditor
+                  kind="field"
+                  subject={f.name}
+                  supported={hasPresentation(model)}
+                  displayName={f.display_name}
+                  onDisplayName={(v) => onChange({ ...f, display_name: v })}
+                  metadata={f.extended_metadata}
+                  onMetadata={(v) => onChange({ ...f, extended_metadata: v })}
+                />
               </div>
               <AIContextEditor subject={f.name} value={f.ai_context} onChange={(v) => onChange({ ...f, ai_context: v })} examples={false} />
             </div>

@@ -140,7 +140,7 @@ semantic: { enabled: true, bucket: models, serving: { enabled: true, requestsPer
 		t.Fatalf("0.2 model: %d %s", resp.StatusCode, b)
 	}
 	resp, b = call("GET", "/ossie/v1/models/dev/shop/sales/legacy?spec=0.3.0.dev0", alice, "", nil)
-	if resp.StatusCode != 200 || !strings.Contains(string(b), "version: 0.3.0.dev0") || !strings.Contains(string(b), "35a2ea37e0d8") {
+	if resp.StatusCode != 200 || !strings.Contains(string(b), "version: 0.3.0.dev0") || !strings.Contains(string(b), "66438e7743da") {
 		t.Fatalf("0.2 model as 0.3: %d %s", resp.StatusCode, b)
 	}
 	if r2, _ := call("GET", "/ossie/v1/models/dev/shop/sales/legacy?spec=0.3.0.dev0", alice, "", map[string]string{"If-None-Match": resp.Header.Get("ETag")}); r2.StatusCode != 304 {

@@ -69,7 +69,7 @@ func TestUpgradeTo03(t *testing.T) {
 	}
 	out, _ := MarshalYAML(up)
 	y := string(out)
-	for _, want := range []string{"version: 0.3.0.dev0", "nonportable_extensions:", "nonportable_dialects:", "fieldId: 1", "value: opaque text", "35a2ea37e0d8"} {
+	for _, want := range []string{"version: 0.3.0.dev0", "nonportable_extensions:", "nonportable_dialects:", "fieldId: 1", "value: opaque text", "66438e7743da"} {
 		if !strings.Contains(y, want) {
 			t.Errorf("0.3 output lacks %q:\n%s", want, y)
 		}
@@ -91,7 +91,7 @@ func TestUpgradeTo03(t *testing.T) {
 }
 
 func TestUpstreamExampleUpgrades(t *testing.T) {
-	raw, err := os.ReadFile("testdata/tpcds_semantic_model.yaml")
+	raw, err := os.ReadFile("testdata/tpcds_semantic_model-0.2.0.dev0.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}

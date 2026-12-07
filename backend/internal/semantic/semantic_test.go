@@ -2,6 +2,7 @@ package semantic
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -15,30 +16,63 @@ func mustParse(t *testing.T, doc string) *Model {
 	return m
 }
 
-func TestUpstreamExampleConforms(t *testing.T) {
-	raw, err := os.ReadFile("testdata/tpcds_semantic_model.yaml")
+// TestUpstreamExamples imports every semantic-model example of the pinned
+// upstream commit (testdata/upstream): each parses against the bundled
+// schema, has no validation errors, and round-trips through canonical YAML,
+// JSON and a 0.2.0.dev0 downgrade.
+func TestUpstreamExamples(t *testing.T) {
+	files, err := filepath.Glob("testdata/upstream/*")
+	if err != nil || len(files) < 5 {
+		t.Fatalf("upstream examples missing: %v %v", files, err)
+	}
+	for _, file := range files {
+		if filepath.Ext(file) != ".yaml" && filepath.Ext(file) != ".json" {
+			continue
+		}
+		t.Run(filepath.Base(file), func(t *testing.T) {
+			raw, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := mustParse(t, string(raw))
+			if m.Version != Version03 || len(m.Datasets) == 0 {
+				t.Fatalf("example not decoded: version %q, %d datasets", m.Version, len(m.Datasets))
+			}
+			for _, p := range Validate(m) {
+				if p.Severity == "error" {
+					t.Errorf("upstream example flagged: %+v", p)
+				}
+			}
+			// Canonical output is stable and re-parses to the same model.
+			a, _ := MarshalYAML(m)
+			b, _ := MarshalYAML(mustParse(t, string(a)))
+			if string(a) != string(b) {
+				t.Fatal("canonical YAML is not stable across a round trip")
+			}
+			j, _ := MarshalJSON(m)
+			c, _ := MarshalYAML(mustParse(t, string(j)))
+			if string(a) != string(c) {
+				t.Fatal("JSON and YAML forms differ")
+			}
+			// Served as 0.2.0.dev0, it is a valid legacy document.
+			down, _, err := Convert(m, Version02)
+			if err != nil {
+				return // e.g. a OneToMany relationship, which 0.2 cannot express
+			}
+			d, _ := MarshalYAML(down)
+			mustParse(t, string(d))
+		})
+	}
+}
+
+func TestUpstreamTPCDS(t *testing.T) {
+	raw, err := os.ReadFile("testdata/upstream/tpcds_semantic_model.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
 	m := mustParse(t, string(raw))
 	if len(m.Datasets) < 5 || len(m.Metrics) == 0 || len(m.Relationships) == 0 {
 		t.Fatalf("example not fully decoded: %d datasets, %d metrics", len(m.Datasets), len(m.Metrics))
-	}
-	for _, p := range Validate(m) {
-		if p.Severity == "error" {
-			t.Errorf("upstream example flagged: %+v", p)
-		}
-	}
-	// Canonical output is stable and re-parses to the same model.
-	a, _ := MarshalYAML(m)
-	b, _ := MarshalYAML(mustParse(t, string(a)))
-	if string(a) != string(b) {
-		t.Fatal("canonical YAML is not stable across a round trip")
-	}
-	j, _ := MarshalJSON(m)
-	c, _ := MarshalYAML(mustParse(t, string(j)))
-	if string(a) != string(c) {
-		t.Fatal("JSON and YAML forms differ")
 	}
 }
 

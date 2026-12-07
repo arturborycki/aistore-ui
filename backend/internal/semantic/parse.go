@@ -140,6 +140,9 @@ func unrepresentable(m *Model) []Problem {
 				ps = append(ps, errorAt(fmt.Sprintf("relationships[%d].cardinality", i), "cardinality needs spec %s; upgrade the model or remove it", Version03))
 			}
 		}
+		eachPresentation(m, func(path, prop string) {
+			ps = append(ps, errorAt(path+"."+prop, "%s needs spec %s; upgrade the model or remove it", prop, Version03))
+		})
 	}
 	return ps
 }

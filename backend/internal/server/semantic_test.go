@@ -221,10 +221,13 @@ func TestSemanticModelLifecycle(t *testing.T) {
 		t.Fatalf("after delete: %d %v", resp.StatusCode, out)
 	}
 
-	// Import an existing Ossie document (the upstream TPC-DS example).
-	raw, _ := json.Marshal(map[string]any{"name": "tpcds", "raw": tpcdsYAML(t)})
-	if resp, out := alice.do("POST", base, string(raw)); resp.StatusCode != 201 {
-		t.Fatalf("import: %d %v", resp.StatusCode, out)
+	// Import existing Ossie documents (the upstream TPC-DS example, current
+	// and as of 0.2.0.dev0).
+	for name, file := range map[string]string{"tpcds": "upstream/tpcds_semantic_model.yaml", "tpcds_legacy": "tpcds_semantic_model-0.2.0.dev0.yaml"} {
+		raw, _ := json.Marshal(map[string]any{"name": name, "raw": fixture(t, file)})
+		if resp, out := alice.do("POST", base, string(raw)); resp.StatusCode != 201 {
+			t.Fatalf("import %s: %d %v", file, resp.StatusCode, out)
+		}
 	}
 	bad2, _ := json.Marshal(map[string]any{"name": "broken", "raw": "version: \"0.2.0.dev0\"\nname: x\n"})
 	if resp, out := alice.do("POST", base, string(bad2)); resp.StatusCode != 422 || out["problems"] == nil {
@@ -254,8 +257,9 @@ func TestSemanticDisabledAndMissingBucket(t *testing.T) {
 	}
 }
 
-func tpcdsYAML(t *testing.T) string {
-	b, err := os.ReadFile("../semantic/testdata/tpcds_semantic_model.yaml")
+// fixture reads a file of the semantic package's testdata.
+func fixture(t *testing.T, name string) string {
+	b, err := os.ReadFile("../semantic/testdata/" + name)
 	if err != nil {
 		t.Fatal(err)
 	}

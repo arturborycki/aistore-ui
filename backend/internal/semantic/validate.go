@@ -9,7 +9,8 @@ import (
 // names, relationships and metrics that point at existing datasets and
 // fields, and consistent key definitions.
 func Validate(m *Model) []Problem {
-	var ps []Problem
+	// What a 0.2.0.dev0 document cannot hold (cardinality, display_name, …).
+	ps := unrepresentable(m)
 	dsNames := map[string]int{}
 	for i, d := range m.Datasets {
 		p := fmt.Sprintf("datasets[%d]", i)
@@ -71,9 +72,6 @@ func Validate(m *Model) []Problem {
 		}
 		if to == nil {
 			ps = append(ps, errorAt(p+".to", "no dataset named %q", r.To))
-		}
-		if r.Cardinality != "" && m.Version == Version02 {
-			ps = append(ps, errorAt(p+".cardinality", "cardinality needs spec %s; upgrade the model or remove it", Version03))
 		}
 		if len(r.FromColumns) != len(r.ToColumns) {
 			ps = append(ps, errorAt(p, "from_columns and to_columns must have the same number of columns (%d vs %d)", len(r.FromColumns), len(r.ToColumns)))

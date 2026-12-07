@@ -869,7 +869,19 @@ func matchText(q string, name string, extra ...string) (int, string, bool) {
 	return 0, "", false
 }
 
-// SearchModels finds names, synonyms and descriptions matching q.
+// matchNamed is matchText for an element that may also have a display_name,
+// which ranks like the name and is reported as the match.
+func matchNamed(q, name, display string, extra ...string) (int, string, bool) {
+	r, mt, ok := matchText(q, name, extra...)
+	if display != "" && (!ok || r > 0) {
+		if dr, _, dok := matchText(q, display); dok && (!ok || dr < r) {
+			return dr, display, true
+		}
+	}
+	return r, mt, ok
+}
+
+// SearchModels finds names, display names, synonyms and descriptions matching q.
 func SearchModels(models []scanned, q string, limit int) []SearchHit {
 	q = lower(strings.TrimSpace(q))
 	var hits []SearchHit
@@ -894,20 +906,20 @@ func SearchModels(models []scanned, q string, limit int) []SearchHit {
 			for _, f := range d.Fields {
 				h := base
 				h.Kind, h.Name, h.Dataset = "field", f.Name, d.Name
-				r, mt, ok := matchText(q, f.Name, append([]string{f.Description}, Synonyms(f.AIContext)...)...)
+				r, mt, ok := matchNamed(q, f.Name, f.DisplayName, append([]string{f.Description}, Synonyms(f.AIContext)...)...)
 				add(h, r, mt, ok)
 			}
 			for _, x := range d.Metrics {
 				h := base
 				h.Kind, h.Name, h.Dataset = "metric", x.Name, d.Name
-				r, mt, ok := matchText(q, x.Name, append([]string{x.Description}, Synonyms(x.AIContext)...)...)
+				r, mt, ok := matchNamed(q, x.Name, x.DisplayName, append([]string{x.Description}, Synonyms(x.AIContext)...)...)
 				add(h, r, mt, ok)
 			}
 		}
 		for _, x := range m.Metrics {
 			h := base
 			h.Kind, h.Name = "metric", x.Name
-			r, mt, ok := matchText(q, x.Name, append([]string{x.Description}, Synonyms(x.AIContext)...)...)
+			r, mt, ok := matchNamed(q, x.Name, x.DisplayName, append([]string{x.Description}, Synonyms(x.AIContext)...)...)
 			add(h, r, mt, ok)
 		}
 		for _, x := range m.Relationships {

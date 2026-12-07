@@ -23,16 +23,35 @@ const baseModel = (): OssieModel => ({
 afterEach(() => vi.restoreAllMocks())
 
 describe('MetricsPanel', () => {
-  function Harness() {
-    const [model, setModel] = useState(baseModel)
+  function Harness({ version = '0.3.0.dev0' }: { version?: string }) {
+    const [model, setModel] = useState(() => ({ ...baseModel(), version }))
     const [sel, setSel] = useState(0)
     return (
       <TooltipProvider>
         <MetricsPanel model={model} setDraft={setModel} problems={[]} selected={sel} onSelect={setSel} />
         <output aria-label="Metric names">{(model.metrics ?? []).map((m) => m.name).join(',')}</output>
+        <output aria-label="First metric">{JSON.stringify(model.metrics?.[0])}</output>
       </TooltipProvider>
     )
   }
+
+  it('edits display_name and extended_metadata', async () => {
+    render(<Harness />)
+    await userEvent.type(screen.getByLabelText('Display name'), 'Revenue')
+    await userEvent.selectOptions(screen.getByLabelText('Desired direction'), 'higher_is_better')
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Hide revenue from field lists' }))
+    const first = () => JSON.parse(screen.getByLabelText('First metric').textContent!)
+    expect(first()).toMatchObject({ display_name: 'Revenue', extended_metadata: { desired_direction: 'higher_is_better', hidden: true } })
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Hide revenue from field lists' }))
+    await userEvent.selectOptions(screen.getByLabelText('Desired direction'), '')
+    expect(first().extended_metadata).toBeUndefined()
+  })
+
+  it('disables the 0.3 presentation properties on a 0.2 model', () => {
+    render(<Harness version="0.2.0.dev0" />)
+    expect(screen.getByLabelText('Display name')).toBeDisabled()
+    expect(screen.getByLabelText('Desired direction')).toBeDisabled()
+  })
 
   it('shows the next metric’s name after a removal and does not rename it on blur', async () => {
     render(<Harness />)

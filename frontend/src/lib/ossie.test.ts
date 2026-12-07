@@ -17,9 +17,22 @@ import {
   suggestRelationships,
   withSql,
   withTime,
+  withMetadata,
   isTime,
+  type FieldMetadata,
+  type MetricMetadata,
   type OssieModel,
 } from './ossie'
+
+describe('withMetadata', () => {
+  it('drops unset keys and empty objects', () => {
+    expect(withMetadata(undefined, { hidden: true })).toEqual({ hidden: true })
+    expect(withMetadata<FieldMetadata>({ hidden: true }, { hidden: false })).toBeUndefined()
+    expect(withMetadata<FieldMetadata>({ group_labels: ['A'] }, { default_aggregation: 'sum' })).toEqual({ group_labels: ['A'], default_aggregation: 'sum' })
+    expect(withMetadata<MetricMetadata>({ group_labels: ['A'], desired_direction: 'neutral' }, { group_labels: [] })).toEqual({ desired_direction: 'neutral' })
+    expect(withMetadata<FieldMetadata>({ default_time_granularity: 'day' }, { default_time_granularity: undefined })).toBeUndefined()
+  })
+})
 
 const f = (name: string, datatype?: string) => ({ name, expression: { sql: name }, datatype }) as never
 
