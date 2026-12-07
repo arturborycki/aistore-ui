@@ -36,6 +36,12 @@ services:
       # docs/SERVING.md for a read-only agent user.
       # AISTOR_UI_SEMANTIC_SERVING_ENABLED: "true"
       # AISTOR_UI_SEMANTIC_SERVING_ACCESS_KEYS: "true"
+      # Loading CSV and Parquet files into tables from the browser. Off by
+      # default. Two loads at once need more than the 1G memory limit below:
+      # when you turn this on, also set the limit to 2G and uncomment GOMEMLIMIT.
+      AISTOR_UI_LOAD_ENABLED: "false"
+      # AISTOR_UI_LOAD_MAX_BYTES: "536870912"
+      # GOMEMLIMIT: "1800MiB"
       # Any other setting can be added as AISTOR_UI_<setting path>, for example
       # AISTOR_UI_SESSION_IDLE_TIMEOUT: "45m" (see the README's Configuration).
 

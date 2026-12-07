@@ -25,6 +25,7 @@ import (
 	"github.com/arturborycki/aistore-ui/backend/internal/catalog"
 	"github.com/arturborycki/aistore-ui/backend/internal/config"
 	"github.com/arturborycki/aistore-ui/backend/internal/inspect"
+	"github.com/arturborycki/aistore-ui/backend/internal/load"
 	"github.com/arturborycki/aistore-ui/backend/internal/semantic"
 	"github.com/arturborycki/aistore-ui/backend/internal/session"
 )
@@ -157,6 +158,7 @@ func (s *Server) Handler() http.Handler {
 				Log:             s.log,
 				Extra: func(r chi.Router, d *catalog.Deps) {
 					inspect.NewAPI(d).Mount(r)
+					load.New(d, s.cfg.Load, s.userKey).Mount(r)
 					if s.cfg.Semantic.Enabled {
 						semantic.NewAPI(s.cfg.Semantic, d, s.editorName).Mount(r)
 					}
@@ -318,6 +320,14 @@ func (s *Server) actor(r *http.Request) audit.Actor {
 		return audit.Actor{Subject: st.s.User.Subject, Username: st.s.User.Username, Method: st.s.User.Method}
 	}
 	return audit.Actor{}
+}
+
+// userKey identifies the caller for per-user limits.
+func (s *Server) userKey(r *http.Request) string {
+	if st := stateFrom(r); st != nil {
+		return st.s.User.Subject
+	}
+	return ""
 }
 
 // editorName identifies the caller on saved semantic model versions.
