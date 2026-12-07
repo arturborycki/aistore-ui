@@ -35,7 +35,7 @@ type CSVOptions struct {
 	Quote           string   `json:"quote,omitempty"`
 	Escape          string   `json:"escape,omitempty"`
 	Header          *bool    `json:"header,omitempty"`
-	NullMarkers     []string `json:"nullMarkers,omitempty"`
+	NullMarkers     []string `json:"nullMarkers"`
 	TrimSpace       bool     `json:"trimSpace,omitempty"`
 	DateFormat      string   `json:"dateFormat,omitempty"`      // Go layout; empty = ISO 8601
 	TimestampFormat string   `json:"timestampFormat,omitempty"` // Go layout; empty = ISO 8601
@@ -131,7 +131,14 @@ type Preview struct {
 // footer bytes (the file's last N bytes, ending with the 4-byte length and
 // "PAR1"; fileSize is the whole file's size).
 func Infer(ctx context.Context, opts Options, sample []byte, fileSize int64, lim Limits) (*Preview, error) {
-	return nil, errors.ErrUnsupported
+	lim = lim.withDefaults()
+	switch opts.Format {
+	case CSV:
+		return inferCSV(ctx, opts, sample, fileSize, lim)
+	case Parquet:
+		return inferParquet(ctx, opts, sample, fileSize, lim)
+	}
+	return nil, fmt.Errorf("%w: unknown format %q", ErrFormat, opts.Format)
 }
 
 // ColumnMapping maps one top-level table column to a file column.
@@ -160,7 +167,23 @@ type Input struct {
 // *RowErrors, ErrLimit or ErrFormat, possibly wrapped) available from
 // Err(). batchRows bounds rows per batch (0 = 8192).
 func Open(ctx context.Context, opts Options, in Input, target *iceberg.Schema, mapping []ColumnMapping, mem memory.Allocator, lim Limits, batchRows int) (array.RecordReader, error) {
-	return nil, errors.ErrUnsupported
+	lim = lim.withDefaults()
+	if mem == nil {
+		mem = memory.DefaultAllocator
+	}
+	if batchRows <= 0 {
+		batchRows = 8192
+	}
+	if target == nil {
+		return nil, fmt.Errorf("%w: no target schema", ErrMapping)
+	}
+	switch opts.Format {
+	case CSV:
+		return openCSV(ctx, opts, in, target, mapping, mem, lim, batchRows)
+	case Parquet:
+		return openParquet(ctx, opts, in, target, mapping, mem, lim, batchRows)
+	}
+	return nil, fmt.Errorf("%w: unknown format %q", ErrFormat, opts.Format)
 }
 
 // CheckMapping reports problems with a mapping before any data is read
@@ -170,11 +193,12 @@ func Open(ctx context.Context, opts Options, in Input, target *iceberg.Schema, m
 // mapping is usable; the messages are user-facing, and Blocking ones stop
 // the load.
 func CheckMapping(target *iceberg.Schema, fileTypes *iceberg.Schema, mapping []ColumnMapping, formatVersion int) []Warning {
-	return nil
+	_ = formatVersion // fileTypes were inferred for this version already
+	return checkMapping(target, fileTypes, nil, mapping)
 }
 
 // DefaultMapping matches file columns to table columns by name,
 // case-insensitively.
 func DefaultMapping(target *iceberg.Schema, fileColumns []string) []ColumnMapping {
-	return nil
+	return defaultMapping(target, fileColumns)
 }
