@@ -12,6 +12,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -156,7 +157,10 @@ func TestPartitionedIdentityAndMonth(t *testing.T) {
 	}
 
 	// Past load.maxPartitions the load stops, commits nothing and removes what it wrote.
+	// With one CPU, iceberg-go's partitioned writer used to drop the error and
+	// finish with the other partitions' files, so part of the file was committed.
 	e.h.Config.MaxPartitions = 5
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 	r = e.load("alice", "sales_by_month", planFor(0, source.CSV), []byte(csvRows(0, 600, 4)))
 	if r.status != 422 || r.errBody.Error.Type != "LoadRejected" || !strings.Contains(r.errBody.Error.Message, "5 partitions") {
 		t.Fatalf("too many partitions: %s", r)

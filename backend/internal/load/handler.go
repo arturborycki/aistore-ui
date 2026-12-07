@@ -16,6 +16,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -840,11 +841,12 @@ func replayed(s *table.Snapshot, loadID string) *Result {
 
 // retainedBatches yields the reader's batches, each retained for the
 // consumer (table.WriteRecords releases every batch it receives).
-func retainedBatches(rdr array.RecordReader) func(yield func(arrow.RecordBatch, error) bool) {
+func retainedBatches(rdr array.RecordReader, rowsRead *atomic.Int64) func(yield func(arrow.RecordBatch, error) bool) {
 	return func(yield func(arrow.RecordBatch, error) bool) {
 		for rdr.Next() {
 			rec := rdr.RecordBatch()
 			rec.Retain()
+			rowsRead.Add(rec.NumRows())
 			if !yield(rec, nil) {
 				return
 			}
@@ -916,8 +918,9 @@ func (j *job) write(ctx context.Context, tbl *table.Table, opts source.Options, 
 
 	var dfs []iceberg.DataFile
 	var rows, size int64
+	var rowsRead atomic.Int64
 	var werr error
-	for df, err := range table.WriteRecords(wctx, tbl, rdr.Schema(), retainedBatches(rdr),
+	for df, err := range table.WriteRecords(wctx, tbl, rdr.Schema(), retainedBatches(rdr, &rowsRead),
 		table.WithWriteUUID(loadUUID), table.WithParquetRowGroupLimit(rowGroupLimit)) {
 		if err != nil {
 			werr = err
@@ -927,13 +930,23 @@ func (j *job) write(ctx context.Context, tbl *table.Table, opts source.Options, 
 		rows += df.Count()
 		size += df.FileSizeBytes()
 	}
+	// iceberg-go's partitioned writer can drop the error of a file it could
+	// not create (the partition limit, for one), and finish with the other
+	// partitions' files. Never commit part of a file: check the limit and
+	// that every row read was written.
+	if werr == nil && j.io.tooManyPartitions() {
+		werr = errTooManyPartitions
+	}
+	if werr == nil && rdr.Err() == nil && rows != rowsRead.Load() {
+		werr = fmt.Errorf("the data files hold %d of the %d rows read", rows, rowsRead.Load())
+	}
 	if werr != nil {
 		cancelWrite()
 		// Prefer the reader's own error (row errors keep their details).
 		if rerr := rdr.Err(); rerr != nil {
 			werr = rerr
 		}
-		if j.io.overLimit {
+		if j.io.tooManyPartitions() {
 			werr = fmt.Errorf("%w: the file has rows for more than %d partitions", errTooManyPartitions, h.Config.MaxPartitions)
 		}
 		return nil, werr
