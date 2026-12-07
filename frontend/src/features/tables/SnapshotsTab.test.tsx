@@ -84,6 +84,18 @@ describe('SnapshotsTab', () => {
     expect(screen.getByText('none (written before v3)')).toBeInTheDocument()
   })
 
+  it('shows delete counters next to the record counters', () => {
+    const md = metadata(1)
+    md.snapshots![0].summary = { operation: 'delete', 'added-position-deletes': '5', 'added-delete-files': '2', 'added-dvs': '2' }
+    render(
+      <TooltipProvider>
+        <SnapshotsTab md={md} />
+      </TooltipProvider>,
+    )
+    expect(screen.getByText('+5 position deletes')).toBeInTheDocument()
+    expect(screen.getByText('2 delete files added (2 deletion vectors)')).toBeInTheDocument()
+  })
+
   it('hides row lineage on v2 tables', async () => {
     render(
       <TooltipProvider>

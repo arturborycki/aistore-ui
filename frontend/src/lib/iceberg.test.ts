@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { parseJSON, stringifyJSON } from './json'
-import { diffSchemas, flattenSchema, resolveView, snapshotTimeline, transformLabel, typeLabel, type Schema, type TableMetadata } from './iceberg'
+import { diffSchemas, flattenSchema, resolveView, snapshotDeleteCounters, snapshotTimeline, transformLabel, typeLabel, type Schema, type Snapshot, type TableMetadata } from './iceberg'
 import { diffLines } from './diff'
 import { tokenizeSql } from '@/components/ui/sql-view'
 
@@ -117,5 +117,25 @@ describe('field history', () => {
       1,
     )
     expect(h.map((e) => `${e.schemaId}:${e.kind}`)).toEqual(['0:added', '1:renamed', '1:type', '1:nullability', '1:doc', '2:dropped'])
+  })
+})
+
+describe('snapshot delete counters', () => {
+  const snap = (summary: Record<string, string>) => ({ 'snapshot-id': '1', 'timestamp-ms': 0, summary: { operation: 'delete', ...summary } }) as Snapshot
+  it('lists added and removed delete records and files, with deletion vectors', () => {
+    const v3 = snap({ 'added-position-deletes': '1200', 'added-delete-files': '3', 'added-dvs': '3', 'removed-delete-files': '1', 'removed-position-delete-files': '1', 'removed-position-deletes': '40' })
+    expect(snapshotDeleteCounters(v3).map((c) => [c.text, c.removed])).toEqual([
+      ['+1,200 position deletes', false],
+      ['−40 position deletes', true],
+      ['3 delete files added (3 deletion vectors)', false],
+      ['1 delete file removed', true],
+    ])
+  })
+  it('falls back to per-kind file counters and skips zeros', () => {
+    expect(snapshotDeleteCounters(snap({ 'added-equality-deletes': '7', 'added-equality-delete-files': '1', 'added-position-deletes': '0' })).map((c) => c.text)).toEqual([
+      '+7 equality deletes',
+      '1 delete file added',
+    ])
+    expect(snapshotDeleteCounters(snap({ 'added-records': '10' }))).toEqual([])
   })
 })

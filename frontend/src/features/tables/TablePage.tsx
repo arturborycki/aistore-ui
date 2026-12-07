@@ -107,6 +107,8 @@ function OverviewTab({ data, wh, view }: { data: LoadTableResult; wh: string; vi
                 { label: 'Records', value: formatNumber(summaryNumber(snap, 'total-records')) },
                 { label: 'Data files', value: formatNumber(summaryNumber(snap, 'total-data-files')) },
                 { label: 'Delete files', value: formatNumber(summaryNumber(snap, 'total-delete-files')) },
+                ...(summaryNumber(snap, 'total-position-deletes') ? [{ label: 'Position deletes', value: formatNumber(summaryNumber(snap, 'total-position-deletes')) }] : []),
+                ...(summaryNumber(snap, 'total-equality-deletes') ? [{ label: 'Equality deletes', value: formatNumber(summaryNumber(snap, 'total-equality-deletes')) }] : []),
                 { label: 'Size', value: formatBytes(summaryNumber(snap, 'total-files-size')) },
               ]}
             />

@@ -2,6 +2,7 @@
  * Apache Iceberg metadata types (REST catalog LoadTable / LoadView) and
  * pure helpers used by the table and view pages.
  */
+import { formatNumber } from './format'
 import type { Int64 } from './json'
 
 export type IcebergType = string | StructType | ListType | MapType
@@ -309,6 +310,35 @@ export function summaryNumber(s: Snapshot | undefined, key: string): number | un
   if (v == null) return undefined
   const n = Number(v)
   return Number.isFinite(n) ? n : undefined
+}
+
+const plural = (n: number, one: string, many = `${one}s`) => `${formatNumber(n)} ${n === 1 ? one : many}`
+
+/**
+ * Row-level delete counters of a snapshot summary, for display next to the
+ * record counters: delete records added or removed (position deletes include
+ * deletion vectors' rows, as engines write them) and delete files, with the
+ * deletion vectors among them. Zero and absent counters are left out.
+ */
+export function snapshotDeleteCounters(s: Snapshot): { key: string; text: string; removed: boolean }[] {
+  const n = (k: string) => summaryNumber(s, k) ?? 0
+  const out: { key: string; text: string; removed: boolean }[] = []
+  const records = (k: string, sign: string, what: string, removed: boolean) => {
+    if (n(k) > 0) out.push({ key: k, text: `${sign}${plural(n(k), what)}`, removed })
+  }
+  records('added-position-deletes', '+', 'position delete', false)
+  records('removed-position-deletes', '−', 'position delete', true)
+  records('added-equality-deletes', '+', 'equality delete', false)
+  records('removed-equality-deletes', '−', 'equality delete', true)
+  const files = (prefix: 'added' | 'removed') => {
+    const dvs = n(`${prefix}-dvs`)
+    // Older writers omit added-delete-files; fall back to its parts.
+    const total = n(`${prefix}-delete-files`) || n(`${prefix}-position-delete-files`) + n(`${prefix}-equality-delete-files`) + dvs
+    if (total > 0) out.push({ key: `${prefix}-delete-files`, text: `${plural(total, 'delete file')} ${prefix}${dvs > 0 ? ` (${plural(dvs, 'deletion vector')})` : ''}`, removed: prefix === 'removed' })
+  }
+  files('added')
+  files('removed')
+  return out
 }
 
 export function currentSnapshot(md: TableMetadata): Snapshot | undefined {

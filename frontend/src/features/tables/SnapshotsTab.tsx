@@ -11,7 +11,7 @@ import { Checkbox } from '@/components/ui/switch'
 import { Tooltip } from '@/components/ui/tooltip'
 import { cn } from '@/lib/cn'
 import { formatBytes, formatCompact, formatDateTime, formatNumber, formatRelative } from '@/lib/format'
-import { shortId, snapshotTimeline, summaryNumber, type SnapshotRef, type TableMetadata } from '@/lib/iceberg'
+import { shortId, snapshotDeleteCounters, snapshotTimeline, summaryNumber, type SnapshotRef, type TableMetadata } from '@/lib/iceberg'
 
 const opTone: Record<string, Tone> = { append: 'success', overwrite: 'warning', delete: 'danger', replace: 'info' }
 /** History entries rendered at a time; long histories grow on demand. */
@@ -301,6 +301,11 @@ export function SnapshotsTab({ md, actions }: { md: TableMetadata; actions?: Sna
                       {added != null && added > 0 && <span className="text-success">+{formatNumber(added)} records</span>}
                       {deleted != null && deleted > 0 && <span className="text-danger">−{formatNumber(deleted)} records</span>}
                       {files != null && <span>{formatNumber(files)} files added</span>}
+                      {snapshotDeleteCounters(s).map((c) => (
+                        <span key={c.key} className={c.removed ? undefined : 'text-warning'}>
+                          {c.text}
+                        </span>
+                      ))}
                       {summaryNumber(s, 'total-records') != null && <span>{formatNumber(summaryNumber(s, 'total-records'))} total</span>}
                       {summaryNumber(s, 'total-files-size') != null && <span>{formatBytes(summaryNumber(s, 'total-files-size'))}</span>}
                     </div>
