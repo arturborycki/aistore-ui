@@ -1,24 +1,32 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useNavigate, useParams } from 'react-router'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import { Code, Plus, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { EntityBadgeIcon } from '@/components/ui/entity-icon'
 import { Field, Input, Label } from '@/components/ui/input'
 import { JsonView } from '@/components/ui/json-view'
 import { Card, CardHeader, PageHeader } from '@/components/ui/layout'
+import { Skeleton } from '@/components/ui/skeleton'
 import { InlineError } from '@/components/ui/states'
 import { useToast } from '@/components/ui/toast'
+import { UnsavedChangesDialog, useUnsavedChanges } from '@/components/ui/unsaved-changes'
 import { createTable } from '@/lib/catalog'
 import { cn } from '@/lib/cn'
 import { assignPartitionFieldIds, type SpecFieldDraft } from '@/lib/commits'
+import { formatNumber } from '@/lib/format'
 import type { SortField } from '@/lib/iceberg'
+import { canLoad, describeLoadError, newLoadId, type LoadFormat, type PreviewResponse } from '@/lib/load'
 import { decodeNamespaceParam, namespaceLabel } from '@/lib/namespace'
 import { newField, toIcebergFields, validateFields } from '@/lib/schemaModel'
 import { paths } from '@/layout/paths'
 import { useCluster } from '@/layout/useCluster'
 import { validateDrafts } from '@/features/namespaces/PropertiesEditor'
 import { invalidateCluster } from '@/features/warehouses/WarehouseDialogs'
+import { LoadDataDialog } from '@/features/load/LoadDataDialog'
+import { CsvOptionsPanel, csvFormFor, DEFAULT_CSV, FilePicker, LoadFailurePanel, LoadProgress, Notice, resultSummary, SampleRows, toCsvOptions, WarningList, type CsvForm } from '@/features/load/LoadParts'
+import { createMapping, mergeInferred, type FileSchemaState } from '@/features/load/mapping'
+import { useLoadCapabilities, useLoadPreview, useLoadUpload } from '@/features/load/useLoad'
 import { PartitionFieldsEditor, partitionProblems, SortFieldsEditor, sourceColumns } from './LayoutEditors'
 import { SchemaEditor, type DraftField } from './SchemaEditor'
 
@@ -34,11 +42,25 @@ function initialFields(): DraftField[] {
   return [id, newField('created_at', { kind: 'primitive', name: 'timestamptz' }), newField('payload', { kind: 'primitive', name: 'string' })]
 }
 
+/** A table name suggested by a file name: orders-2026.csv.gz → orders_2026. */
+export function tableNameFor(fileName: string): string {
+  const base = fileName.replace(/(\.gz)?$/i, '').replace(/\.[^.]*$/, '')
+  return base
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 250)
+}
+
 /**
  * Create an Iceberg table: schema (with nested types), partition spec,
  * sort order, format version and properties. AIStor manages the location
  * and does not support column default values; both are enforced here and
  * again by the server.
+ *
+ * From a file (DATA_LOADING §3.1, ?source=file): the schema is prefilled from
+ * the file's inferred schema; "Create and load" creates the table, then
+ * streams the file into it. A failed load keeps the (empty) table.
  */
 export function CreateTablePage() {
   const cluster = useCluster()
@@ -48,9 +70,14 @@ export function CreateTablePage() {
   const navigate = useNavigate()
   const qc = useQueryClient()
   const toast = useToast()
+  const [search, setSearch] = useSearchParams()
+  const caps = useLoadCapabilities()
+  const fileAllowed = canLoad(caps)
+  const fromFile = fileAllowed && search.get('source') === 'file'
 
   const [name, setName] = useState('')
-  const [fields, setFields] = useState<DraftField[]>(initialFields)
+  // From a file, the schema stays empty until the file is read.
+  const [fields, setFields] = useState<DraftField[]>(() => (fromFile ? [] : initialFields()))
   const [spec, setSpec] = useState<SpecFieldDraft[]>([])
   const [order, setOrder] = useState<SortField[]>([])
   const [formatVersion, setFormatVersion] = useState(2)
@@ -61,6 +88,53 @@ export function CreateTablePage() {
   const [showJson, setShowJson] = useState(false)
   const [touched, setTouched] = useState(false)
 
+  // ---- from a file
+  const [file, setFile] = useState<File | null>(null)
+  const [format, setFormat] = useState<LoadFormat | null>(null)
+  const [csv, setCsv] = useState<CsvForm>(DEFAULT_CSV)
+  const [fileMeta, setFileMeta] = useState<Omit<FileSchemaState, 'fields'> | null>(null)
+  const [created, setCreated] = useState<string | null>(null)
+  const [reloading, setReloading] = useState(false)
+  const [dialogRunning, setDialogRunning] = useState(false)
+  const preview = useLoadPreview({ cluster, wh, ns, file: fromFile ? file : null, format, csv: toCsvOptions(csv), formatVersion })
+  const upload = useLoadUpload()
+  const leave = useUnsavedChanges(upload.running || dialogRunning)
+
+  // Prefill (or update) the schema from each new inference.
+  const applied = useRef<PreviewResponse | undefined>(undefined)
+  useEffect(() => {
+    const d = preview.data
+    if (!fromFile || !d || d === applied.current) return
+    applied.current = d
+    const next = mergeInferred(fileMeta ? { fields, ...fileMeta } : null, d.schema)
+    setFields(next.fields)
+    setFileMeta({ origin: next.origin, inferred: next.inferred })
+  }, [fromFile, preview.data, fields, fileMeta])
+
+  const chooseFile = (f: File | null, fmt: LoadFormat | null) => {
+    setFile(f)
+    setFormat(fmt)
+    setFileMeta(null)
+    applied.current = undefined
+    if (f) {
+      setCsv(csvFormFor(f.name))
+      if (!name) setName(tableNameFor(f.name))
+    }
+  }
+
+  const setSource = (s: 'empty' | 'file') => {
+    const p = new URLSearchParams(search)
+    if (s === 'file') p.set('source', 'file')
+    else p.delete('source')
+    setSearch(p, { replace: true })
+    if (s === 'file' && !fromFile) setFields([])
+    if (s === 'empty' && fromFile) {
+      setFields(initialFields())
+      setFileMeta(null)
+      applied.current = undefined
+    }
+  }
+
   const schemaProblems = validateFields(fields, { formatVersion })
   const built = useMemo(() => toIcebergFields(fields, 1), [fields])
   const cols = useMemo(() => sourceColumns({ fields: built.fields }), [built])
@@ -70,7 +144,19 @@ export function CreateTablePage() {
     props.map((p) => (FORBIDDEN_PROP(p.key) ? `Property "${p.key}" is managed by AIStor or unsupported` : byteLen(p.value) > 2048 ? `Value of "${p.key}" exceeds 2 KB` : null)).find(Boolean) ??
     null
   const nameError = name && !NAME_RE.test(name) ? 'Use 1–250 lowercase letters, digits and underscores' : null
-  const problems = [...(nameError ? [nameError] : []), ...(name ? [] : ['Table name is required']), ...schemaProblems.map((p) => p.message), ...specProblems, ...(propProblem ? [propProblem] : [])]
+  const fileProblems: string[] = []
+  if (fromFile) {
+    if (!file) fileProblems.push('Choose a file to load')
+    else if (caps.maxBytes > 0 && file.size > caps.maxBytes) fileProblems.push('The file is larger than the server accepts')
+    else if (preview.isError) fileProblems.push('The file could not be read; see above')
+    else if (!preview.data || preview.isFetching) fileProblems.push('Wait for the file preview')
+    for (const f of fields) {
+      const col = fileMeta?.origin.get(f.uid)
+      if (!col && f.required) fileProblems.push(`"${f.name}" is not in the file, so it must be optional`)
+      if (col && f.type.kind === 'primitive' && f.type.name === 'unknown') fileProblems.push(`"${f.name}": choose a type (unknown columns cannot hold data)`)
+    }
+  }
+  const problems = [...(nameError ? [nameError] : []), ...(name ? [] : ['Table name is required']), ...fileProblems, ...schemaProblems.map((p) => p.message), ...specProblems, ...(propProblem ? [propProblem] : [])]
 
   const body = useMemo(() => {
     // Build against a synthetic metadata so partition field ids start at 1000.
@@ -87,14 +173,58 @@ export function CreateTablePage() {
     return b
   }, [name, built, spec, order, props, formatVersion])
 
-  const create = useMutation({
-    mutationFn: () => createTable(cluster, wh, ns, body),
-    onSuccess: () => {
+  const create = useMutation({ mutationFn: () => createTable(cluster, wh, ns, body) })
+
+  const createEmpty = () =>
+    create.mutate(undefined, {
+      onSuccess: () => {
+        invalidateCluster(qc, cluster)
+        toast.success('Table created', `${namespaceLabel(ns)}.${name}`)
+        navigate(paths.table(cluster, wh, ns, name), { replace: true })
+      },
+    })
+
+  const openLoaded = (table: string) => {
+    // The load just ended; the guard may not have seen it yet.
+    leave.allowLeave()
+    navigate(paths.table(cluster, wh, ns, table, 'preview'), { replace: true })
+  }
+
+  const createAndLoad = async () => {
+    if (!file || !format) return
+    let res
+    try {
+      res = await create.mutateAsync()
+    } catch {
+      return // shown from create.error
+    }
+    invalidateCluster(qc, cluster)
+    setCreated(name)
+    const r = await upload.start({
+      cluster,
+      wh,
+      ns,
+      table: name,
+      file,
+      plan: {
+        format,
+        csv: format === 'csv' ? toCsvOptions(csv) : {},
+        schemaId: res.metadata['current-schema-id'],
+        mapping: createMapping(fields, fileMeta?.origin ?? new Map()),
+        loadId: newLoadId(),
+        fileSize: file.size,
+      },
+    })
+    if (r.result) {
       invalidateCluster(qc, cluster)
-      toast.success('Table created', `${namespaceLabel(ns)}.${name}`)
-      navigate(paths.table(cluster, wh, ns, name), { replace: true })
-    },
-  })
+      toast.success('Table created and loaded', `${namespaceLabel(ns)}.${name}: ${resultSummary(r.result)}`)
+      openLoaded(name)
+    }
+  }
+
+  const locked = create.isPending || !!created
+  const failure = upload.phase === 'failed' ? describeLoadError(upload.error, caps.maxBytes) : null
+  const data = fromFile ? preview.data : undefined
 
   return (
     <div className="flex flex-col gap-5">
@@ -113,8 +243,66 @@ export function CreateTablePage() {
         }
       />
 
+      {fileAllowed && (
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="text-[12px] font-medium text-muted" id="create-source">
+            Start from
+          </span>
+          <div className="flex gap-0.5 rounded-[var(--radius-control)] bg-surface p-0.5 text-[12px]" role="radiogroup" aria-labelledby="create-source">
+            {(['empty', 'file'] as const).map((s) => {
+              const on = (s === 'file') === fromFile
+              return (
+                <button
+                  key={s}
+                  role="radio"
+                  aria-checked={on}
+                  disabled={locked}
+                  onClick={() => setSource(s)}
+                  className={cn('h-7 rounded-[4px] px-3 text-muted disabled:opacity-60', on && 'bg-bg font-medium text-fg shadow-sm')}
+                >
+                  {s === 'file' ? 'From a file' : 'Empty schema'}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      )}
+
       <div className={cn('grid gap-5', showJson && 'xl:grid-cols-[minmax(0,1fr)_420px]')}>
-        <div className="flex flex-col gap-5">
+        <fieldset className="m-0 flex min-w-0 flex-col gap-5 border-0 p-0" disabled={locked}>
+          {fromFile && (
+            <Card>
+              <CardHeader title="File" description="The schema below is inferred from a sample: the first 4 MiB of a CSV file, or the footer of a Parquet file." />
+              <div className="flex flex-col gap-4 p-4">
+                <FilePicker caps={caps} file={file} format={format} onFile={chooseFile} onFormat={setFormat} disabled={locked} />
+                {file && format === 'csv' && <CsvOptionsPanel value={csv} onChange={setCsv} disabled={locked} />}
+                {file && format && preview.isError && (
+                  <Notice tone="danger">
+                    <span className="font-medium">{describeLoadError(preview.error, caps.maxBytes).title}: </span>
+                    {describeLoadError(preview.error, caps.maxBytes).message}
+                  </Notice>
+                )}
+                {file && format && !preview.isError && !data && (
+                  <div className="flex flex-col gap-2" role="status" aria-label="Reading the file">
+                    <Skeleton className="h-8" />
+                    <Skeleton className="h-24" />
+                  </div>
+                )}
+                {data && (
+                  <div className={cn('flex flex-col gap-3 transition-opacity', preview.isFetching && 'opacity-60')} aria-busy={preview.isFetching}>
+                    <p className="text-[12.5px] text-muted">
+                      {data.columns.length} column{data.columns.length === 1 ? '' : 's'}
+                      {data.rowCount >= 0 && <> · {formatNumber(data.rowCount)} rows</>}
+                      {data.rows.length > 0 && <> · showing {data.rows.length} sample rows</>}
+                    </p>
+                    <WarningList items={data.warnings} label="Warnings" />
+                    <SampleRows columns={data.columns} rows={data.rows} caption="Sample rows of the file" />
+                  </div>
+                )}
+              </div>
+            </Card>
+          )}
+
           <Card>
             <CardHeader title="Basics" />
             <div className="grid gap-4 p-4 md:grid-cols-[minmax(0,1fr)_220px]">
@@ -135,9 +323,20 @@ export function CreateTablePage() {
           </Card>
 
           <Card>
-            <CardHeader title="Schema" description="Nested structs, lists and maps are supported. Column default values are not supported by AIStor." />
+            <CardHeader
+              title="Schema"
+              description={
+                fromFile
+                  ? 'Inferred from the file; every column is optional until you mark it required. Rename and retype freely: each column still reads its file column. Columns you add are null.'
+                  : 'Nested structs, lists and maps are supported. Column default values are not supported by AIStor.'
+              }
+            />
             <div className="p-3">
-              <SchemaEditor fields={fields} onChange={setFields} problems={touched ? schemaProblems : []} formatVersion={formatVersion} />
+              {fromFile && !fileMeta ? (
+                <p className="px-1 py-6 text-center text-[12.5px] text-subtle">Choose a file to infer the schema.</p>
+              ) : (
+                <SchemaEditor fields={fields} onChange={setFields} problems={touched ? schemaProblems : []} formatVersion={formatVersion} />
+              )}
             </div>
           </Card>
 
@@ -175,7 +374,7 @@ export function CreateTablePage() {
               </div>
             </div>
           </Card>
-        </div>
+        </fieldset>
 
         {showJson && (
           <Card className="self-start xl:sticky xl:top-4">
@@ -188,7 +387,7 @@ export function CreateTablePage() {
       </div>
 
       <div className="sticky bottom-0 -mx-6 flex flex-col gap-2 border-t border-border bg-bg/95 px-6 py-3 backdrop-blur">
-        {touched && problems.length > 0 && (
+        {touched && problems.length > 0 && !created && (
           <ul className="text-[12.5px] text-warning">
             {problems.slice(0, 4).map((p, i) => (
               <li key={i}>• {p}</li>
@@ -197,22 +396,61 @@ export function CreateTablePage() {
           </ul>
         )}
         <InlineError error={create.error} />
-        <div className="flex items-center justify-end gap-2">
-          <Button variant="ghost" onClick={() => navigate(-1)}>
-            Cancel
-          </Button>
-          <Button
-            variant="primary"
-            loading={create.isPending}
-            onClick={() => {
-              setTouched(true)
-              if (problems.length === 0) create.mutate()
+        {created && upload.running && <LoadProgress state={upload} onCancel={upload.cancel} />}
+        {created && failure && (
+          <LoadFailurePanel
+            failure={{
+              ...failure,
+              message: `The table ${created} was created, but ${failure.cancelled ? 'the load was cancelled' : 'no rows were loaded'}. ${failure.message}`,
             }}
-          >
-            Create table
-          </Button>
-        </div>
+            actions={
+              <>
+                <Link to={paths.table(cluster, wh, ns, created)} className="inline-flex h-7 items-center rounded-[var(--radius-control)] border border-border bg-bg px-2.5 text-[12px] font-medium hover:bg-surface">
+                  Open table
+                </Link>
+                <Button size="sm" variant="primary" onClick={() => setReloading(true)}>
+                  Load again…
+                </Button>
+              </>
+            }
+          />
+        )}
+        {!created && (
+          <div className="flex items-center justify-end gap-2">
+            <Button variant="ghost" onClick={() => navigate(-1)}>
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              loading={create.isPending}
+              onClick={() => {
+                setTouched(true)
+                if (problems.length > 0) return
+                if (fromFile) void createAndLoad()
+                else createEmpty()
+              }}
+            >
+              {fromFile ? 'Create and load' : 'Create table'}
+            </Button>
+          </div>
+        )}
       </div>
+
+      {created && reloading && (
+        <LoadDataDialog
+          cluster={cluster}
+          wh={wh}
+          ns={ns}
+          table={created}
+          initialFile={file}
+          initialCsv={csv}
+          guard={false}
+          onRunningChange={setDialogRunning}
+          onOpenChange={setReloading}
+          onLoaded={() => openLoaded(created)}
+        />
+      )}
+      <UnsavedChangesDialog blocker={leave.blocker} description="A load is running. Leaving the page cancels it; nothing is committed." />
     </div>
   )
 }
