@@ -6,6 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -77,6 +80,9 @@ func Parse(data []byte, lim Limits) (*Model, []Problem, error) {
 			return nil, []Problem{errorAt("semantic_model", "this is an Ossie 0.1 document (a semantic_model list); move the model's properties to the root and declare version %s", SpecVersion)}, nil
 		}
 		return nil, []Problem{errorAt("version", "version must be one of %s, not %q", strings.Join(SupportedVersions, ", "), fmt.Sprint(doc["version"]))}, nil
+	}
+	if ps := jsonValues(generic); len(ps) > 0 && version == Version03 {
+		return nil, ps, nil
 	}
 	if ps := schemaProblems(version, generic); len(ps) > 0 {
 		return nil, ps, nil
@@ -250,9 +256,16 @@ func decodeGeneric(data []byte, lim Limits) (any, error) {
 				}
 				return b, nil
 			case "!!int", "!!float":
-				return json.Number(normalizeNumber(n.Value)), nil
+				num, err := jsonNumber(n.Value)
+				if err != nil {
+					return nil, fmt.Errorf("%w: line %d: %v", ErrInvalid, n.Line, err)
+				}
+				return num, nil
+			case "!!timestamp", "!!binary":
+				// Not JSON values; kept as text, except in extension data
+				// (see jsonValues).
+				return yamlScalar{tag: n.ShortTag(), value: n.Value, line: n.Line}, nil
 			default:
-				// Strings, and timestamps/binary kept as their source text.
 				return n.Value, nil
 			}
 		}
@@ -261,14 +274,77 @@ func decodeGeneric(data []byte, lim Limits) (any, error) {
 	return conv(&doc, 0)
 }
 
-func normalizeNumber(s string) string {
-	if _, err := strconv.ParseFloat(s, 64); err == nil && !strings.ContainsAny(s, "_xXoObB") {
-		return s
+var jsonNumberRE = regexp.MustCompile(`^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][-+]?[0-9]+)?$`)
+
+// jsonNumber returns a YAML number as a JSON number: as written when it is
+// one already, otherwise in its shortest form (0x1F, 0o17, 1_000, +1, .5).
+// Infinity and NaN have no JSON form and are refused.
+func jsonNumber(s string) (json.Number, error) {
+	if jsonNumberRE.MatchString(s) {
+		if f, err := strconv.ParseFloat(s, 64); err != nil && math.IsInf(f, 0) {
+			return "", fmt.Errorf("%s is too large for a JSON number", s)
+		}
+		return json.Number(s), nil
 	}
-	if i, err := strconv.ParseInt(strings.ReplaceAll(s, "_", ""), 0, 64); err == nil {
-		return strconv.FormatInt(i, 10)
+	plain := strings.ReplaceAll(s, "_", "")
+	if i, err := strconv.ParseInt(plain, 0, 64); err == nil {
+		return json.Number(strconv.FormatInt(i, 10)), nil
 	}
-	return "0"
+	switch strings.ToLower(strings.TrimLeft(plain, "+-")) {
+	case ".inf", ".nan":
+		return "", fmt.Errorf("%s is not a JSON number (JSON has no infinity or NaN); quote it to store text", s)
+	}
+	f, err := strconv.ParseFloat(plain, 64)
+	if err != nil || math.IsInf(f, 0) || math.IsNaN(f) {
+		return "", fmt.Errorf("%s is not a number JSON can hold; quote it to store text", s)
+	}
+	return json.Number(strconv.FormatFloat(f, 'g', -1, 64)), nil
+}
+
+// yamlScalar is a YAML timestamp or binary value, which JSON has no type for.
+type yamlScalar struct {
+	tag, value string
+	line       int
+}
+
+// jsonValues replaces every yamlScalar in doc with its text, and reports
+// those inside nonportable_extensions data: data must be JSON, and a YAML
+// timestamp there would silently become a string (as upstream's validator
+// rules, a schema error).
+func jsonValues(doc any) []Problem {
+	var ps []Problem
+	var walk func(v any, path string, inData bool) any
+	walk = func(v any, path string, inData bool) any {
+		switch t := v.(type) {
+		case yamlScalar:
+			if inData {
+				what := map[string]string{"!!timestamp": "a YAML timestamp", "!!binary": "YAML binary data"}[t.tag]
+				ps = append(ps, errorAt(path, "%s (line %d) is not a JSON value; quote it to store text", what, t.line))
+			}
+			return t.value
+		case map[string]any:
+			for k, x := range t {
+				t[k] = walk(x, joinPath(path, k), inData || (k == "data" && extensionRE.MatchString(path)))
+			}
+		case []any:
+			for i, x := range t {
+				t[i] = walk(x, fmt.Sprintf("%s[%d]", path, i), inData)
+			}
+		}
+		return v
+	}
+	walk(doc, "", false)
+	sort.Slice(ps, func(i, j int) bool { return ps[i].Path < ps[j].Path })
+	return ps
+}
+
+var extensionRE = regexp.MustCompile(`(^|\.)nonportable_extensions\[[0-9]+\]$`)
+
+func joinPath(path, key string) string {
+	if path == "" {
+		return key
+	}
+	return path + "." + key
 }
 
 var printer = message.NewPrinter(language.English)

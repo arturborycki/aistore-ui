@@ -45,8 +45,15 @@ func Validate(m *Model) []Problem {
 					ps = append(ps, errorAt(path, "column %q is listed twice", c))
 				}
 				seen[lower(c)] = true
-				if len(d.Fields) > 0 && d.Field(c) == nil {
-					ps = append(ps, warningAt(path, "%q is not a field of %s", c, d.Name))
+				// Key entries name fields (spec.md, Name Resolution). Legacy
+				// 0.2.0.dev0 documents, upstream's TPC-DS example among them,
+				// predate the rule; for them it is a warning.
+				if !hasFieldFold(&m.Datasets[i], c) {
+					at := errorAt
+					if m.Version == Version02 {
+						at = warningAt
+					}
+					ps = append(ps, at(path, "%q is not a field of %s; keys list field names", c, d.Name))
 				}
 			}
 		}
@@ -76,18 +83,27 @@ func Validate(m *Model) []Problem {
 		if len(r.FromColumns) != len(r.ToColumns) {
 			ps = append(ps, errorAt(p, "from_columns and to_columns must have the same number of columns (%d vs %d)", len(r.FromColumns), len(r.ToColumns)))
 		}
-		for k, c := range r.FromColumns {
-			if from != nil && len(from.Fields) > 0 && from.Field(c) == nil {
-				ps = append(ps, errorAt(fmt.Sprintf("%s.from_columns[%d]", p, k), "%q is not a field of %s", c, r.From))
+		columnsOK := func(side string, d *Dataset, cols []string) bool {
+			ok := true
+			for k, c := range cols {
+				if d != nil && !hasFieldFold(d, c) {
+					ps = append(ps, errorAt(fmt.Sprintf("%s.%s_columns[%d]", p, side, k), "%q is not a field of %s", c, d.Name))
+					ok = false
+				}
 			}
+			return d != nil && ok
 		}
-		for k, c := range r.ToColumns {
-			if to != nil && len(to.Fields) > 0 && to.Field(c) == nil {
-				ps = append(ps, errorAt(fmt.Sprintf("%s.to_columns[%d]", p, k), "%q is not a field of %s", c, r.To))
-			}
+		fromOK, toOK := columnsOK("from", from, r.FromColumns), columnsOK("to", to, r.ToColumns)
+		// The "one" sides of the cardinality should cover a declared key.
+		card := r.Cardinality
+		if card == "" {
+			card = "ManyToOne"
 		}
-		if to != nil && len(r.ToColumns) > 0 && !isKey(to, r.ToColumns) {
-			ps = append(ps, warningAt(p+".to_columns", "%s is not the primary key or a unique key of %s; the join may duplicate rows", strings.Join(r.ToColumns, ", "), r.To))
+		if (card == "OneToMany" || card == "OneToOne") && fromOK && !coversKey(from, r.FromColumns) {
+			ps = append(ps, warningAt(p+".from_columns", "%s does not cover the primary key or a unique key of %s; with cardinality %s the join may duplicate rows", strings.Join(r.FromColumns, ", "), r.From, card))
+		}
+		if (card == "ManyToOne" || card == "OneToOne") && toOK && !coversKey(to, r.ToColumns) {
+			ps = append(ps, warningAt(p+".to_columns", "%s does not cover the primary key or a unique key of %s; with cardinality %s the join may duplicate rows", strings.Join(r.ToColumns, ", "), r.To, card))
 		}
 		if from != nil && to != nil {
 			for k := range r.FromColumns {
@@ -120,49 +136,61 @@ func Validate(m *Model) []Problem {
 	return ps
 }
 
-func isKey(d *Dataset, cols []string) bool {
-	same := func(a []string) bool {
-		if len(a) != len(cols) {
-			return false
-		}
-		set := map[string]bool{}
-		for _, c := range a {
-			set[lower(c)] = true
-		}
-		for _, c := range cols {
-			if !set[lower(c)] {
-				return false
-			}
-		}
+// coversKey reports whether cols include every column of a declared key of
+// d (the primary key or a unique key), compared without case. Keys that
+// name something other than fields do not count. A dataset that declares no
+// usable key is not checked (keys are optional), as in upstream's validator.
+func coversKey(d *Dataset, cols []string) bool {
+	if len(cols) == 0 {
 		return true
 	}
-	if same(d.PrimaryKey) {
-		return true
+	have := map[string]bool{}
+	for _, c := range cols {
+		have[lower(c)] = true
 	}
-	for _, uk := range d.UniqueKeys {
-		if same(uk) {
+	usable := false
+	for _, key := range append([][]string{d.PrimaryKey}, d.UniqueKeys...) {
+		if len(key) == 0 {
+			continue
+		}
+		covered, valid := true, true
+		for _, c := range key {
+			valid = valid && hasFieldFold(d, c)
+			covered = covered && have[lower(c)]
+		}
+		if !valid {
+			continue
+		}
+		usable = true
+		if covered {
 			return true
 		}
 	}
-	return false
+	return !usable
 }
 
 // checkExpression verifies the references in SQL-like expressions.
 //   - Model-scoped metrics (scope nil) reference fields as dataset.field, or a
 //     dataset-scoped metric as AGG(dataset.metric).
 //   - Dataset-scoped metrics (scope set, metric) reference the dataset's own
-//     fields by plain name, and its source's columns as source.column.
+//     fields by plain name, and its source's columns as source.column (inside
+//     AGG, its source's measures as AGG(source.measure)).
 //   - Field expressions (scope set, !metric) reference the source table's
 //     columns; those are checked against the catalog (CatalogProblems).
+//
+// In OSSIE_SQL_2026 (the portable sql, or such a dialect entry when there is
+// no portable sql) the AGG forms are checked, fields may not call AGG, and
+// nothing may call the reserved METRIC.
 func checkExpression(m *Model, scope *Dataset, path string, e Expression, metric bool) []Problem {
 	var ps []Problem
 	type item struct {
-		path string
-		d    DialectExpression
+		path     string
+		d        DialectExpression
+		portable bool
 	}
 	var items []item
 	if e.Portable != "" {
-		items = append(items, item{path + ".sql", DialectExpression{Dialect: portableDialect, Expression: e.Portable}})
+		items = append(items, item{path + ".sql", DialectExpression{Dialect: portableDialect, Expression: e.Portable}, true})
 	}
 	key := "nonportable_dialects"
 	if m.Version == Version02 {
@@ -175,7 +203,8 @@ func checkExpression(m *Model, scope *Dataset, path string, e Expression, metric
 			ps = append(ps, errorAt(dp+".dialect", "dialect %s is defined twice", d.Dialect))
 		}
 		seenDialect[d.Dialect] = true
-		items = append(items, item{dp + ".expression", d})
+		// An OSSIE_SQL_2026 entry next to a portable sql is not authoritative.
+		items = append(items, item{dp + ".expression", d, d.Dialect == portableDialect && e.Portable == ""})
 	}
 	for _, it := range items {
 		d := it.d
@@ -183,18 +212,31 @@ func checkExpression(m *Model, scope *Dataset, path string, e Expression, metric
 			ps = append(ps, errorAt(it.path, "the expression is empty"))
 			continue
 		}
-		if !sqlDialects[d.Dialect] || !metric {
+		if !sqlDialects[d.Dialect] {
+			continue
+		}
+		var calls []aggCall
+		if it.portable {
+			ps = append(ps, metricCallProblems(it.path, d.Expression)...)
+			calls = aggCalls(d.Expression)
+			if !metric && len(calls) > 0 {
+				ps = append(ps, errorAt(it.path, "a field expression cannot call AGG; AGG is allowed only in metrics, as AGG(dataset.metric) in a model-scoped metric and AGG(source.measure) in a dataset-scoped metric"))
+			}
+		}
+		if !metric {
 			continue
 		}
 		if msg := balance(d.Expression); msg != "" {
 			ps = append(ps, errorAt(it.path, "%s", msg))
 		}
 		if scope != nil {
-			ps = append(ps, checkDatasetMetricRefs(scope, it.path, d.Expression)...)
+			ps = append(ps, datasetAggProblems(scope, it.path, calls)...)
+			ps = append(ps, checkDatasetMetricRefs(scope, it.path, d.Expression, calls)...)
 			continue
 		}
+		ps = append(ps, modelAggProblems(m, it.path, calls)...)
 		for _, r := range Refs(d.Expression) {
-			if r.Call {
+			if r.Call || inAgg(calls, r) {
 				continue
 			}
 			if len(r.Parts) == 1 {
@@ -214,7 +256,14 @@ func checkExpression(m *Model, scope *Dataset, path string, e Expression, metric
 				ps = append(ps, errorAt(it.path, "unknown dataset %q in %s", r.Parts[0], strings.Join(r.Parts, ".")))
 				continue
 			}
-			if (len(ds.Fields) > 0 || len(ds.Metrics) > 0) && ds.Field(r.Parts[1]) == nil && ds.Metric(r.Parts[1]) == nil {
+			ref := strings.Join(r.Parts, ".")
+			switch {
+			case ds.Field(r.Parts[1]) != nil:
+			case ds.Metric(r.Parts[1]) != nil:
+				// Rule 6: a model-scoped metric evaluates a dataset-scoped one only
+				// through AGG. A warning, as in upstream's validator.
+				ps = append(ps, warningAt(it.path, "%s names a dataset-scoped metric; write AGG(%s) to evaluate it", ref, ref))
+			case len(ds.Fields) > 0 || len(ds.Metrics) > 0:
 				ps = append(ps, errorAt(it.path, "%s has no field or metric %q", ds.Name, r.Parts[1]))
 			}
 		}
@@ -223,12 +272,14 @@ func checkExpression(m *Model, scope *Dataset, path string, e Expression, metric
 }
 
 // checkDatasetMetricRefs checks a dataset-scoped metric: plain names are the
-// dataset's fields, source.x is a column of its source, and nothing may
-// reference another dataset.
-func checkDatasetMetricRefs(d *Dataset, path, expr string) []Problem {
+// dataset's fields, source.x is a column of its source (unless the dataset
+// declares a field named source), and nothing may reference another dataset.
+// References inside AGG calls are checked by datasetAggProblems.
+func checkDatasetMetricRefs(d *Dataset, path, expr string, calls []aggCall) []Problem {
 	var ps []Problem
+	sourceField := hasFieldFold(d, "source")
 	for _, r := range Refs(expr) {
-		if r.Call {
+		if r.Call || inAgg(calls, r) {
 			continue
 		}
 		switch {
@@ -236,6 +287,8 @@ func checkDatasetMetricRefs(d *Dataset, path, expr string) []Problem {
 			if !IsKeyword(r.Parts[0]) && len(d.Fields) > 0 && d.Field(r.Parts[0]) == nil {
 				ps = append(ps, warningAt(path, "%q is not a field of %s", r.Parts[0], d.Name))
 			}
+		case lower(r.Parts[0]) == "source" && sourceField:
+			ps = append(ps, errorAt(path, "%s declares a field named source, which takes precedence over the source qualifier, so its metrics cannot refer to %s", d.Name, strings.Join(r.Parts, ".")))
 		case lower(r.Parts[0]) == "source":
 			// A column of the dataset's source; checked against the catalog.
 		default:
