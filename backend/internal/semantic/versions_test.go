@@ -69,7 +69,7 @@ func TestUpgradeTo03(t *testing.T) {
 	}
 	out, _ := MarshalYAML(up)
 	y := string(out)
-	for _, want := range []string{"version: 0.3.0.dev0", "nonportable_extensions:", "nonportable_dialects:", "fieldId: 1", "value: opaque text", "35a2ea37e0d8"} {
+	for _, want := range []string{"version: 0.3.0.dev0", "nonportable_extensions:", "nonportable_dialects:", "fieldId: 1", "value: opaque text", "66438e7743da"} {
 		if !strings.Contains(y, want) {
 			t.Errorf("0.3 output lacks %q:\n%s", want, y)
 		}
@@ -91,7 +91,7 @@ func TestUpgradeTo03(t *testing.T) {
 }
 
 func TestUpstreamExampleUpgrades(t *testing.T) {
-	raw, err := os.ReadFile("testdata/tpcds_semantic_model.yaml")
+	raw, err := os.ReadFile("testdata/tpcds_semantic_model-0.2.0.dev0.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,5 +180,71 @@ func TestCardinalityOn02FromTheUI(t *testing.T) {
 	_, ps, err := ParseModelJSON([]byte(raw), DefaultLimits)
 	if err != nil || !strings.Contains(problemText(ps), "cardinality needs spec 0.3.0.dev0") {
 		t.Fatalf("cardinality on a 0.2 model: %v %v", err, ps)
+	}
+}
+
+// convertDoc parses doc, converts it to version and returns the canonical
+// YAML of the result, re-parsed to prove it valid.
+func convertDoc(t *testing.T, doc, version string) string {
+	t.Helper()
+	c, _, err := Convert(mustParse(t, doc), version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := MarshalYAML(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustParse(t, string(out))
+	return string(out)
+}
+
+// Extension data survives 0.3 → 0.2 → 0.3 and 0.2 → 0.3 → 0.2, including
+// what the upgrade wraps as {"value": …} and numbers beyond float64.
+func TestExtensionDataRoundTrips(t *testing.T) {
+	const doc03 = `version: "0.3.0.dev0"
+name: x
+datasets:
+  - name: a
+    source: w.n.a
+    nonportable_extensions:
+      - vendor_name: WRAPPED
+        data: {value: opaque text}
+      - vendor_name: NESTED
+        data: {value: {k: 1}, other: [1, 2.50, true, null]}
+      - vendor_name: BIG
+        data: {id: 12345678901234567890, ratio: 0.1}
+      - vendor_name: VALUE_HOLDS_JSON
+        data: {value: '{"a": 1}'}
+      - vendor_name: EMPTY
+        data: {}
+`
+	start := convertDoc(t, doc03, Version03)
+	down := convertDoc(t, doc03, Version02)
+	for _, want := range []string{"data: opaque text", "12345678901234567890", `'{"value":"{\"a\": 1}"}'`} {
+		if !strings.Contains(down, want) {
+			t.Errorf("0.2 output lacks %s:\n%s", want, down)
+		}
+	}
+	if again := convertDoc(t, down, Version03); again != start {
+		t.Errorf("0.3 → 0.2 → 0.3 changed the document:\n%s\nvs\n%s", start, again)
+	}
+
+	const doc02 = `version: "0.2.0.dev0"
+name: x
+datasets:
+  - name: a
+    source: w.n.a
+    custom_extensions:
+      - {vendor_name: TEXT, data: opaque text}
+      - {vendor_name: EMPTY, data: ""}
+      - {vendor_name: ARRAY, data: "[1, 2]"}
+      - {vendor_name: NULLTEXT, data: "null"}
+      - {vendor_name: OBJECT, data: '{"id":12345678901234567890}'}
+`
+	start02 := convertDoc(t, doc02, Version02)
+	up := convertDoc(t, doc02, Version03)
+	if again := convertDoc(t, up, Version02); again != start02 {
+		t.Errorf("0.2 → 0.3 → 0.2 changed the document:\n%s\nvs\n%s", start02, again)
 	}
 }

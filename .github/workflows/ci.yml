@@ -21,6 +21,30 @@ jobs:
       - run: go vet ./...
       - run: go test -race -count=1 ./...
 
+  # The Ossie documents the backend writes pass upstream's own validator, at
+  # the commit the bundled schema is pinned to (backend/internal/semantic/spec/README.md).
+  ossie-conformance:
+    runs-on: ubuntu-latest
+    env:
+      OSSIE_COMMIT: 66438e7743da79b1552451c804a28795091598fe
+      OSSIE_CONFORMANCE_DIR: ${{ github.workspace }}/ossie-out
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with: { repository: apache/ossie, ref: '${{ env.OSSIE_COMMIT }}', path: ossie-upstream, persist-credentials: false }
+      - uses: actions/setup-go@v7
+        with: { go-version-file: backend/go.mod, cache-dependency-path: backend/go.sum }
+      - name: Write the documents to check
+        working-directory: backend
+        run: go test -count=1 -run TestWriteConformanceDocuments ./internal/semantic/
+      - name: Bundled schema matches the pinned upstream schema
+        run: cmp backend/internal/semantic/spec/ossie-schema-0.3.0.dev0.json ossie-upstream/core-spec/ossie-schema.json
+      - name: Validate with upstream validation/validate.py
+        run: |
+          python3 -m venv /tmp/ossie-venv
+          /tmp/ossie-venv/bin/pip install --quiet jsonschema==4.26.0 pyyaml==6.0.4 sqlglot==30.38.0
+          /tmp/ossie-venv/bin/python -I ossie-upstream/validation/validate.py --schema ossie-upstream/core-spec/ossie-schema.json "$OSSIE_CONFORMANCE_DIR"/*.yaml
+
   frontend:
     runs-on: ubuntu-latest
     defaults: { run: { working-directory: frontend } }

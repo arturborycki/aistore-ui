@@ -23,6 +23,10 @@ var (
 	DataTypes = []string{"String", "Integer", "Decimal", "Float", "Boolean", "Date", "Time", "DateTime", "DateTimeTz", "Opaque"}
 	// Cardinalities of a relationship (0.3.0.dev0); absent means ManyToOne.
 	Cardinalities = []string{"ManyToOne", "OneToOne", "OneToMany"}
+	// Vocabularies of extended_metadata (0.3.0.dev0); the schema enforces them.
+	DefaultAggregations      = []string{"sum", "avg", "min", "max", "count", "count_distinct", "median", "stddev", "variance", "none"}
+	DefaultTimeGranularities = []string{"day", "week", "month", "quarter", "year", "auto"}
+	DesiredDirections        = []string{"higher_is_better", "lower_is_better", "neutral"}
 )
 
 // sqlDialects are the dialects whose expressions are SQL-like, so column
@@ -60,14 +64,34 @@ type Dataset struct {
 }
 
 type Field struct {
-	Name        string      `json:"name" yaml:"name"`
-	Expression  Expression  `json:"expression" yaml:"expression"`
-	Dimension   *Dimension  `json:"dimension,omitempty" yaml:"dimension,omitempty"`
-	Label       string      `json:"label,omitempty" yaml:"label,omitempty"`
-	Description string      `json:"description,omitempty" yaml:"description,omitempty"`
-	Datatype    string      `json:"datatype,omitempty" yaml:"datatype,omitempty"`
-	AIContext   any         `json:"ai_context,omitempty" yaml:"ai_context,omitempty"`
-	Extensions  []Extension `json:"nonportable_extensions,omitempty" yaml:"nonportable_extensions,omitempty"`
+	Name       string     `json:"name" yaml:"name"`
+	Expression Expression `json:"expression" yaml:"expression"`
+	Dimension  *Dimension `json:"dimension,omitempty" yaml:"dimension,omitempty"`
+	Label      string     `json:"label,omitempty" yaml:"label,omitempty"`
+	// DisplayName (0.3.0.dev0) is the name shown to users; references use Name.
+	DisplayName string `json:"display_name,omitempty" yaml:"display_name,omitempty"`
+	Description string `json:"description,omitempty" yaml:"description,omitempty"`
+	Datatype    string `json:"datatype,omitempty" yaml:"datatype,omitempty"`
+	AIContext   any    `json:"ai_context,omitempty" yaml:"ai_context,omitempty"`
+	// ExtendedMetadata (0.3.0.dev0) holds hints that never change query results.
+	ExtendedMetadata *FieldMetadata `json:"extended_metadata,omitempty" yaml:"extended_metadata,omitempty"`
+	Extensions       []Extension    `json:"nonportable_extensions,omitempty" yaml:"nonportable_extensions,omitempty"`
+}
+
+// FieldMetadata is a field's extended_metadata (0.3.0.dev0). Keys are in
+// the upstream schema's order.
+type FieldMetadata struct {
+	DefaultAggregation     string   `json:"default_aggregation,omitempty" yaml:"default_aggregation,omitempty"`
+	DefaultTimeGranularity string   `json:"default_time_granularity,omitempty" yaml:"default_time_granularity,omitempty"`
+	Hidden                 *bool    `json:"hidden,omitempty" yaml:"hidden,omitempty"`
+	GroupLabels            []string `json:"group_labels,omitempty" yaml:"group_labels,omitempty"`
+}
+
+// MetricMetadata is a metric's extended_metadata (0.3.0.dev0).
+type MetricMetadata struct {
+	DesiredDirection string   `json:"desired_direction,omitempty" yaml:"desired_direction,omitempty"`
+	Hidden           *bool    `json:"hidden,omitempty" yaml:"hidden,omitempty"`
+	GroupLabels      []string `json:"group_labels,omitempty" yaml:"group_labels,omitempty"`
 }
 
 type Dimension struct {
@@ -87,12 +111,15 @@ type Relationship struct {
 }
 
 type Metric struct {
-	Name        string      `json:"name" yaml:"name"`
-	Expression  Expression  `json:"expression" yaml:"expression"`
-	Description string      `json:"description,omitempty" yaml:"description,omitempty"`
-	Datatype    string      `json:"datatype,omitempty" yaml:"datatype,omitempty"`
-	AIContext   any         `json:"ai_context,omitempty" yaml:"ai_context,omitempty"`
-	Extensions  []Extension `json:"nonportable_extensions,omitempty" yaml:"nonportable_extensions,omitempty"`
+	Name       string     `json:"name" yaml:"name"`
+	Expression Expression `json:"expression" yaml:"expression"`
+	// DisplayName (0.3.0.dev0) is the name shown to users; references use Name.
+	DisplayName      string          `json:"display_name,omitempty" yaml:"display_name,omitempty"`
+	Description      string          `json:"description,omitempty" yaml:"description,omitempty"`
+	Datatype         string          `json:"datatype,omitempty" yaml:"datatype,omitempty"`
+	AIContext        any             `json:"ai_context,omitempty" yaml:"ai_context,omitempty"`
+	ExtendedMetadata *MetricMetadata `json:"extended_metadata,omitempty" yaml:"extended_metadata,omitempty"`
+	Extensions       []Extension     `json:"nonportable_extensions,omitempty" yaml:"nonportable_extensions,omitempty"`
 }
 
 // Expression is a portable expression (sql, written in OSSIE_SQL_2026), and

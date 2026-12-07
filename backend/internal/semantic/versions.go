@@ -45,7 +45,7 @@ type specInfo struct {
 var specs = map[string]specInfo{
 	Version03: {
 		schemas:   [][]byte{schema03},
-		schemaURL: "https://raw.githubusercontent.com/apache/ossie/35a2ea37e0d852a4da142344f743e5e6981d0598/core-spec/ossie-schema.json",
+		schemaURL: "https://raw.githubusercontent.com/apache/ossie/66438e7743da79b1552451c804a28795091598fe/core-spec/ossie-schema.json",
 	},
 	Version02: {
 		schemas:   [][]byte{schema02, schema02early},

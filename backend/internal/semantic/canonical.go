@@ -60,11 +60,69 @@ func document(m *Model) (any, string, error) {
 				exts[i].Data, _ = dataObject(exts[i].Data)
 			}
 		})
+		eachValue(n, numbersAsWritten)
 		return n, n.Version, nil
 	case Version02:
+		eachValue(n, numbersAsWritten)
 		return toModel02(n), n.Version, nil
 	}
 	return nil, "", fmt.Errorf("%w: version must be one of %s, not %q", ErrInvalid, strings.Join(SupportedVersions, ", "), n.Version)
+}
+
+// number is a JSON number as written in the source document. Numbers are
+// decoded as json.Number so they stay exact; yaml.v3 would write a
+// json.Number as a string, so documents carry this type instead.
+type number string
+
+func (n number) MarshalJSON() ([]byte, error) { return []byte(n), nil }
+
+func (n number) MarshalYAML() (any, error) {
+	return &yaml.Node{Kind: yaml.ScalarNode, Value: string(n)}, nil
+}
+
+// numbersAsWritten replaces every json.Number inside v with a number.
+func numbersAsWritten(v any) any {
+	switch t := v.(type) {
+	case json.Number:
+		return number(t)
+	case map[string]any:
+		for k, x := range t {
+			t[k] = numbersAsWritten(x)
+		}
+	case []any:
+		for i, x := range t {
+			t[i] = numbersAsWritten(x)
+		}
+	}
+	return v
+}
+
+// eachValue replaces every free-form value of m (ai_context, extension
+// data) with f of it.
+func eachValue(m *Model, f func(any) any) {
+	m.AIContext = f(m.AIContext)
+	metrics := func(ms []Metric) {
+		for i := range ms {
+			ms[i].AIContext = f(ms[i].AIContext)
+		}
+	}
+	for i := range m.Datasets {
+		d := &m.Datasets[i]
+		d.AIContext = f(d.AIContext)
+		for j := range d.Fields {
+			d.Fields[j].AIContext = f(d.Fields[j].AIContext)
+		}
+		metrics(d.Metrics)
+	}
+	for i := range m.Relationships {
+		m.Relationships[i].AIContext = f(m.Relationships[i].AIContext)
+	}
+	metrics(m.Metrics)
+	eachExtensionPath(m, func(_ string, exts []Extension) {
+		for i := range exts {
+			exts[i].Data = f(exts[i].Data)
+		}
+	})
 }
 
 // normalize returns a deep copy with empty optional collections dropped, so
@@ -92,6 +150,14 @@ func normalize(m *Model) *Model {
 			if f.Dimension != nil && f.Dimension.IsTime == nil {
 				f.Dimension = nil
 			}
+			if x := f.ExtendedMetadata; x != nil {
+				if len(x.GroupLabels) == 0 {
+					x.GroupLabels = nil
+				}
+				if x.DefaultAggregation == "" && x.DefaultTimeGranularity == "" && x.Hidden == nil && x.GroupLabels == nil {
+					f.ExtendedMetadata = nil
+				}
+			}
 		}
 		normMetrics(d.Metrics)
 		if len(d.Metrics) == 0 {
@@ -109,6 +175,14 @@ func normMetrics(ms []Metric) {
 	for i := range ms {
 		ms[i].AIContext = normAI(ms[i].AIContext)
 		ms[i].Expression = normExpr(ms[i].Expression)
+		if x := ms[i].ExtendedMetadata; x != nil {
+			if len(x.GroupLabels) == 0 {
+				x.GroupLabels = nil
+			}
+			if x.DesiredDirection == "" && x.Hidden == nil && x.GroupLabels == nil {
+				ms[i].ExtendedMetadata = nil
+			}
+		}
 	}
 }
 
@@ -123,6 +197,7 @@ func normExpr(e Expression) Expression {
 func clone(m *Model) *Model {
 	b, _ := json.Marshal(m)
 	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber() // numbers in ai_context and extension data stay exact
 	var c Model
 	_ = dec.Decode(&c)
 	return &c
