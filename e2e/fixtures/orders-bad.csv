@@ -1,0 +1,4 @@
+order_id,amount,city,ordered_at
+6,8.00,Oslo,2026-11-06T10:00:00Z
+7,not-a-number,Bergen,2026-11-07T11:00:00Z
+8,4.10,Oslo,2026-11-08T12:00:00Z
