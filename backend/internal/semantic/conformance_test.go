@@ -3,7 +3,6 @@ package semantic
 import (
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -41,11 +40,10 @@ func TestWriteConformanceDocuments(t *testing.T) {
 	m.Relationships = []Relationship{{Name: "orders_customer", From: "orders", To: "customers", FromColumns: []string{"customer_id"}, ToColumns: []string{"customer_id"}}}
 	hidden := true
 	d := m.Dataset("orders")
-	// Known gap: a struct leaf is generated as the portable expression
-	// shipping.city, but OSSIE_SQL_2026 has no nested access and upstream's
-	// validator rejects the qualified reference. Left out until the generator
-	// writes nested columns differently.
-	d.Fields = slices.DeleteFunc(d.Fields, func(f Field) bool { return strings.Contains(f.Expression.Portable, ".") })
+	// The struct leaf shipping.city is kept: it carries only a DUCKDB expression.
+	if f := d.Field("shipping_city"); f == nil || f.Expression.Portable != "" {
+		t.Fatalf("struct leaf: %+v", f)
+	}
 	d.Metrics = []Metric{{Name: "total_amount", Expression: Simple("SUM(amount)"), Datatype: "Decimal"}}
 	f := d.Field("customer_id")
 	f.DisplayName, f.ExtendedMetadata = "Customer", &FieldMetadata{DefaultAggregation: "none", Hidden: &hidden}

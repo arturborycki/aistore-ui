@@ -19,7 +19,7 @@ const VendorName = "AISTOR_CATALOG"
 // Dialects lists well-known expression dialects (any non-empty name is
 // accepted since 0.2.0.dev0); DataTypes are the portable data types.
 var (
-	Dialects  = []string{"ANSI_SQL", "SNOWFLAKE", "MDX", "TABLEAU", "DATABRICKS", "MAQL", "BIGQUERY", "SIGMA", "THOUGHTSPOT", "DAX", "OSSIE_SQL_2026"}
+	Dialects  = []string{"ANSI_SQL", "SNOWFLAKE", "MDX", "TABLEAU", "DATABRICKS", "MAQL", "BIGQUERY", "SIGMA", "THOUGHTSPOT", "DAX", "OSSIE_SQL_2026", "DUCKDB"}
 	DataTypes = []string{"String", "Integer", "Decimal", "Float", "Boolean", "Date", "Time", "DateTime", "DateTimeTz", "Opaque"}
 	// Cardinalities of a relationship (0.3.0.dev0); absent means ManyToOne.
 	Cardinalities = []string{"ManyToOne", "OneToOne", "OneToMany"}
@@ -31,7 +31,7 @@ var (
 
 // sqlDialects are the dialects whose expressions are SQL-like, so column
 // references can be extracted and checked.
-var sqlDialects = map[string]bool{"ANSI_SQL": true, "SNOWFLAKE": true, "DATABRICKS": true, "BIGQUERY": true, "OSSIE_SQL_2026": true}
+var sqlDialects = map[string]bool{"ANSI_SQL": true, "SNOWFLAKE": true, "DATABRICKS": true, "BIGQUERY": true, "OSSIE_SQL_2026": true, "DUCKDB": true}
 
 // Model is one Ossie document, in the shape of the latest supported version
 // (0.3.0.dev0 names: nonportable_extensions, nonportable_dialects). Version
@@ -151,7 +151,7 @@ func (e Expression) SQL() (dialect, expr string, ok bool) {
 	if e.Portable != "" {
 		return portableDialect, e.Portable, true
 	}
-	for _, want := range []string{"ANSI_SQL", portableDialect, "DATABRICKS", "SNOWFLAKE", "BIGQUERY"} {
+	for _, want := range []string{"ANSI_SQL", portableDialect, "DATABRICKS", "SNOWFLAKE", "BIGQUERY", nestedDialect} {
 		for _, d := range e.Dialects {
 			if d.Dialect == want {
 				return d.Dialect, d.Expression, true

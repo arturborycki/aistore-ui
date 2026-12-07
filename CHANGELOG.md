@@ -60,6 +60,11 @@ by about 28 MiB (Apache iceberg-go and arrow-go).
   in 0.3.0.dev0.
 
 ### Fixed
+- Ossie models generated from tables with struct columns gave each leaf
+  the portable expression `shipping.city`, which Ossie's portable SQL
+  reads as "field `city` of dataset `shipping`", so upstream's validator
+  rejected them. Struct leaves now carry only a `DUCKDB` dialect
+  expression; renaming the column keeps it that way.
 - Deletion vectors were shown as position delete files, and the delete
   size counted their shared Puffin file once per vector.
 - Evolving the schema of a table with column default values (for example

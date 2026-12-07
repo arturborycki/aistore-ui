@@ -10,7 +10,7 @@ import { encodeNamespace, type Namespace } from './namespace'
 export const SPEC_VERSIONS = ['0.3.0.dev0', '0.2.0.dev0'] as const
 export const SPEC_VERSION = SPEC_VERSIONS[0]
 export const VENDOR = 'AISTOR_CATALOG'
-export const DIALECTS = ['ANSI_SQL', 'SNOWFLAKE', 'DATABRICKS', 'BIGQUERY', 'OSSIE_SQL_2026', 'TABLEAU', 'MDX', 'DAX', 'MAQL', 'SIGMA', 'THOUGHTSPOT'] as const
+export const DIALECTS = ['ANSI_SQL', 'SNOWFLAKE', 'DATABRICKS', 'BIGQUERY', 'OSSIE_SQL_2026', 'TABLEAU', 'MDX', 'DAX', 'MAQL', 'SIGMA', 'THOUGHTSPOT', 'DUCKDB'] as const
 export const DATATYPES = ['String', 'Integer', 'Decimal', 'Float', 'Boolean', 'Date', 'Time', 'DateTime', 'DateTimeTz', 'Opaque'] as const
 export type Datatype = (typeof DATATYPES)[number]
 /** Relationship cardinality (0.3.0.dev0); absent means ManyToOne. */
@@ -280,7 +280,8 @@ export const semanticKeys = {
 
 export const MODEL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
 
-const SQL_DIALECTS = ['ANSI_SQL', 'OSSIE_SQL_2026', 'DATABRICKS', 'SNOWFLAKE', 'BIGQUERY']
+// DUCKDB: struct leaves (shipping.city) have no portable sql, only a DuckDB expression.
+const SQL_DIALECTS = ['ANSI_SQL', 'OSSIE_SQL_2026', 'DATABRICKS', 'SNOWFLAKE', 'BIGQUERY', 'DUCKDB']
 
 /** The SQL dialect sqlOf edits in place of sql (models written before sql existed), if any. */
 function editedDialect(e: Expression | undefined): string | undefined {
