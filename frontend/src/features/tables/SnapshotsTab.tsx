@@ -330,6 +330,15 @@ export function SnapshotsTab({ md, actions }: { md: TableMetadata; actions?: Sna
                         { label: 'Parent', value: <span className="font-mono text-[12px]">{s['parent-snapshot-id'] != null ? String(s['parent-snapshot-id']) : '—'}</span> },
                         { label: 'Sequence number', value: s['sequence-number'] ?? '—' },
                         { label: 'Schema ID', value: s['schema-id'] ?? '—' },
+                        ...(md['format-version'] >= 3
+                          ? [
+                              {
+                                label: 'First row ID',
+                                value: s['first-row-id'] != null ? <span className="tabular">{formatNumber(s['first-row-id'])}</span> : <span className="text-subtle">none (written before v3)</span>,
+                              },
+                              { label: 'Added rows', value: s['added-rows'] != null ? <span className="tabular">{formatNumber(s['added-rows'])}</span> : '—' },
+                            ]
+                          : []),
                         { label: 'Committed', value: formatDateTime(s['timestamp-ms']) },
                         ...(s['manifest-list'] ? [{ label: 'Manifest list', value: <span className="break-all font-mono text-[11.5px]">{s['manifest-list']}</span> }] : []),
                         ...Object.entries(s.summary ?? {})

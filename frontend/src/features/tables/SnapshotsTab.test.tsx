@@ -64,4 +64,34 @@ describe('SnapshotsTab', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Show 100 older' }))
     expect(within(history).getAllByRole('listitem')).toHaveLength(2 * HISTORY_PAGE)
   })
+
+  it('shows v3 row lineage in the snapshot detail', async () => {
+    const md = metadata(2)
+    md['format-version'] = 3
+    md.snapshots![0]['first-row-id'] = undefined // written before the upgrade
+    md.snapshots![1]['first-row-id'] = 1000
+    md.snapshots![1]['added-rows'] = 10
+    render(
+      <TooltipProvider>
+        <SnapshotsTab md={md} />
+      </TooltipProvider>,
+    )
+    const [newest, oldest] = within(screen.getByRole('list', { name: 'Snapshot history' })).getAllByRole('button', { expanded: false })
+    await userEvent.click(newest)
+    expect(screen.getByText('First row ID')).toBeInTheDocument()
+    expect(screen.getByText('1,000')).toBeInTheDocument()
+    await userEvent.click(oldest)
+    expect(screen.getByText('none (written before v3)')).toBeInTheDocument()
+  })
+
+  it('hides row lineage on v2 tables', async () => {
+    render(
+      <TooltipProvider>
+        <SnapshotsTab md={metadata(1)} />
+      </TooltipProvider>,
+    )
+    await userEvent.click(within(screen.getByRole('list', { name: 'Snapshot history' })).getByRole('button', { expanded: false }))
+    expect(screen.getByText('Sequence number')).toBeInTheDocument()
+    expect(screen.queryByText('First row ID')).not.toBeInTheDocument()
+  })
 })

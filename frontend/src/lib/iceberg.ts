@@ -70,6 +70,10 @@ export interface Snapshot {
   'manifest-list'?: string
   'schema-id'?: number
   summary: { operation: string; [k: string]: string }
+  /** v3 row lineage: the first _row_id assigned in this snapshot (absent on snapshots written before a v3 upgrade) */
+  'first-row-id'?: number
+  /** v3 row lineage: upper bound of the rows assigned row ids in this snapshot */
+  'added-rows'?: number
 }
 
 export interface SnapshotRef {
@@ -85,6 +89,8 @@ export interface TableMetadata {
   'table-uuid': string
   location: string
   'last-sequence-number'?: number
+  /** v3 row lineage: higher than every assigned _row_id; the next snapshot's first-row-id */
+  'next-row-id'?: number
   'last-updated-ms': number
   'last-column-id': number
   'current-schema-id': number

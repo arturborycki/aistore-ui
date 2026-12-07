@@ -87,6 +87,9 @@ describe('FilesTab', () => {
     expect(screen.getAllByText('data/a.parquet')).toHaveLength(2) // the data file, and the vector that applies to it
     expect(screen.getAllByText(/applies to/)).toHaveLength(2)
     expect(screen.getByText('id, region')).toBeInTheDocument()
+    // v3: row ids of data files, marked when inherited from the manifest.
+    expect(screen.getByRole('columnheader', { name: 'First row ID' })).toBeInTheDocument()
+    expect(screen.getAllByTitle('Inherited from the manifest').map((e) => e.textContent)).toEqual(['0*', '100*'])
     // Each vector is its own row although both share the Puffin file.
     expect(errors.mock.calls.flat().join(' ')).not.toMatch(/same key/)
     errors.mockRestore()

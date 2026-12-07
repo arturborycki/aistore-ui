@@ -83,6 +83,7 @@ function OverviewTab({ data, wh, view }: { data: LoadTableResult; wh: string; vi
               { label: 'ARN', value: <CopyText value={resourceArn.table(wh, md['table-uuid'])} /> },
               { label: 'Location', value: <CopyText value={md.location} /> },
               { label: 'Format version', value: `v${md['format-version']}` },
+              ...(md['format-version'] >= 3 ? [{ label: 'Next row ID', value: <span className="tabular">{formatNumber(md['next-row-id'])}</span> }] : []),
               { label: 'Last updated', value: formatDateTime(md['last-updated-ms']) },
               { label: 'Partitioning', value: spec?.fields?.length ? <span className="font-mono text-[12px]">{spec.fields.map((f) => transformLabel(f.transform, names.get(f['source-id']) ?? '?')).join(', ')}</span> : 'Unpartitioned' },
               {

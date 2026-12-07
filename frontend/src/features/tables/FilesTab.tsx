@@ -57,6 +57,8 @@ export function FilesTab({ q, md }: { q: { data?: InspectResult; error: unknown;
   const files = useMemo(() => (r?.files ?? []).filter((x) => !f || x.path.toLowerCase().includes(f) || partLabel(x.partition).toLowerCase().includes(f)), [r, f])
   const manifests = useMemo(() => (r?.manifests ?? []).filter((m) => !f || m.path.toLowerCase().includes(f)), [r, f])
   const names = useMemo(() => allFieldNames(md), [md])
+  // Row lineage (first_row_id) exists only in format v3.
+  const v3 = md['format-version'] >= 3
 
   if (q.isPending) {
     return (
@@ -141,6 +143,24 @@ export function FilesTab({ q, md }: { q: { data?: InspectResult; error: unknown;
         ),
     },
     { key: 'status', header: 'Status', cell: (x) => <span className="text-[12px] text-muted">{x.status}</span> },
+    ...(v3
+      ? [
+          {
+            key: 'rowid',
+            header: 'First row ID',
+            align: 'right' as const,
+            cell: (x: InspectFile) =>
+              x.firstRowId == null ? (
+                <span className="text-subtle">—</span>
+              ) : (
+                <span className="tabular" title={x.firstRowIdInherited ? 'Inherited from the manifest' : 'Written in the manifest entry'}>
+                  {formatNumber(x.firstRowId)}
+                  {x.firstRowIdInherited && <span className="text-subtle">*</span>}
+                </span>
+              ),
+          },
+        ]
+      : []),
   ]
   const manCols: Column<InspectManifest>[] = [
     {
@@ -157,6 +177,7 @@ export function FilesTab({ q, md }: { q: { data?: InspectResult; error: unknown;
     { key: 'files', header: 'Files (added / existing / deleted)', align: 'right', cell: (m) => <span className="tabular">{`${m.addedFiles} / ${m.existingFiles} / ${m.deletedFiles}`}</span> },
     { key: 'rows', header: 'Rows added', align: 'right', cell: (m) => <span className="tabular">{formatCompact(m.addedRows)}</span> },
     { key: 'seq', header: 'Seq', align: 'right', cell: (m) => <span className="tabular text-muted">{m.sequenceNumber}</span> },
+    ...(v3 ? [{ key: 'rowid', header: 'First row ID', align: 'right' as const, cell: (m: InspectManifest) => <span className="tabular">{formatNumber(m.firstRowId)}</span> }] : []),
     { key: 'len', header: 'Size', align: 'right', cell: (m) => <span className="tabular">{formatBytes(m.length)}</span> },
   ]
 
@@ -242,6 +263,7 @@ export function FilesTab({ q, md }: { q: { data?: InspectResult; error: unknown;
       {view === 'files' && (
         <>
           <DataTable columns={fileCols} rows={files} rowKey={fileKey} empty={<EmptyState title="No files match" className="m-3 border-0" />} />
+          {v3 && <p className="text-[12px] text-muted">* first row ID inherited from the manifest&apos;s first_row_id (row lineage). Files written before the upgrade to v3 have none until a later commit assigns them.</p>}
           {r.filesTruncated && <p className="text-[12px] text-muted">Showing the first {formatNumber(r.files.length)} files of {formatNumber(s.dataFiles + deletes)}.</p>}
         </>
       )}
