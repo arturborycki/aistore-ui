@@ -96,6 +96,8 @@ export interface LoadPlan {
   mapping: ColumnMapping[]
   loadId: string
   fileSize: number
+  /** the preview's inferred file schema, so the server checks types before reading */
+  fileSchema?: Schema
 }
 
 /** load.Result. */
@@ -106,6 +108,9 @@ export interface LoadResult {
   bytesRead: number
   bytesWritten: number
   warnings: LoadWarning[] | null
+  loadId?: string
+  /** the load id had already been committed; nothing was loaded twice */
+  replayed?: boolean
 }
 
 // ---------------------------------------------------------------- capabilities
@@ -310,11 +315,11 @@ export function uploadLoad(cluster: string, wh: string, ns: Namespace, table: st
 
 export const isAbort = (e: unknown) => e instanceof DOMException ? e.name === 'AbortError' : (e as Error | null)?.name === 'AbortError'
 
-/** The row errors of a 422 LoadRejected (error.details.errors). */
+/** The row errors of a 422 LoadRejected (error.details.errors), or its mapping problems (error.details.problems). */
 export function rowErrorsOf(err: unknown): RowError[] {
   if (!(err instanceof ApiError)) return []
-  const e = err.body?.error as { details?: { errors?: unknown } } | undefined
-  const list = e?.details?.errors
+  const e = err.body?.error as { details?: { errors?: unknown; problems?: unknown } } | undefined
+  const list = Array.isArray(e?.details?.errors) ? e.details.errors : e?.details?.problems
   if (!Array.isArray(list)) return []
   return list
     .filter((x): x is Record<string, unknown> => !!x && typeof x === 'object' && typeof (x as { message?: unknown }).message === 'string')
@@ -346,6 +351,8 @@ export function describeLoadError(err: unknown, maxBytes?: number): LoadFailure 
   switch (true) {
     case err.status === 422 && err.type === 'LoadRejected': {
       const rows = rowErrorsOf(err)
+      const mapping = Array.isArray((err.body?.error as { details?: { problems?: unknown } } | undefined)?.details?.problems)
+      if (mapping) return { ...base, rowErrors: rows, title: 'The column mapping was rejected', message: `${msg} Nothing was loaded; change the mapping and load again.` }
       return {
         ...base,
         rowErrors: rows,

@@ -99,6 +99,7 @@ export function LoadDataDialog({
         mapping: toPlanMapping(tableSchema.fields, choice),
         loadId: newLoadId(),
         fileSize: file.size,
+        fileSchema: data?.schema,
       },
     })
     if (r.result) {

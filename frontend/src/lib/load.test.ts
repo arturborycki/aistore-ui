@@ -214,6 +214,18 @@ describe('uploadLoad', () => {
     expect(f.rowErrors).toHaveLength(2)
   })
 
+  it('parses 422 mapping problems', async () => {
+    FakeXHR.respond = (x) =>
+      x.finish(422, {
+        error: { message: 'the mapping cannot be loaded', type: 'LoadRejected', code: 422, details: { problems: [{ column: 'id', message: 'required column has no file column', blocking: true }] } },
+      })
+    const err = await uploadLoad('local', 'wh', ['ns'], 't', plan, file).promise.catch((e) => e)
+    expect(rowErrorsOf(err)).toEqual([{ line: undefined, row: undefined, column: 'id', message: 'required column has no file column' }])
+    const f = describeLoadError(err)
+    expect(f.title).toBe('The column mapping was rejected')
+    expect(f.rowErrors).toHaveLength(1)
+  })
+
   it('explains 429 LoadBusy and 413 TooLarge', async () => {
     FakeXHR.respond = (x) => x.finish(429, { error: { message: 'no free load slot', type: 'LoadBusy', code: 429 } })
     const busy = await uploadLoad('local', 'wh', ['ns'], 't', plan, file).promise.catch((e) => e)

@@ -213,6 +213,7 @@ export function CreateTablePage() {
         mapping: createMapping(fields, fileMeta?.origin ?? new Map()),
         loadId: newLoadId(),
         fileSize: file.size,
+        fileSchema: preview.data?.schema,
       },
     })
     if (r.result) {
