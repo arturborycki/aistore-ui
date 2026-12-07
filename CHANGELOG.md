@@ -17,7 +17,9 @@ All notable changes to this project are documented here. Versions follow
 - The test server supports S3 multipart upload, ranged reads, unsigned
   payloads and the `add-snapshot` commit (with v3 row-lineage checks).
 - `docs/DATA_LOADING.md`: results of the Phase 0 spike (§13); the writer
-  library is iceberg-go.
+  library is iceberg-go. Lab-cluster results: v2, v3 and partitioned
+  appends, `first-row-id` checks, and the AIStor permissions a load needs
+  (§8).
 
 ## [0.3.1] - 2026-12-05
 

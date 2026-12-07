@@ -1,6 +1,6 @@
 # Next session memo
 
-_Last updated: 2026-12-05._
+_Last updated: 2026-12-07._
 
 ## State of the repository
 
@@ -40,7 +40,17 @@ _Last updated: 2026-12-05._
     maintenance job**, so compaction and unreferenced-file removal only run
     on AIStor's schedule. Not yet tried against the user's AIStor.
   - #56: `docs/DATA_LOADING.md`, design for CSV/Parquet loading in the BFF.
-    The user accepted all proposals (§12). Next: the Phase 0 spike (§11).
+    The user accepted all proposals (§12).
+  - #60 and this PR: Phase 0 spike done (§13). iceberg-go v0.8.0 chosen;
+    S3 signing fix for keys with `=` (in Unreleased); test server supports
+    writes. Lab cluster: v2/v3/partitioned appends OK, `first-row-id`
+    validated (bad value → generic 500), AIStor `append` update unusable,
+    load permissions in §8. Spike program on branch `claude/load-spike`
+    (not for merge). Lab user `uitest-loader` (policy `uitest-loader`,
+    secret in git-ignored `deploy/local/uitest-loader.env`).
+  - Lab access from this Mac needs macOS Local Network permission for the
+    terminal app (Swarm); without it non-Apple binaries get "no route to
+    host" while `curl` works.
   - Advisory GHSA-52v8-fjmv-939x (high) published for the 0.1.0–0.2.1
     sign-in bypass.
 - **2026-12-03: v0.3.0** (#45, #48, #47, #49, #50; #54 pins the TrueNAS YAML
@@ -127,9 +137,9 @@ _Last updated: 2026-12-05._
 1. **The user upgrades the TrueNAS app to 0.3.1** (they run 0.3.0 since
    2026-12-04). Then try a v3 table with the new types, the namespace
    upgrade, and "Run now" on the user's AIStor.
-2. **Data loading, Phase 0 spike** (`docs/DATA_LOADING.md` §11): library
-   choice, memory per load, permissions; writes only to `uitest_*` tables
-   in `edw1.scratch`.
+2. **Data loading, Phase 1** (`docs/DATA_LOADING.md` §11): own CSV-to-Arrow
+   reader (line/column errors), `load.maxPartitions`, 500-on-commit check
+   by load id (§7). Lab writes only to `uitest_*` tables in `edw1.scratch`.
 3. **Watch for the Renovate PR on truenas/apps** bumping
    `iceberg-catalog-ui` to 0.3.x, then refresh `deploy/truenas-catalog/`.
    Optional: our own PR adding a serving toggle to the catalog form.
