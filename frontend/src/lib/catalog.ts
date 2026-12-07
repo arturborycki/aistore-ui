@@ -473,14 +473,27 @@ export interface InspectColumn {
 
 export interface InspectFile {
   path: string
-  content: 'data' | 'position-deletes' | 'equality-deletes'
+  /** deletion-vector: a v3 deletion vector, a blob inside a Puffin file that may hold several */
+  content: 'data' | 'position-deletes' | 'equality-deletes' | 'deletion-vector'
   format: string
   specId: number
   partition?: { name: string; value: string }[]
   records: number
+  /** size of the whole file (for a deletion vector, its Puffin file) */
   size: number
   status: 'added' | 'existing'
   sequenceNumber?: number
+  fileSequenceNumber?: number
+  /** data file a deletion vector (or a single-file position delete file) applies to */
+  referencedDataFile?: string
+  /** a deletion vector's blob within its Puffin file */
+  contentOffset?: number
+  contentSizeInBytes?: number
+  /** field ids an equality delete file matches on */
+  equalityIds?: number[]
+  /** v3 row lineage: the file's first _row_id, inherited from its manifest when `firstRowIdInherited` */
+  firstRowId?: number
+  firstRowIdInherited?: boolean
 }
 
 export interface InspectManifest {
@@ -496,6 +509,8 @@ export interface InspectManifest {
   existingRows: number
   deletedRows: number
   sequenceNumber: number
+  /** v3 row lineage: first _row_id of a data manifest */
+  firstRowId?: number
 }
 
 export interface InspectPartition {
@@ -515,11 +530,23 @@ export interface InspectResult {
     dataManifests: number
     deleteManifests: number
     dataFiles: number
+    /** position delete files, deletion vectors excluded */
     positionDeleteFiles: number
     equalityDeleteFiles: number
+    deletionVectors: number
+    /** distinct Puffin files holding the deletion vectors */
+    puffinFiles: number
     records: number
+    /** records of all delete files and deletion vectors */
     deleteFileRecords: number
+    positionDeleteRecords: number
+    equalityDeleteRecords: number
+    deletionVectorRecords: number
+    /** data records minus position deletes and deletion vectors; an upper bound when `liveRecordsUpperBound` (equality deletes) */
+    liveRecords: number
+    liveRecordsUpperBound: boolean
     dataSize: number
+    /** delete files plus each deletion vector's blob size */
     deleteSize: number
     entriesScanned: number
     manifestsScanned: number

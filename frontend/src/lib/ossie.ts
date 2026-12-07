@@ -16,6 +16,13 @@ export type Datatype = (typeof DATATYPES)[number]
 /** Relationship cardinality (0.3.0.dev0); absent means ManyToOne. */
 export const CARDINALITIES = ['ManyToOne', 'OneToOne', 'OneToMany'] as const
 export type Cardinality = (typeof CARDINALITIES)[number]
+/** extended_metadata vocabularies (0.3.0.dev0), in the schema's order. */
+export const DEFAULT_AGGREGATIONS = ['sum', 'avg', 'min', 'max', 'count', 'count_distinct', 'median', 'stddev', 'variance', 'none'] as const
+export type DefaultAggregation = (typeof DEFAULT_AGGREGATIONS)[number]
+export const DEFAULT_TIME_GRANULARITIES = ['day', 'week', 'month', 'quarter', 'year', 'auto'] as const
+export type DefaultTimeGranularity = (typeof DEFAULT_TIME_GRANULARITIES)[number]
+export const DESIRED_DIRECTIONS = ['higher_is_better', 'lower_is_better', 'neutral'] as const
+export type DesiredDirection = (typeof DESIRED_DIRECTIONS)[number]
 
 export type AIContext = string | { instructions?: string; synonyms?: string[]; examples?: string[]; [k: string]: unknown }
 
@@ -37,14 +44,29 @@ export interface Expression {
   sql?: string
   nonportable_dialects?: DialectExpression[]
 }
+/** Hints that never change query results (0.3.0.dev0). */
+export interface FieldMetadata {
+  default_aggregation?: DefaultAggregation
+  default_time_granularity?: DefaultTimeGranularity
+  hidden?: boolean
+  group_labels?: string[]
+}
+export interface MetricMetadata {
+  desired_direction?: DesiredDirection
+  hidden?: boolean
+  group_labels?: string[]
+}
 export interface OField {
   name: string
   expression: Expression
   dimension?: { is_time?: boolean }
   label?: string
+  /** name shown to users (0.3.0.dev0); references use name */
+  display_name?: string
   description?: string
   datatype?: Datatype
   ai_context?: AIContext
+  extended_metadata?: FieldMetadata
   nonportable_extensions?: Extension[]
 }
 export interface ODataset {
@@ -72,9 +94,12 @@ export interface ORelationship {
 export interface OMetric {
   name: string
   expression: Expression
+  /** name shown to users (0.3.0.dev0); references use name */
+  display_name?: string
   description?: string
   datatype?: Datatype
   ai_context?: AIContext
+  extended_metadata?: MetricMetadata
   nonportable_extensions?: Extension[]
 }
 export interface OssieModel {
@@ -376,6 +401,22 @@ export function withTime(f: OField, value: boolean): OField {
   return next
 }
 
+/**
+ * Applies a change to extended_metadata. Unset keys (undefined, false
+ * hidden, no group labels) are removed, and an empty object becomes
+ * undefined, so the document only carries what was chosen.
+ */
+export function withMetadata<T extends FieldMetadata | MetricMetadata>(current: T | undefined, patch: Partial<T>): T | undefined {
+  const next: Record<string, unknown> = { ...current, ...patch }
+  for (const [k, v] of Object.entries(next)) {
+    if (v === undefined || v === '' || (k === 'hidden' && v === false) || (Array.isArray(v) && v.length === 0)) delete next[k]
+  }
+  return Object.keys(next).length ? (next as T) : undefined
+}
+
+/** Whether the model's version has display_name and extended_metadata. */
+export const hasPresentation = (m: OssieModel) => m.version !== '0.2.0.dev0'
+
 /** Stable comparison of two models (for dirty checks). */
 export const sameModel = (a: OssieModel | null | undefined, b: OssieModel | null | undefined) => JSON.stringify(a) === JSON.stringify(b)
 
@@ -484,7 +525,7 @@ export function metricProblems(model: OssieModel, sql: string): string[] {
     }
     const ds = model.datasets.find((d) => d.name === r.parts[0])
     if (!ds) out.push(`Unknown dataset ${r.parts[0]}`)
-    else if (ds.fields?.length && !ds.fields.some((f) => f.name === r.parts[1])) out.push(`${ds.name} has no field ${r.parts[1]}`)
+    else if (ds.fields?.length && !ds.fields.some((f) => f.name === r.parts[1]) && !ds.metrics?.some((m) => m.name === r.parts[1])) out.push(`${ds.name} has no field ${r.parts[1]}`)
   }
   return [...new Set(out)]
 }

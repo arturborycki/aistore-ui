@@ -10,6 +10,7 @@ import { Tooltip } from '@/components/ui/tooltip'
 import type { InspectFile, InspectManifest, InspectPartition, InspectResult } from '@/lib/catalog'
 import { cn } from '@/lib/cn'
 import { formatBytes, formatCompact, formatNumber } from '@/lib/format'
+import { fieldNames, type TableMetadata } from '@/lib/iceberg'
 
 const SMALL_FILE = 32 * 1024 * 1024
 
@@ -24,11 +25,29 @@ function partLabel(p?: { name: string; value: string }[]) {
 
 type View = 'partitions' | 'files' | 'manifests'
 
+const contentLabel: Record<InspectFile['content'], string> = {
+  data: 'data',
+  'position-deletes': 'position deletes',
+  'equality-deletes': 'equality deletes',
+  'deletion-vector': 'deletion vector',
+}
+
+/** Several deletion vectors share one Puffin file, so the path alone is not a key. */
+const fileKey = (x: InspectFile) => `${x.content}|${x.path}|${x.contentOffset ?? ''}|${x.referencedDataFile ?? ''}`
+
+/** Field id → column name across all schema versions (equality deletes may use dropped columns). */
+function allFieldNames(md: TableMetadata): Map<number, string> {
+  const out = new Map<number, string>()
+  for (const s of md.schemas) for (const [id, n] of fieldNames(s)) if (!out.has(id)) out.set(id, n)
+  return out
+}
+
 /**
  * Iceberg "metadata tables" for a snapshot: partitions, data and delete files,
  * and manifests, read from the table's manifest files.
  */
-export function FilesTab({ q, location }: { q: { data?: InspectResult; error: unknown; isPending: boolean; refetch: () => void }; location: string }) {
+export function FilesTab({ q, md }: { q: { data?: InspectResult; error: unknown; isPending: boolean; refetch: () => void }; md: TableMetadata }) {
+  const location = md.location
   const [view, setView] = useState<View>('partitions')
   const [filter, setFilter] = useState('')
   const r = q.data
@@ -37,6 +56,9 @@ export function FilesTab({ q, location }: { q: { data?: InspectResult; error: un
   const partitions = useMemo(() => (r?.partitions ?? []).filter((p) => !f || partLabel(p.values).toLowerCase().includes(f)), [r, f])
   const files = useMemo(() => (r?.files ?? []).filter((x) => !f || x.path.toLowerCase().includes(f) || partLabel(x.partition).toLowerCase().includes(f)), [r, f])
   const manifests = useMemo(() => (r?.manifests ?? []).filter((m) => !f || m.path.toLowerCase().includes(f)), [r, f])
+  const names = useMemo(() => allFieldNames(md), [md])
+  // Row lineage (first_row_id) exists only in format v3.
+  const v3 = md['format-version'] >= 3
 
   if (q.isPending) {
     return (
@@ -59,7 +81,12 @@ export function FilesTab({ q, location }: { q: { data?: InspectResult; error: un
     )
   }
   const s = r.summary
-  const deletes = s.positionDeleteFiles + s.equalityDeleteFiles
+  const deletes = s.positionDeleteFiles + s.equalityDeleteFiles + (s.deletionVectors ?? 0)
+  const deleteKinds = [
+    s.positionDeleteFiles > 0 && `${formatNumber(s.positionDeleteFiles)} position`,
+    s.equalityDeleteFiles > 0 && `${formatNumber(s.equalityDeleteFiles)} equality`,
+    s.deletionVectors > 0 && `${formatNumber(s.deletionVectors)} deletion vector${s.deletionVectors === 1 ? '' : 's'} in ${formatNumber(s.puffinFiles)} Puffin file${s.puffinFiles === 1 ? '' : 's'}`,
+  ].filter(Boolean)
   const small = r.files.filter((x) => x.content === 'data' && x.size < SMALL_FILE).length
   const avg = s.dataFiles ? s.dataSize / s.dataFiles : 0
 
@@ -76,20 +103,64 @@ export function FilesTab({ q, location }: { q: { data?: InspectResult; error: un
       key: 'path',
       header: 'File',
       cell: (x) => (
-        <Tooltip content={x.path}>
-          <span className="block max-w-[520px] truncate font-mono text-[12px]">{rel(x.path, location)}</span>
-        </Tooltip>
+        <div className="min-w-0">
+          <Tooltip content={x.path}>
+            <span className="block max-w-[520px] truncate font-mono text-[12px]">{rel(x.path, location)}</span>
+          </Tooltip>
+          {x.referencedDataFile && (
+            <Tooltip content={x.referencedDataFile}>
+              <span className="block max-w-[520px] truncate text-[11.5px] text-muted">
+                applies to <span className="font-mono">{rel(x.referencedDataFile, location)}</span>
+              </span>
+            </Tooltip>
+          )}
+          {x.equalityIds && x.equalityIds.length > 0 && (
+            <span className="block text-[11.5px] text-muted">
+              matches on <span className="font-mono">{x.equalityIds.map((id) => names.get(id) ?? `field ${id}`).join(', ')}</span>
+            </span>
+          )}
+        </div>
       ),
     },
     {
       key: 'content',
       header: 'Content',
-      cell: (x) => <Badge tone={x.content === 'data' ? 'neutral' : 'warning'}>{x.content === 'data' ? x.format : x.content.replace('-', ' ')}</Badge>,
+      cell: (x) => <Badge tone={x.content === 'data' ? 'neutral' : 'warning'}>{x.content === 'data' ? x.format : contentLabel[x.content]}</Badge>,
     },
     { key: 'part', header: 'Partition', cell: (x) => <span className="font-mono text-[12px] text-muted">{partLabel(x.partition)}</span> },
-    { key: 'rec', header: 'Records', align: 'right', cell: (x) => <span className="tabular">{formatNumber(x.records)}</span> },
-    { key: 'size', header: 'Size', align: 'right', cell: (x) => <span className={cn('tabular', x.content === 'data' && x.size < SMALL_FILE && 'text-warning')}>{formatBytes(x.size)}</span> },
+    { key: 'rec', header: 'Records', align: 'right', cell: (x) => <span className="tabular" title={x.content === 'data' ? undefined : 'Deleted rows'}>{formatNumber(x.records)}</span> },
+    {
+      key: 'size',
+      header: 'Size',
+      align: 'right',
+      cell: (x) =>
+        x.content === 'deletion-vector' && x.contentSizeInBytes != null ? (
+          <Tooltip content={`Blob at offset ${formatNumber(x.contentOffset)} of a ${formatBytes(x.size)} Puffin file`}>
+            <span className="tabular">{formatBytes(x.contentSizeInBytes)}</span>
+          </Tooltip>
+        ) : (
+          <span className={cn('tabular', x.content === 'data' && x.size < SMALL_FILE && 'text-warning')}>{formatBytes(x.size)}</span>
+        ),
+    },
     { key: 'status', header: 'Status', cell: (x) => <span className="text-[12px] text-muted">{x.status}</span> },
+    ...(v3
+      ? [
+          {
+            key: 'rowid',
+            header: 'First row ID',
+            align: 'right' as const,
+            cell: (x: InspectFile) =>
+              x.firstRowId == null ? (
+                <span className="text-subtle">—</span>
+              ) : (
+                <span className="tabular" title={x.firstRowIdInherited ? 'Inherited from the manifest' : 'Written in the manifest entry'}>
+                  {formatNumber(x.firstRowId)}
+                  {x.firstRowIdInherited && <span className="text-subtle">*</span>}
+                </span>
+              ),
+          },
+        ]
+      : []),
   ]
   const manCols: Column<InspectManifest>[] = [
     {
@@ -106,6 +177,7 @@ export function FilesTab({ q, location }: { q: { data?: InspectResult; error: un
     { key: 'files', header: 'Files (added / existing / deleted)', align: 'right', cell: (m) => <span className="tabular">{`${m.addedFiles} / ${m.existingFiles} / ${m.deletedFiles}`}</span> },
     { key: 'rows', header: 'Rows added', align: 'right', cell: (m) => <span className="tabular">{formatCompact(m.addedRows)}</span> },
     { key: 'seq', header: 'Seq', align: 'right', cell: (m) => <span className="tabular text-muted">{m.sequenceNumber}</span> },
+    ...(v3 ? [{ key: 'rowid', header: 'First row ID', align: 'right' as const, cell: (m: InspectManifest) => <span className="tabular">{formatNumber(m.firstRowId)}</span> }] : []),
     { key: 'len', header: 'Size', align: 'right', cell: (m) => <span className="tabular">{formatBytes(m.length)}</span> },
   ]
 
@@ -120,14 +192,34 @@ export function FilesTab({ q, location }: { q: { data?: InspectResult; error: un
       <p className="-mb-2 text-[12px] text-muted">
         Counted from the manifests of this snapshot. The totals in the page header come from the snapshot summary written by the engine, so the two can differ.
       </p>
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
-        <StatCard label="Records" hint="From the manifests" value={<span title={formatNumber(s.records)}>{formatCompact(s.records)}</span>} />
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-7">
+        <StatCard label="Records" hint="In data files, before deletes" value={<span title={formatNumber(s.records)}>{formatCompact(s.records)}</span>} />
+        <StatCard
+          label="Live rows"
+          value={
+            <span title={formatNumber(s.liveRecords)}>
+              {s.liveRecordsUpperBound && '≤ '}
+              {formatCompact(s.liveRecords)}
+            </span>
+          }
+          hint={s.liveRecordsUpperBound ? 'at most: equality deletes not applied' : deletes ? 'estimated, after deletes' : 'no deletes'}
+        />
         <StatCard label="Data files" value={formatNumber(s.dataFiles)} hint={`average ${formatBytes(avg)}`} />
         <StatCard label="Data size" value={formatBytes(s.dataSize)} hint="From the manifests" />
-        <StatCard label="Delete files" value={formatNumber(deletes)} hint={deletes ? `${formatCompact(s.deleteFileRecords)} deleted rows · ${formatBytes(s.deleteSize)}` : 'none'} />
+        <StatCard
+          label="Delete files"
+          value={formatNumber(deletes)}
+          hint={deletes ? <span title={deleteKinds.join(' · ')}>{`${formatCompact(s.deleteFileRecords)} deleted rows · ${formatBytes(s.deleteSize)}`}</span> : 'none'}
+        />
         <StatCard label="Manifests" value={formatNumber(s.manifests)} hint={s.deleteManifests ? `${s.deleteManifests} for deletes` : undefined} />
         <StatCard label="Partitions" value={formatNumber(r.partitions.length)} />
       </div>
+      {deletes > 0 && (
+        <p className="-mt-1 text-[12px] text-muted">
+          Delete files: {deleteKinds.join(' · ')}. Live rows subtract position deletes and deletion vectors from the data records
+          {s.liveRecordsUpperBound ? '; rows removed by equality deletes are only known when the data is read, so the figure is an upper bound.' : '.'}
+        </p>
+      )}
       {(r.truncated || (small > 0 && s.dataFiles > 1) || s.filesWithoutStats > 0) && (
         <ul className="flex flex-col gap-1 rounded-[var(--radius-card)] border border-warning/40 bg-warning-subtle px-3 py-2 text-[12.5px] text-warning">
           {r.truncated && (
@@ -170,7 +262,8 @@ export function FilesTab({ q, location }: { q: { data?: InspectResult; error: un
       {view === 'partitions' && <DataTable columns={partCols} rows={partitions} rowKey={(p) => `${p.specId}|${partLabel(p.values)}`} empty={<EmptyState title="No partitions match" className="m-3 border-0" />} />}
       {view === 'files' && (
         <>
-          <DataTable columns={fileCols} rows={files} rowKey={(x) => x.path} empty={<EmptyState title="No files match" className="m-3 border-0" />} />
+          <DataTable columns={fileCols} rows={files} rowKey={fileKey} empty={<EmptyState title="No files match" className="m-3 border-0" />} />
+          {v3 && <p className="text-[12px] text-muted">* first row ID inherited from the manifest&apos;s first_row_id (row lineage). Files written before the upgrade to v3 have none until a later commit assigns them.</p>}
           {r.filesTruncated && <p className="text-[12px] text-muted">Showing the first {formatNumber(r.files.length)} files of {formatNumber(s.dataFiles + deletes)}.</p>}
         </>
       )}

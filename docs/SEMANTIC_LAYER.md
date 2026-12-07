@@ -17,13 +17,19 @@ that BI tools, semantic layers and AI agents can consume.
 Interchange*, OSI) is a vendor-neutral specification for exchanging semantic
 models. The spec is in `core-spec/` of
 [apache/ossie](https://github.com/apache/ossie): `spec.md`, `spec.yaml` and
-`ossie-schema.json`. The UI reads and writes **`0.3.0.dev0`** (the current
-development version, the default for new models) and **`0.2.0.dev0`** (which
-it replaces; upstream will not release 0.2.0). Neither is released, so each
-schema is pinned to an upstream commit (see §12). The table below uses the
+`ossie-schema.json`. The UI reads and writes **`0.3.0.dev0`**, the current
+development version and the default for new models. Upstream has published no
+release yet; the next planned one is 0.3.0-incubating. The schema is pinned to
+an upstream commit (see §12).
+
+**`0.2.0.dev0` is legacy.** Upstream abandoned it ("There will be no 0.2.0
+release", apache/ossie#691). The UI still reads it, upgrades it, and keeps
+writing it for models that use it, and `semantic.specVersion: 0.2.0.dev0`
+still makes new models use it. Prefer 0.3.0.dev0. The table below uses the
 0.3.0.dev0 names; 0.2.0.dev0 calls `nonportable_extensions`
 `custom_extensions` and `nonportable_dialects` `dialects`, stores extension
-`data` as a string, and has no relationship `cardinality`.
+`data` as a string, and has no relationship `cardinality`, `display_name`
+or `extended_metadata`.
 
 A model is one document:
 
@@ -31,9 +37,10 @@ A model is one document:
 |---|---|
 | **model** (top level) | `version`, `name`, `description`, `ai_context`, `datasets[]`, `relationships[]`, `metrics[]`, `nonportable_extensions[]` |
 | **dataset** (a logical table) | `name`, `source` (`db.schema.table` or a query), `primary_key[]`, `unique_keys[][]`, `description`, `ai_context`, `fields[]`, `metrics[]` (dataset-scoped), `nonportable_extensions[]` |
-| **field** (row-level attribute) | `name`, `expression` (required), `dimension.is_time`, `label`, `description`, `datatype`, `ai_context`, `nonportable_extensions[]` |
+| **field** (row-level attribute) | `name`, `expression` (required), `dimension.is_time`, `label`, `display_name`, `description`, `datatype`, `ai_context`, `extended_metadata`, `nonportable_extensions[]` |
 | **relationship** (FK join) | `name`, `from`, `to`, `from_columns[]`, `to_columns[]`, `cardinality` (`ManyToOne` by default, `OneToOne`, `OneToMany`), `ai_context` |
-| **metric** (aggregate, may span datasets) | `name`, `expression.dialects[]`, `description`, `datatype`, `ai_context` |
+| **metric** (aggregate, may span datasets) | `name`, `expression`, `display_name`, `description`, `datatype`, `ai_context`, `extended_metadata` |
+| **extended_metadata** (hints that never change query results) | fields: `default_aggregation` (`sum`, `avg`, `min`, `max`, `count`, `count_distinct`, `median`, `stddev`, `variance`, `none`), `default_time_granularity` (`day` … `year`, `auto`), `hidden`, `group_labels[]`; metrics: `desired_direction` (`higher_is_better`, `lower_is_better`, `neutral`), `hidden`, `group_labels[]` |
 | **expression** | `sql` (portable, OSSIE_SQL_2026) and/or `nonportable_dialects: [{dialect, expression}]`, where `dialect` is any name (`ANSI_SQL`, `DAX`, …) |
 | **datatype** | `String`, `Integer`, `Decimal`, `Float`, `Boolean`, `Date`, `Time`, `DateTime`, `DateTimeTz`, `Opaque` |
 | **ai_context** | a string, or `{instructions, synonyms[], examples[], …}` |
@@ -102,7 +109,7 @@ semantic:
   enabled: true
   bucket: aistor-semantics        # created by the admin, with versioning enabled
   maxModelBytes: 1048576          # 1 MiB
-  specVersion: "0.3.0.dev0"       # version of new models (0.3.0.dev0 or 0.2.0.dev0)
+  specVersion: "0.3.0.dev0"       # version of new models (0.3.0.dev0, or the legacy 0.2.0.dev0)
   sourceFormat: "{warehouse}.{namespace}.{table}"   # how `source` is written (§4.2)
 ```
 
@@ -254,7 +261,7 @@ Edits here update the table's dataset in the chosen model file.
 | **Overview** | name, description, model-level `ai_context` (instructions, example questions) |
 | **Datasets** | add or remove tables; per dataset: description, synonyms, primary and unique keys, fields (the grid from §6.2), **derived fields** (expression editor) |
 | **Relationships** | an ER diagram (SVG, datasets as boxes, FK arrows) and a form: from dataset + columns → to dataset + key columns. **Suggestions** come from names (`customer_id` ↔ a `customers` primary key) and from matching types. Key columns must match in count and type family |
-| **Metrics** | name, description, datatype, and an SQL editor per dialect with syntax highlighting (existing `SqlView` tokenizer) and autocomplete of `dataset.field`. Referenced columns are checked live |
+| **Metrics** | name, display name, description, datatype, extended metadata (group labels, desired direction, hidden), and an SQL editor per dialect with syntax highlighting (existing `SqlView` tokenizer) and autocomplete of `dataset.field`. Referenced columns are checked live |
 | **AI context** | instructions, synonyms and example questions at model, dataset, field and metric level, with a preview of the text an agent will see |
 | **YAML** | the canonical document (read-only by default; an "Edit YAML" mode with server validation), download as YAML or JSON |
 | **History** | object versions: who, when, diff between any two (existing `diff` view), restore |
@@ -265,7 +272,13 @@ from Iceberg change sets; one S3 object is atomic, but it cannot join an
 Iceberg transaction. That is stated in the change-set tray.
 
 Search: the ⌘K server search (already built) also matches model, dataset,
-metric and synonym names, so a user can type "revenue" and find `net_revenue`.
+field, metric and synonym names and display names, so a user can type
+"revenue" and find `net_revenue`.
+
+Fields (the expanded row of the grid) and metrics also edit the 0.3.0.dev0
+presentation properties: display name, group labels, hidden, and default
+aggregation and time granularity (fields) or desired direction (metrics).
+They are disabled on 0.2.0.dev0 models.
 
 ---
 
@@ -370,7 +383,7 @@ order we would ship them:
   - the expression reference extractor.
 - **Conformance:**
   - every model the UI writes validates with the upstream `validation/` tool in CI;
-  - the upstream `examples/tpcds_semantic_model.yaml` imports cleanly.
+  - every upstream semantic-model example (`examples/`) imports cleanly.
 - **Test server:** add an S3 object store (GET, PUT with conditional headers,
   DELETE, list, versions) to `aistortest`, with per-user PBAC on prefixes, the
   same way the catalog enforces allowed operations.
@@ -433,12 +446,18 @@ S1–S2 are useful on their own: documented tables, published as standard Ossie 
 - **Two helper endpoints** keep previews exact: `POST /semantic/render` (canonical YAML of a draft, as `{"yaml": …}`) and `POST /semantic/parse` (YAML to model, for the YAML editor and repairs).
 - **Relationship suggestions** match a field to another dataset's single-column primary key by name (`customer_id`, or `id` ↔ `<dataset>_id`) and type.
 - **Not implemented (open question 6):** writing a pointer property into Iceberg tables. Usage is found by scanning models (`semantic.maxScan`), which is enough for the table Semantics tab and the schema-evolution warning.
-- **Spec versions (0.2.0.dev0 and 0.3.0.dev0):**
+- **Spec versions (0.3.0.dev0, and the legacy 0.2.0.dev0):**
   - Each document is validated against the schema of the version it declares. A 0.2.0.dev0 document passes if either the final 0.2.0.dev0 schema or the September 2026 one (used up to UI 0.2.1) accepts it. 0.1 documents (`semantic_model` lists) are refused with a hint.
   - The server keeps one internal model in the 0.3.0.dev0 shape; the UI API always uses that shape. Stored files and the serving API use the shape of the document's own version, and a save keeps the version.
   - **Upgrading** (the Overview tab's "Upgrade to 0.3.0.dev0", then Save) renames the lists and turns extension data into objects: a string holding a JSON object becomes that object, any other string becomes `{"value": …}`.
-  - Downgrading (serving only) fails when a relationship has a cardinality other than `ManyToOne`.
-  - The serving API converts on read: `GET /ossie/v1/models/…?spec=0.3.0.dev0`, and the MCP `get_model` tool's `spec` argument. `/ossie/v1/schema?version=…` returns either schema; the index lists each model's `specVersion`.
+  - **Downgrading** (serving only) turns extension data back into JSON text, and `{"value": s}` back into `s` when `s` is a string that is not a JSON object (the shape an upgrade produces), so extension data round-trips both ways. It drops `display_name` and `extended_metadata`, with a warning each, and fails when a relationship has a cardinality other than `ManyToOne`. A 0.2.0.dev0 model that sets any of the three cannot be saved.
+  - Numbers in `ai_context` and extension data are kept as written (also integers beyond 2^53). YAML-only values are refused: `.inf`/`.nan` anywhere, and timestamps or binary inside extension data (elsewhere an unquoted date stays text).
+  - The serving API converts on read: `GET /ossie/v1/models/…?spec=0.3.0.dev0`, and the MCP `get_model` tool's `spec` argument. What a conversion changes beyond names is reported (the `Ossie-Conversion-Warnings` header, or a `warnings` block from MCP; see [SERVING.md](SERVING.md)). `/ossie/v1/schema?version=…` returns either schema; the index lists each model's `specVersion`.
   - New expressions use the portable `sql`. Models written before keep their `ANSI_SQL` dialect, which the editor keeps editing.
   - Dataset-scoped metrics are validated (they reference their own fields, or `source.column`, and share names with the dataset's fields), searched and shown; they are edited in the YAML tab. Cardinality is edited in the relationship dialog.
-- **Upstream conformance:** the official schemas and the TPC-DS example are vendored under `backend/internal/semantic/`. A unit test imports the example, checks that the canonical output round-trips, and upgrades it to 0.3.0.dev0.
+- **Validation follows upstream's rules** (`core-spec/spec.md` and `validation/validate.py` at the pinned commit), with these severities:
+  - errors: keys (`primary_key`, `unique_keys`) and relationship columns that are not fields (keys: a warning in 0.2.0.dev0 documents, which upstream's own 0.2 TPC-DS example violated); in OSSIE_SQL_2026 expressions, an `AGG` call that is not `AGG(dataset.metric)` of a dataset-scoped metric (model metrics) or `AGG(source.measure)` (dataset metrics), `AGG` with `FILTER`, `OVER`, `WITHIN GROUP` or a null treatment, `AGG` in a field, and any call to the reserved `METRIC`;
+  - warnings: a bare `dataset.metric` outside `AGG`; relationship columns on a "one" side of the cardinality (`to` for ManyToOne, `from` for OneToMany, both for OneToOne) that cover no declared key (datasets without keys are not checked).
+  - Stricter than upstream: an unknown dataset or field in a model-scoped metric is an error here (upstream: a warning).
+  - Other dialects are opaque to the AGG and METRIC rules.
+- **Upstream conformance:** the official schemas and all semantic-model examples (`examples/*.yaml`, `minimal.json`) are vendored under `backend/internal/semantic/` at the pinned commit (see `spec/README.md`). A unit test parses and validates each, checks that the canonical output round-trips, and converts it to 0.2.0.dev0. The 0.2.0.dev0 TPC-DS example is kept to test reading and upgrading legacy documents.

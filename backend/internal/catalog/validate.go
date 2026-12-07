@@ -451,15 +451,39 @@ func checkFields(fields []schemaField) error {
 		if len(f.InitialDef) > 0 && string(f.InitialDef) != "null" || len(f.WriteDefault) > 0 && string(f.WriteDefault) != "null" {
 			return invalid("field %q: default column values are not supported by AIStor", f.Name)
 		}
-		// Recurse into nested struct types.
-		var nested schema
-		if len(f.Type) > 0 && f.Type[0] == '{' {
-			if json.Unmarshal(f.Type, &nested) == nil && nested.Type == "struct" {
-				if err := checkFields(nested.Fields); err != nil {
-					return err
-				}
-			}
+		if err := checkNestedType(f.Type); err != nil {
+			return err
 		}
+	}
+	return nil
+}
+
+// checkNestedType applies checkFields to the struct fields inside a type,
+// including structs nested in list elements and map keys or values.
+func checkNestedType(raw json.RawMessage) error {
+	if len(raw) == 0 || raw[0] != '{' {
+		return nil
+	}
+	var t struct {
+		Type    string          `json:"type"`
+		Fields  []schemaField   `json:"fields"`
+		Element json.RawMessage `json:"element"`
+		Key     json.RawMessage `json:"key"`
+		Value   json.RawMessage `json:"value"`
+	}
+	if json.Unmarshal(raw, &t) != nil {
+		return nil
+	}
+	switch t.Type {
+	case "struct":
+		return checkFields(t.Fields)
+	case "list":
+		return checkNestedType(t.Element)
+	case "map":
+		if err := checkNestedType(t.Key); err != nil {
+			return err
+		}
+		return checkNestedType(t.Value)
 	}
 	return nil
 }

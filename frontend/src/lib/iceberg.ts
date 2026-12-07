@@ -2,6 +2,7 @@
  * Apache Iceberg metadata types (REST catalog LoadTable / LoadView) and
  * pure helpers used by the table and view pages.
  */
+import { formatNumber } from './format'
 import type { Int64 } from './json'
 
 export type IcebergType = string | StructType | ListType | MapType
@@ -70,6 +71,10 @@ export interface Snapshot {
   'manifest-list'?: string
   'schema-id'?: number
   summary: { operation: string; [k: string]: string }
+  /** v3 row lineage: the first _row_id assigned in this snapshot (absent on snapshots written before a v3 upgrade) */
+  'first-row-id'?: number
+  /** v3 row lineage: upper bound of the rows assigned row ids in this snapshot */
+  'added-rows'?: number
 }
 
 export interface SnapshotRef {
@@ -85,6 +90,8 @@ export interface TableMetadata {
   'table-uuid': string
   location: string
   'last-sequence-number'?: number
+  /** v3 row lineage: higher than every assigned _row_id; the next snapshot's first-row-id */
+  'next-row-id'?: number
   'last-updated-ms': number
   'last-column-id': number
   'current-schema-id': number
@@ -223,6 +230,33 @@ export function flattenSchema(s: StructType): FlatField[] {
   return s.fields.flatMap((f) => flattenField(f, [], 0))
 }
 
+/**
+ * Dotted paths of the fields (nested ones included) that have an Iceberg v3
+ * `initial-default` or `write-default`, e.g. in a registered table.
+ */
+export function fieldsWithDefaults(s: StructType): string[] {
+  const out: string[] = []
+  const walkType = (t: IcebergType, path: string) => {
+    if (typeof t === 'string') return
+    if (t.type === 'struct') walkFields(t.fields, path)
+    else if (t.type === 'list') walkType(t.element, `${path}.element`)
+    else {
+      walkType(t.key, `${path}.key`)
+      walkType(t.value, `${path}.value`)
+    }
+  }
+  const walkFields = (fs: NestedField[], prefix: string) => {
+    for (const f of fs) {
+      const path = prefix ? `${prefix}.${f.name}` : f.name
+      // A null default is the same as none, so dropping it changes nothing.
+      if (f['initial-default'] != null || f['write-default'] != null) out.push(path)
+      walkType(f.type, path)
+    }
+  }
+  walkFields(s.fields, '')
+  return out
+}
+
 /** Maps field id → dotted column name for the given schema. */
 export function fieldNames(s: StructType): Map<number, string> {
   return new Map(flattenSchema(s).map((f) => [f.id, f.path.join('.')]))
@@ -276,6 +310,35 @@ export function summaryNumber(s: Snapshot | undefined, key: string): number | un
   if (v == null) return undefined
   const n = Number(v)
   return Number.isFinite(n) ? n : undefined
+}
+
+const plural = (n: number, one: string, many = `${one}s`) => `${formatNumber(n)} ${n === 1 ? one : many}`
+
+/**
+ * Row-level delete counters of a snapshot summary, for display next to the
+ * record counters: delete records added or removed (position deletes include
+ * deletion vectors' rows, as engines write them) and delete files, with the
+ * deletion vectors among them. Zero and absent counters are left out.
+ */
+export function snapshotDeleteCounters(s: Snapshot): { key: string; text: string; removed: boolean }[] {
+  const n = (k: string) => summaryNumber(s, k) ?? 0
+  const out: { key: string; text: string; removed: boolean }[] = []
+  const records = (k: string, sign: string, what: string, removed: boolean) => {
+    if (n(k) > 0) out.push({ key: k, text: `${sign}${plural(n(k), what)}`, removed })
+  }
+  records('added-position-deletes', '+', 'position delete', false)
+  records('removed-position-deletes', '−', 'position delete', true)
+  records('added-equality-deletes', '+', 'equality delete', false)
+  records('removed-equality-deletes', '−', 'equality delete', true)
+  const files = (prefix: 'added' | 'removed') => {
+    const dvs = n(`${prefix}-dvs`)
+    // Older writers omit added-delete-files; fall back to its parts.
+    const total = n(`${prefix}-delete-files`) || n(`${prefix}-position-delete-files`) + n(`${prefix}-equality-delete-files`) + dvs
+    if (total > 0) out.push({ key: `${prefix}-delete-files`, text: `${plural(total, 'delete file')} ${prefix}${dvs > 0 ? ` (${plural(dvs, 'deletion vector')})` : ''}`, removed: prefix === 'removed' })
+  }
+  files('added')
+  files('removed')
+  return out
 }
 
 export function currentSnapshot(md: TableMetadata): Snapshot | undefined {

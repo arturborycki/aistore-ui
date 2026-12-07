@@ -66,12 +66,14 @@ func TestCommitValidation(t *testing.T) {
 		t.Fatalf("good rejected: %v", err)
 	}
 	for name, body := range map[string]string{
-		"set-location":   `{"requirements":[],"updates":[{"action":"set-location","location":"s3://evil"}]}`,
-		"unknown action": `{"requirements":[],"updates":[{"action":"drop-everything"}]}`,
-		"wrong ident":    `{"identifier":{"namespace":["b"],"name":"t"},"requirements":[],"updates":[{"action":"set-properties","updates":{"k":"v"}}]}`,
-		"empty":          `{"requirements":[],"updates":[]}`,
-		"bad prop":       `{"requirements":[],"updates":[{"action":"set-properties","updates":{"write.data.path":"x"}}]}`,
-		"schema default": `{"requirements":[],"updates":[{"action":"add-schema","schema":{"type":"struct","fields":[{"id":1,"name":"a","type":"int","required":false,"write-default":1}]}}]}`,
+		"set-location":    `{"requirements":[],"updates":[{"action":"set-location","location":"s3://evil"}]}`,
+		"unknown action":  `{"requirements":[],"updates":[{"action":"drop-everything"}]}`,
+		"wrong ident":     `{"identifier":{"namespace":["b"],"name":"t"},"requirements":[],"updates":[{"action":"set-properties","updates":{"k":"v"}}]}`,
+		"empty":           `{"requirements":[],"updates":[]}`,
+		"bad prop":        `{"requirements":[],"updates":[{"action":"set-properties","updates":{"write.data.path":"x"}}]}`,
+		"schema default":  `{"requirements":[],"updates":[{"action":"add-schema","schema":{"type":"struct","fields":[{"id":1,"name":"a","type":"int","required":false,"write-default":1}]}}]}`,
+		"default in list": `{"requirements":[],"updates":[{"action":"add-schema","schema":{"type":"struct","fields":[{"id":1,"name":"l","required":false,"type":{"type":"list","element-id":2,"element-required":false,"element":{"type":"struct","fields":[{"id":3,"name":"x","type":"int","required":false,"initial-default":1}]}}}]}}]}`,
+		"default in map":  `{"requirements":[],"updates":[{"action":"add-schema","schema":{"type":"struct","fields":[{"id":1,"name":"m","required":false,"type":{"type":"map","key-id":2,"key":"string","value-id":3,"value-required":false,"value":{"type":"struct","fields":[{"id":4,"name":"y","type":"int","required":false,"write-default":2}]}}}]}}]}`,
 	} {
 		if _, err := vCommitTable(p, []byte(body)); err == nil {
 			t.Errorf("%s: accepted", name)

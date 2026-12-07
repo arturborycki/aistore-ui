@@ -2,6 +2,8 @@ package semantic
 
 import (
 	"encoding/json"
+	"io"
+	"strings"
 )
 
 // The 0.2.0.dev0 document shape. It differs from the internal (0.3.0.dev0)
@@ -120,10 +122,20 @@ func fromModel02(d *model02) *Model {
 
 // ---------------------------------------------------------------- internal → 0.2
 
-// dataString is extension data as 0.2.0.dev0 writes it: a string, normally JSON.
+// dataString is extension data as 0.2.0.dev0 writes it: a string, normally
+// JSON. It is the inverse of dataObject: {"value": s} where s is a string
+// that is not a JSON object (the shape dataObject wraps such a string in)
+// becomes s again, so data round-trips between the versions.
 func dataString(data any) string {
-	if s, ok := data.(string); ok {
-		return s
+	switch t := data.(type) {
+	case string:
+		return t
+	case map[string]any:
+		if v, ok := t["value"].(string); ok && len(t) == 1 {
+			if _, isObject := jsonObject(v); !isObject {
+				return v
+			}
+		}
 	}
 	return string(dataJSON(data))
 }
@@ -179,14 +191,13 @@ func toModel02(m *Model) *model02 {
 
 // dataObject is extension data as 0.3.0.dev0 requires it: an object. A
 // 0.2.0.dev0 string that holds a JSON object becomes that object; any other
-// string is kept under "value", so nothing is lost.
+// string is kept under "value", so nothing is lost (dataString reverses it).
 func dataObject(data any) (map[string]any, bool) {
 	switch t := data.(type) {
 	case map[string]any:
 		return t, true
 	case string:
-		var obj map[string]any
-		if json.Unmarshal([]byte(t), &obj) == nil && obj != nil {
+		if obj, ok := jsonObject(t); ok {
 			return obj, true
 		}
 		return map[string]any{"value": t}, false
@@ -195,4 +206,19 @@ func dataObject(data any) (map[string]any, bool) {
 	default:
 		return map[string]any{"value": t}, false
 	}
+}
+
+// jsonObject decodes s when it is exactly one JSON object. Numbers are kept
+// as written (json.Number), so large integers survive a round trip.
+func jsonObject(s string) (map[string]any, bool) {
+	dec := json.NewDecoder(strings.NewReader(s))
+	dec.UseNumber()
+	var obj map[string]any
+	if dec.Decode(&obj) != nil || obj == nil {
+		return nil, false
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, false // trailing content
+	}
+	return obj, true
 }

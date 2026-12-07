@@ -6,20 +6,68 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+### Added
+- Files tab: v3 deletion vectors (the data file each one applies to,
+  blob offset and size), the columns equality deletes match on, a
+  breakdown of delete files, and an estimated live-row count ("at most"
+  when there are equality deletes).
+- v3 row lineage: next row ID in the overview, first row ID and added
+  rows in snapshot details, manifest and data-file `first_row_id` in the
+  Files tab.
+- The snapshot list shows delete counters (position and equality
+  deletes, delete files, deletion vectors); the overview shows total
+  position and equality deletes.
+- The v3 upgrade dialogs (table and namespace) flag tables with position
+  delete files and remind that AIStor and every engine must support v3.
+- Ossie 0.3.0.dev0 `display_name` and `extended_metadata` (group labels,
+  hidden, default aggregation, default time granularity, desired
+  direction) on fields and metrics: editable in the model editor,
+  searchable, and dropped with a warning when a model is served as
+  0.2.0.dev0.
+- `/ossie/v1/models/…?spec=` returns conversion warnings in the
+  `Ossie-Conversion-Warnings` and `Ossie-Conversion-Warning-Count`
+  headers; MCP `get_model` returns them in a `warnings` block.
+
+### Changed
+- Format upgrades are limited to v1→v2, v1→v3 and v2→v3.
+- The bundled Ossie 0.3.0.dev0 schema follows apache/ossie 66438e7
+  (2026-12-07); all upstream example models are test fixtures.
+  0.2.0.dev0, which upstream abandoned, is documented as legacy.
+- Ossie validation follows upstream's rules: wrong `AGG`/`METRIC` forms
+  are errors, a bare `dataset.metric` is a warning, key coverage follows
+  the relationship's cardinality, and keys that are not fields are errors
+  in 0.3.0.dev0.
+
 ### Fixed
+- Deletion vectors were shown as position delete files, and the delete
+  size counted their shared Puffin file once per vector.
+- Evolving the schema of a table with column default values (for example
+  a registered table) silently dropped them. Schema evolution is now
+  blocked for such tables, with an explanation. The server's check for
+  default values also covers structs inside lists and maps.
 - Object requests signed keys containing characters such as `=`, spaces
   or `:` with the double URI encoding AWS uses for non-S3 services, so
   AIStor would refuse them. They are now signed the way S3 expects. No
   current screen reads such keys; loading data into partitioned tables
   will.
+- Ossie extension data now survives conversion between 0.2.0.dev0 and
+  0.3.0.dev0 unchanged, and large integers keep their precision.
+- YAML `.inf`/`.nan` in Ossie models were silently stored as 0; they, and
+  timestamps inside extension data, are now refused with a clear error.
+- The metrics editor flagged `AGG(dataset.metric)` as an unknown field.
 
 ### Development
+- The test server writes delete manifests (position deletes, deletion
+  vectors, equality deletes) and v3 row lineage for its sample tables.
 - The test server supports S3 multipart upload, ranged reads, unsigned
   payloads and the `add-snapshot` commit (with v3 row-lineage checks).
 - `docs/DATA_LOADING.md`: results of the Phase 0 spike (§13); the writer
   library is iceberg-go. Lab-cluster results: v2, v3 and partitioned
   appends, `first-row-id` checks, and the AIStor permissions a load needs
   (§8).
+- CI validates the Ossie documents the server writes with upstream's
+  `validation/validate.py`, and checks the bundled schema against the
+  pinned upstream commit.
 
 ## [0.3.1] - 2026-12-05
 

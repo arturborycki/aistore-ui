@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { NestedField, TableMetadata } from './iceberg'
+import { fieldsWithDefaults, type NestedField, type TableMetadata } from './iceberg'
 import { stringifyJSON } from './json'
 import {
   assignPartitionFieldIds,
@@ -9,12 +9,16 @@ import {
   removeSnapshotsChange,
   rollbackChange,
   schemaChange,
+  schemaEvolutionBlocked,
   sortChange,
   specChange,
   stageChange,
   toTransaction,
   transformsFor,
+  canUpgradeFormat,
+  preflightSummary,
   upgradeFormatChange,
+  upgradePreflight,
 } from './commits'
 import { canPromote, droppedIds, identifierCandidates, fieldFromIceberg, newField, toIcebergFields, validateFields } from './schemaModel'
 
@@ -60,6 +64,32 @@ describe('schema evolution', () => {
     expect(ch.requirements).toContainEqual({ type: 'assert-last-assigned-field-id', 'last-assigned-field-id': 3 })
     expect(ch.updates[0]).toMatchObject({ action: 'add-schema', 'last-column-id': 4, schema: { 'schema-id': 1, 'identifier-field-ids': [1] } })
     expect(ch.updates[1]).toEqual({ action: 'set-current-schema', 'schema-id': -1 })
+  })
+  it('refuses to evolve a schema that has default values, which would drop them', () => {
+    const withDefaults = {
+      ...md,
+      schemas: [
+        {
+          ...md.schemas[0],
+          fields: [
+            ...md.schemas[0].fields,
+            { id: 4, name: 'status', type: 'string', required: false, 'initial-default': 'new', 'write-default': 'new' },
+            { id: 5, name: 'addr', required: false, type: { type: 'struct', fields: [{ id: 6, name: 'country', type: 'string', required: false, 'write-default': 'PL' }] } },
+            { id: 7, name: 'note', type: 'string', required: false, 'initial-default': null },
+          ],
+        },
+      ],
+    } as TableMetadata
+    // A null default is the same as none.
+    expect(fieldsWithDefaults(withDefaults.schemas[0])).toEqual(['status', 'addr.country'])
+    expect(schemaEvolutionBlocked(md)).toBeNull()
+    const why = schemaEvolutionBlocked(withDefaults)
+    expect(why).toMatch(/AIStor does not support column default values/)
+    expect(why).toContain('status, addr.country')
+    // The editor would rebuild the fields without their defaults; the commit is refused instead.
+    const { fields, lastId } = toIcebergFields(withDefaults.schemas[0].fields.map(fieldFromIceberg), 8)
+    expect(JSON.stringify(fields)).not.toContain('default')
+    expect(() => schemaChange(withDefaults, id, fields, lastId, 'rename')).toThrow(/would drop them/)
   })
   it('enforces evolution rules', () => {
     const bad = [
@@ -119,9 +149,27 @@ describe('refs and snapshots', () => {
     expect(() => removeRefChange(md, id, 'main')).toThrow()
     expect(removeRefChange(md, id, 't1').updates[0]).toEqual({ action: 'remove-snapshot-ref', 'ref-name': 't1' })
   })
-  it('format can only go up', () => {
+  it('format can only go up, to v2 or v3', () => {
     expect(() => upgradeFormatChange(md, id, 2)).toThrow()
     expect(upgradeFormatChange(md, id, 3).updates[0]).toEqual({ action: 'upgrade-format-version', 'format-version': 3 })
+    expect(() => upgradeFormatChange(md, id, 4)).toThrow(/v2 to v4 is not supported/)
+    expect(upgradeFormatChange({ ...md, 'format-version': 1 }, id, 3).summary).toBe('Upgrade format v1 → v3')
+    expect([canUpgradeFormat(1, 2), canUpgradeFormat(1, 3), canUpgradeFormat(2, 3), canUpgradeFormat(3, 4), canUpgradeFormat(3, 2)]).toEqual([true, true, true, false, false])
+  })
+  it('preflights a v3 upgrade from the branch heads\' snapshot summaries', () => {
+    const snaps = (summaries: Record<string, Record<string, string>>) =>
+      Object.entries(summaries).map(([sid, summary]) => ({ 'snapshot-id': sid, 'timestamp-ms': 0, summary: { operation: 'delete', ...summary } }))
+    const t = {
+      ...md,
+      refs: { main: { 'snapshot-id': '1', type: 'branch' }, audit: { 'snapshot-id': '2', type: 'branch' }, old: { 'snapshot-id': '3', type: 'tag' }, legacy: { 'snapshot-id': '4', type: 'branch' } },
+      snapshots: snaps({ 1: { 'total-position-deletes': '1200' }, 2: { 'total-position-deletes': '0', 'total-delete-files': '0' }, 3: { 'total-position-deletes': '9' }, 4: { 'total-delete-files': '2' } }),
+    } as unknown as TableMetadata
+    const p = upgradePreflight(t, 3)
+    // Tags are not written to, so only branches count.
+    expect(p).toEqual({ positionDeletes: [{ ref: 'main', records: 1200 }], unknownDeletes: ['legacy'] })
+    expect(preflightSummary(p)).toBe('main: 1,200 position deletes · legacy: delete files of unrecorded kind')
+    expect(upgradePreflight(t, 2)).toEqual({ positionDeletes: [], unknownDeletes: [] })
+    expect(preflightSummary(upgradePreflight({ ...t, 'format-version': 3 }, 3))).toBeNull()
   })
 })
 

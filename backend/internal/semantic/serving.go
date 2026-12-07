@@ -9,7 +9,9 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/go-chi/chi/v5"
 
@@ -184,10 +186,14 @@ func (a *API) handleServeModel(w http.ResponseWriter, req *http.Request) {
 	}
 	format := q.Get("format")
 	wantJSON := format == "json" || (format == "" && strings.Contains(req.Header.Get("Accept"), "application/json"))
-	body, ctype, err := a.render(obj.Body, wantJSON, spec)
+	body, ctype, notes, err := a.render(obj.Body, wantJSON, spec)
 	if err != nil {
 		a.writeErr(w, err)
 		return
+	}
+	if len(notes) > 0 {
+		w.Header().Set(ConversionWarningsHeader, warningsHeader(notes))
+		w.Header().Set(ConversionWarningCountHeader, strconv.Itoa(len(notes)))
 	}
 	// The ETag names the representation: the stored object and the conversion.
 	etag := `"` + obj.ETag + `"`
@@ -205,27 +211,87 @@ func (a *API) handleServeModel(w http.ResponseWriter, req *http.Request) {
 	_, _ = w.Write(body)
 }
 
+// Headers of a converted model (?spec=) when the conversion changed more
+// than names: a JSON array of {path, message} (ASCII only, at most
+// maxWarningsHeader bytes, so it may hold only the first warnings), and the
+// total number of warnings.
+const (
+	ConversionWarningsHeader     = "Ossie-Conversion-Warnings"
+	ConversionWarningCountHeader = "Ossie-Conversion-Warning-Count"
+	maxWarningsHeader            = 4096
+)
+
+// conversionWarning is a conversion note as served: where and what.
+type conversionWarning struct {
+	Path    string `json:"path"`
+	Message string `json:"message"`
+}
+
+func conversionWarnings(ps []Problem) []conversionWarning {
+	out := make([]conversionWarning, len(ps))
+	for i, p := range ps {
+		out[i] = conversionWarning{Path: p.Path, Message: p.Message}
+	}
+	return out
+}
+
+// warningsHeader encodes notes as an ASCII JSON array that fits in
+// maxWarningsHeader bytes, dropping the warnings that do not fit.
+func warningsHeader(notes []Problem) string {
+	var sb strings.Builder
+	sb.WriteByte('[')
+	for _, w := range conversionWarnings(notes) {
+		b, _ := json.Marshal(w)
+		item := asciiJSON(b)
+		if sb.Len()+len(item)+2 > maxWarningsHeader { // a comma and the closing ]
+			break
+		}
+		if sb.Len() > 1 {
+			sb.WriteByte(',')
+		}
+		sb.WriteString(item)
+	}
+	sb.WriteByte(']')
+	return sb.String()
+}
+
+// asciiJSON escapes every non-ASCII character of JSON text as \uXXXX.
+func asciiJSON(b []byte) string {
+	var sb strings.Builder
+	for _, r := range string(b) {
+		if r < 0x80 {
+			sb.WriteRune(r)
+			continue
+		}
+		for _, u := range utf16.Encode([]rune{r}) {
+			fmt.Fprintf(&sb, `\u%04x`, u)
+		}
+	}
+	return sb.String()
+}
+
 // render returns a stored document as YAML (as stored, unless converted) or
 // JSON, converted to spec when it is set and differs from the document's.
-func (a *API) render(stored []byte, asJSON bool, spec string) ([]byte, string, error) {
+// notes says what the conversion changed beyond the renaming it needs.
+func (a *API) render(stored []byte, asJSON bool, spec string) (body []byte, ctype string, notes []Problem, err error) {
 	if !asJSON && spec == "" {
-		return stored, "application/yaml; charset=utf-8", nil
+		return stored, "application/yaml; charset=utf-8", nil, nil
 	}
 	m, ps, err := Parse(stored, a.limits())
 	if err != nil || len(ps) > 0 {
-		return nil, "", &StoreError{Status: http.StatusUnprocessableEntity, Type: "InvalidModel", Message: "the stored document is not a valid Ossie model"}
+		return nil, "", nil, &StoreError{Status: http.StatusUnprocessableEntity, Type: "InvalidModel", Message: "the stored document is not a valid Ossie model"}
 	}
 	if spec != "" && spec != m.Version {
-		if m, _, err = Convert(m, spec); err != nil {
-			return nil, "", &StoreError{Status: http.StatusUnprocessableEntity, Type: "ConversionFailed", Message: err.Error()}
+		if m, notes, err = Convert(m, spec); err != nil {
+			return nil, "", nil, &StoreError{Status: http.StatusUnprocessableEntity, Type: "ConversionFailed", Message: err.Error()}
 		}
 	}
 	if asJSON {
-		b, err := MarshalJSON(m)
-		return b, "application/json", err
+		body, err = MarshalJSON(m)
+		return body, "application/json", notes, err
 	}
-	b, err := MarshalYAML(m)
-	return b, "application/yaml; charset=utf-8", err
+	body, err = MarshalYAML(m)
+	return body, "application/yaml; charset=utf-8", notes, err
 }
 
 func (a *API) search(req *http.Request, q, only string) ([]SearchHit, bool, map[string]string, error) {
@@ -302,7 +368,7 @@ var mcpTools = []map[string]any{
 	{
 		"name":        "get_model",
 		"title":       "Get a semantic model",
-		"description": "Returns one Apache Ossie semantic model: datasets (tables), fields with business descriptions and synonyms, keys, relationships (joins) and metric definitions (SQL), plus instructions for AI agents.",
+		"description": "Returns one Apache Ossie semantic model: datasets (tables), fields with business descriptions and synonyms, keys, relationships (joins) and metric definitions (SQL), plus instructions for AI agents. When spec converts the model and the conversion changes more than names, a second text block holds {\"warnings\": [{\"path\", \"message\"}]}.",
 		"inputSchema": map[string]any{"type": "object", "required": []string{"cluster", "warehouse", "namespace", "model"}, "properties": map[string]any{
 			"cluster":   map[string]any{"type": "string"},
 			"warehouse": map[string]any{"type": "string"},
@@ -383,12 +449,16 @@ func (a *API) HandleMCP(serverVersion string) http.HandlerFunc {
 				rpcReply(w, r.ID, nil, &rpcError{Code: -32602, Message: "invalid params"})
 				return
 			}
-			text, structured, toolErr, rpcErr := a.callTool(req, p.Name, p.Arguments)
+			texts, structured, toolErr, rpcErr := a.callTool(req, p.Name, p.Arguments)
 			if rpcErr != nil {
 				rpcReply(w, r.ID, nil, rpcErr)
 				return
 			}
-			res := map[string]any{"content": []map[string]any{{"type": "text", "text": text}}, "isError": toolErr}
+			content := make([]map[string]any, len(texts))
+			for i, t := range texts {
+				content[i] = map[string]any{"type": "text", "text": t}
+			}
+			res := map[string]any{"content": content, "isError": toolErr}
 			if structured != nil {
 				res["structuredContent"] = structured
 			}
@@ -401,10 +471,10 @@ func (a *API) HandleMCP(serverVersion string) http.HandlerFunc {
 
 // callTool runs a tool; tool failures (e.g. access denied) are reported as
 // results with isError so the agent can read them.
-func (a *API) callTool(req *http.Request, name string, args json.RawMessage) (text string, structured any, isError bool, rpcErr *rpcError) {
-	fail := func(err error) (string, any, bool, *rpcError) {
+func (a *API) callTool(req *http.Request, name string, args json.RawMessage) (texts []string, structured any, isError bool, rpcErr *rpcError) {
+	fail := func(err error) ([]string, any, bool, *rpcError) {
 		_, _, msg := errorText(err)
-		return msg, nil, true, nil
+		return []string{msg}, nil, true, nil
 	}
 	switch name {
 	case "list_models":
@@ -421,7 +491,7 @@ func (a *API) callTool(req *http.Request, name string, args json.RawMessage) (te
 			out["clusterErrors"] = errs
 		}
 		b, _ := json.MarshalIndent(out, "", "  ")
-		return string(b), out, false, nil
+		return []string{string(b)}, out, false, nil
 	case "get_model":
 		var p struct {
 			Cluster   string   `json:"cluster"`
@@ -432,15 +502,15 @@ func (a *API) callTool(req *http.Request, name string, args json.RawMessage) (te
 			Spec      string   `json:"spec"`
 		}
 		if err := json.Unmarshal(args, &p); err != nil {
-			return "", nil, false, &rpcError{Code: -32602, Message: "invalid arguments"}
+			return nil, nil, false, &rpcError{Code: -32602, Message: "invalid arguments"}
 		}
 		client, ok := a.Deps.Clients[p.Cluster]
 		if !ok {
-			return "unknown cluster " + p.Cluster, nil, true, nil
+			return []string{"unknown cluster " + p.Cluster}, nil, true, nil
 		}
 		ns, err := catalog.ValidNamespaceLevels(p.Namespace)
 		if err != nil || catalog.ValidWarehouse(p.Warehouse) != nil || ValidModelName(p.Model) != nil {
-			return "invalid warehouse, namespace or model name", nil, true, nil
+			return []string{"invalid warehouse, namespace or model name"}, nil, true, nil
 		}
 		r := withCluster(req, p.Cluster)
 		obj, err := a.Store.Get(r, p.Cluster, client, Key(p.Warehouse, ns, p.Model), "", a.Cfg.MaxModelBytes)
@@ -448,18 +518,23 @@ func (a *API) callTool(req *http.Request, name string, args json.RawMessage) (te
 			return fail(err)
 		}
 		if p.Spec != "" && !Supported(p.Spec) {
-			return "spec must be one of " + strings.Join(SupportedVersions, ", "), nil, true, nil
+			return []string{"spec must be one of " + strings.Join(SupportedVersions, ", ")}, nil, true, nil
 		}
-		body, _, err := a.render(obj.Body, p.Format == "json", p.Spec)
+		body, _, notes, err := a.render(obj.Body, p.Format == "json", p.Spec)
 		if err != nil {
 			return fail(err)
+		}
+		var extra []string
+		if len(notes) > 0 {
+			b, _ := json.MarshalIndent(map[string]any{"warnings": conversionWarnings(notes)}, "", "  ")
+			extra = append(extra, string(b))
 		}
 		if p.Format == "json" {
 			var structured map[string]any
 			_ = json.Unmarshal(body, &structured)
-			return string(body), structured, false, nil
+			return append([]string{string(body)}, extra...), structured, false, nil
 		}
-		return string(body), nil, false, nil
+		return append([]string{string(body)}, extra...), nil, false, nil
 	case "search_semantics":
 		var p struct {
 			Query   string `json:"query"`
@@ -468,7 +543,7 @@ func (a *API) callTool(req *http.Request, name string, args json.RawMessage) (te
 		_ = json.Unmarshal(args, &p)
 		q := strings.TrimSpace(p.Query)
 		if len([]rune(q)) < 2 || len(q) > 100 {
-			return "query must be 2-100 characters", nil, true, nil
+			return []string{"query must be 2-100 characters"}, nil, true, nil
 		}
 		hits, truncated, errs, err := a.search(req, q, p.Cluster)
 		if err != nil {
@@ -479,9 +554,9 @@ func (a *API) callTool(req *http.Request, name string, args json.RawMessage) (te
 			out["clusterErrors"] = errs
 		}
 		b, _ := json.MarshalIndent(out, "", "  ")
-		return string(b), out, false, nil
+		return []string{string(b)}, out, false, nil
 	}
-	return "", nil, false, &rpcError{Code: -32602, Message: "unknown tool: " + name}
+	return nil, nil, false, &rpcError{Code: -32602, Message: "unknown tool: " + name}
 }
 
 func contextWithRoute(req *http.Request, rc *chi.Context) context.Context {

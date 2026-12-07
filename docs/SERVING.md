@@ -98,10 +98,35 @@ Namespace levels are joined with `%1F` in paths.
 | Endpoint | Returns |
 |---|---|
 | `GET /ossie/v1/models` | Index of the models the caller may read, with each model's `specVersion`. `?cluster=` limits it to one cluster. If some clusters fail, the others' models come back with `clusterErrors` |
-| `GET /ossie/v1/models/{cluster}/{warehouse}/{namespace}/{model}` | The model as stored (YAML), or JSON with `?format=json` or `Accept: application/json`. `?spec=0.3.0.dev0` (or `0.2.0.dev0`) converts it to that Ossie version. `?version=<id>` reads an older object version. Supports `ETag` and `If-None-Match` |
+| `GET /ossie/v1/models/{cluster}/{warehouse}/{namespace}/{model}` | The model as stored (YAML), or JSON with `?format=json` or `Accept: application/json`. `?spec=0.3.0.dev0` (or the legacy `0.2.0.dev0`) converts it to that Ossie version, with warnings in headers (below). `?version=<id>` reads an older object version. Supports `ETag` and `If-None-Match` |
 | `GET /ossie/v1/search?q=revenue` | Models, datasets, fields, metrics and relationships whose names, synonyms or descriptions match |
 | `GET /ossie/v1/schema` | The Ossie JSON Schema, newest version (`?version=0.2.0.dev0` for the older one). Public |
-| `POST /ossie/mcp` | MCP server (Streamable HTTP, JSON responses) with the tools `list_models`, `get_model` (arguments `format` and `spec`) and `search_semantics` |
+| `POST /ossie/mcp` | MCP server (Streamable HTTP, JSON responses) with the tools `list_models`, `get_model` (arguments `format` and `spec`; conversion warnings as below) and `search_semantics` |
+
+Search also matches the `display_name` of fields and metrics.
+
+### Conversion warnings
+
+Converting between versions renames lists on its own. When it changes more,
+the response says what, as `{path, message}` pairs (paths as in validation,
+e.g. `metrics[0].display_name`):
+
+- `?spec=`: the header `Ossie-Conversion-Warnings` holds a JSON array of
+  them, escaped to ASCII. It is cut to 4 KiB, so it may list only the first
+  ones; `Ossie-Conversion-Warning-Count` gives the total. Both are absent when
+  nothing changed beyond names.
+- MCP `get_model` with `spec`: the result has a second text block,
+  `{"warnings": [{"path": …, "message": …}]}`, after the document.
+
+What produces a warning:
+
+| Conversion | Warning |
+|---|---|
+| to 0.2.0.dev0 | `display_name` or `extended_metadata` of a field or metric is left out (0.2.0.dev0 has no place for them) |
+| to 0.3.0.dev0 | extension `data` that is not a JSON object is wrapped as `{"value": …}` (converting back unwraps it) |
+
+A relationship cardinality other than `ManyToOne` cannot be converted to
+0.2.0.dev0: the request fails with `422 ConversionFailed`.
 
 Examples:
 

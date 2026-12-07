@@ -87,6 +87,7 @@ function OverviewTab({ data, wh, view }: { data: LoadTableResult; wh: string; vi
               { label: 'ARN', value: <CopyText value={resourceArn.table(wh, md['table-uuid'])} /> },
               { label: 'Location', value: <CopyText value={md.location} /> },
               { label: 'Format version', value: `v${md['format-version']}` },
+              ...(md['format-version'] >= 3 ? [{ label: 'Next row ID', value: <span className="tabular">{formatNumber(md['next-row-id'])}</span> }] : []),
               { label: 'Last updated', value: formatDateTime(md['last-updated-ms']) },
               { label: 'Partitioning', value: spec?.fields?.length ? <span className="font-mono text-[12px]">{spec.fields.map((f) => transformLabel(f.transform, names.get(f['source-id']) ?? '?')).join(', ')}</span> : 'Unpartitioned' },
               {
@@ -110,6 +111,8 @@ function OverviewTab({ data, wh, view }: { data: LoadTableResult; wh: string; vi
                 { label: 'Records', value: formatNumber(summaryNumber(snap, 'total-records')) },
                 { label: 'Data files', value: formatNumber(summaryNumber(snap, 'total-data-files')) },
                 { label: 'Delete files', value: formatNumber(summaryNumber(snap, 'total-delete-files')) },
+                ...(summaryNumber(snap, 'total-position-deletes') ? [{ label: 'Position deletes', value: formatNumber(summaryNumber(snap, 'total-position-deletes')) }] : []),
+                ...(summaryNumber(snap, 'total-equality-deletes') ? [{ label: 'Equality deletes', value: formatNumber(summaryNumber(snap, 'total-equality-deletes')) }] : []),
                 { label: 'Size', value: formatBytes(summaryNumber(snap, 'total-files-size')) },
               ]}
             />
@@ -425,7 +428,7 @@ export function TablePage() {
         </TabsContent>
         <TabsContent value="files">
           {!current && <p className="mb-3 text-[12.5px] text-muted">Showing files of {view.label}.</p>}
-          <FilesTab q={inspect} location={md.location} />
+          <FilesTab q={inspect} md={md} />
         </TabsContent>
         <TabsContent value="partitions">
           <PartitionsTab md={md} schema={schema} onEvolveSpec={() => setDialog({ kind: 'spec' })} onEvolveSort={() => setDialog({ kind: 'sort' })} />

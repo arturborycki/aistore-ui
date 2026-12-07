@@ -66,15 +66,34 @@ type Result struct {
 }
 
 type Summary struct {
-	Manifests         int   `json:"manifests"`
-	DataManifests     int   `json:"dataManifests"`
-	DeleteManifests   int   `json:"deleteManifests"`
-	DataFiles         int   `json:"dataFiles"`
-	PositionDeletes   int   `json:"positionDeleteFiles"`
-	EqualityDeletes   int   `json:"equalityDeleteFiles"`
-	Records           int64 `json:"records"`
-	DeletedRecords    int64 `json:"deleteFileRecords"`
-	DataSize          int64 `json:"dataSize"`
+	Manifests       int `json:"manifests"`
+	DataManifests   int `json:"dataManifests"`
+	DeleteManifests int `json:"deleteManifests"`
+	DataFiles       int `json:"dataFiles"`
+	// PositionDeletes counts position delete files (deletion vectors excluded).
+	PositionDeletes int `json:"positionDeleteFiles"`
+	EqualityDeletes int `json:"equalityDeleteFiles"`
+	// DeletionVectors counts v3 deletion vectors (one per referenced data
+	// file); several of them usually share one Puffin file.
+	DeletionVectors int   `json:"deletionVectors"`
+	PuffinFiles     int   `json:"puffinFiles"`
+	Records         int64 `json:"records"`
+	// DeletedRecords is the record count of all delete files and deletion
+	// vectors; the three counters below split it by kind.
+	DeletedRecords        int64 `json:"deleteFileRecords"`
+	PositionDeleteRecords int64 `json:"positionDeleteRecords"`
+	EqualityDeleteRecords int64 `json:"equalityDeleteRecords"`
+	DVRecords             int64 `json:"deletionVectorRecords"`
+	// LiveRecords estimates the rows a reader sees: data records minus the
+	// rows removed by position deletes and deletion vectors (position deletes
+	// of a data file that also has a deletion vector are not counted twice).
+	// Equality deletes cannot be netted without reading data, so with any of
+	// them LiveRecordsUpperBound is set and LiveRecords is "at most".
+	LiveRecords           int64 `json:"liveRecords"`
+	LiveRecordsUpperBound bool  `json:"liveRecordsUpperBound"`
+	DataSize              int64 `json:"dataSize"`
+	// DeleteSize is the size of position and equality delete files plus the
+	// blob size (content_size_in_bytes) of each deletion vector.
 	DeleteSize        int64 `json:"deleteSize"`
 	EntriesScanned    int   `json:"entriesScanned"`
 	ManifestsScanned  int   `json:"manifestsScanned"`
@@ -94,6 +113,9 @@ type Manifest struct {
 	ExistingRows    int64  `json:"existingRows"`
 	DeletedRows     int64  `json:"deletedRows"`
 	SequenceNumber  int64  `json:"sequenceNumber"`
+	// FirstRowID is the v3 row-lineage base of a data manifest (manifest
+	// list field 520); null for delete manifests and pre-v3 snapshots.
+	FirstRowID *int64 `json:"firstRowId,omitempty"`
 }
 
 // PartitionValue is one partition field's value, in spec order.
@@ -104,14 +126,28 @@ type PartitionValue struct {
 
 type File struct {
 	Path      string           `json:"path"`
-	Content   string           `json:"content"` // data | position-deletes | equality-deletes
+	Content   string           `json:"content"` // data | position-deletes | equality-deletes | deletion-vector
 	Format    string           `json:"format"`
 	SpecID    int              `json:"specId"`
 	Partition []PartitionValue `json:"partition,omitempty"`
 	Records   int64            `json:"records"`
-	Size      int64            `json:"size"`
+	Size      int64            `json:"size"`   // the whole file (a Puffin file may hold many deletion vectors)
 	Status    string           `json:"status"` // added | existing
 	Sequence  int64            `json:"sequenceNumber,omitempty"`
+	// FileSequence is the sequence number of the snapshot that wrote the file.
+	FileSequence int64 `json:"fileSequenceNumber,omitempty"`
+	// ReferencedDataFile: the data file a deletion vector (or a single-file
+	// position delete file) applies to.
+	ReferencedDataFile string `json:"referencedDataFile,omitempty"`
+	// ContentOffset and ContentSize locate a deletion vector's blob in its Puffin file.
+	ContentOffset *int64 `json:"contentOffset,omitempty"`
+	ContentSize   *int64 `json:"contentSizeInBytes,omitempty"`
+	// EqualityIDs are the field ids an equality delete file matches on.
+	EqualityIDs []int `json:"equalityIds,omitempty"`
+	// FirstRowID is a v3 data file's first _row_id; FirstRowIDInherited
+	// marks a value assigned from the manifest's first_row_id at read time.
+	FirstRowID          *int64 `json:"firstRowId,omitempty"`
+	FirstRowIDInherited bool   `json:"firstRowIdInherited,omitempty"`
 }
 
 type Partition struct {
@@ -282,6 +318,22 @@ func num(v any) int64 {
 	return 0
 }
 
+// optNum is num for optional fields: ok is false when the value is null or absent.
+func optNum(v any) (int64, bool) {
+	switch unwrap(v).(type) {
+	case int, int32, int64, float64:
+		return num(v), true
+	}
+	return 0, false
+}
+
+func optPtr(v any) *int64 {
+	if n, ok := optNum(v); ok {
+		return &n
+	}
+	return nil
+}
+
 // kv decodes Iceberg's map<int, T> encoding: an array of {key, value} records.
 func kv(v any) map[int]any {
 	out := map[int]any{}
@@ -431,7 +483,7 @@ func Inspect(ctx context.Context, loadResult []byte, snapshot string, fetch Fetc
 			Path: fmt.Sprint(unwrap(m["manifest_path"])), Content: content, SpecID: int(num(m["partition_spec_id"])), Length: num(m["manifest_length"]),
 			AddedFiles: num(m["added_files_count"]) + num(m["added_data_files_count"]), ExistingFiles: num(m["existing_files_count"]) + num(m["existing_data_files_count"]),
 			DeletedFiles: num(m["deleted_files_count"]) + num(m["deleted_data_files_count"]), AddedRows: num(m["added_rows_count"]), ExistingRows: num(m["existing_rows_count"]),
-			DeletedRows: num(m["deleted_rows_count"]), SequenceNumber: num(m["sequence_number"]),
+			DeletedRows: num(m["deleted_rows_count"]), SequenceNumber: num(m["sequence_number"]), FirstRowID: optPtr(m["first_row_id"]),
 		}
 		if id := unwrap(m["added_snapshot_id"]); id != nil {
 			mf.AddedSnapshotID = fmt.Sprint(id)
@@ -463,6 +515,10 @@ func Inspect(ctx context.Context, loadResult []byte, snapshot string, fetch Fetc
 		parts    = map[string]*Partition{}
 		entries  int
 		files    []File
+		puffins  = map[string]bool{}
+		dvFiles  = map[string]bool{}  // data files that have a deletion vector
+		posByRef = map[string]int64{} // position delete records per referenced data file
+		posOther int64                // position delete records without a referenced data file
 	)
 	sem := make(chan struct{}, max(1, lim.Concurrency))
 	var wg sync.WaitGroup
@@ -486,7 +542,21 @@ func Inspect(ctx context.Context, loadResult []byte, snapshot string, fetch Fetc
 				return
 			}
 			res.Summary.ManifestsScanned++
+			// v3 first_row_id inheritance: a data file without one gets the
+			// manifest's first_row_id plus the records of the preceding data
+			// files that had none (deleted entries included, as in the spec).
+			var inherited int64
 			for _, e := range rows {
+				df, _ := unwrap(e["data_file"]).(map[string]any)
+				var firstRowID *int64
+				fromManifest := false
+				if df != nil && num(df["content"]) == 0 {
+					firstRowID = optPtr(df["first_row_id"])
+					if firstRowID == nil && mf.FirstRowID != nil {
+						firstRowID, fromManifest = ptr(*mf.FirstRowID+inherited), true
+						inherited += num(df["record_count"])
+					}
+				}
 				if num(e["status"]) == 2 { // deleted in this snapshot
 					continue
 				}
@@ -496,30 +566,11 @@ func Inspect(ctx context.Context, loadResult []byte, snapshot string, fetch Fetc
 					return
 				}
 				entries++
-				df, _ := unwrap(e["data_file"]).(map[string]any)
 				if df == nil {
 					continue
 				}
-				path := fmt.Sprint(unwrap(df["file_path"]))
-				if !under(md.Location, path) {
-					// Registered tables may reference data elsewhere; only record it.
-					path = "(outside table location) " + path
-				}
-				f := File{Path: path, Format: strings.ToLower(fmt.Sprint(unwrap(df["file_format"]))), SpecID: mf.SpecID, Records: num(df["record_count"]), Size: num(df["file_size_in_bytes"])}
-				switch num(df["content"]) {
-				case 1:
-					f.Content = "position-deletes"
-				case 2:
-					f.Content = "equality-deletes"
-				default:
-					f.Content = "data"
-				}
-				if num(e["status"]) == 1 {
-					f.Status = "added"
-				} else {
-					f.Status = "existing"
-				}
-				f.Sequence = num(e["sequence_number"])
+				f := fileOf(md.Location, mf, e, df)
+				f.FirstRowID, f.FirstRowIDInherited = firstRowID, fromManifest
 				if pv, ok := unwrap(df["partition"]).(map[string]any); ok && len(specs[mf.SpecID]) > 0 {
 					for _, sf := range specs[mf.SpecID] {
 						f.Partition = append(f.Partition, PartitionValue{sf.name, FormatPartition(sf.transform, sf.source, pv[sf.name])})
@@ -534,23 +585,47 @@ func Inspect(ctx context.Context, loadResult []byte, snapshot string, fetch Fetc
 					}
 					parts[key] = p
 				}
+				s := &res.Summary
 				if f.Content == "data" {
 					p.Files++
 					p.Records += f.Records
 					p.Size += f.Size
-					res.Summary.DataFiles++
-					res.Summary.Records += f.Records
-					res.Summary.DataSize += f.Size
-					aggregate(aggs, cols, df, &res.Summary)
+					s.DataFiles++
+					s.Records += f.Records
+					s.DataSize += f.Size
+					aggregate(aggs, cols, df, s)
 				} else {
 					p.DeleteFiles++
-					res.Summary.DeletedRecords += f.Records
-					res.Summary.DeleteSize += f.Size
-					if f.Content == "position-deletes" {
-						res.Summary.PositionDeletes++
-					} else {
-						res.Summary.EqualityDeletes++
+					s.DeletedRecords += f.Records
+				}
+				switch f.Content {
+				case "deletion-vector":
+					s.DeletionVectors++
+					s.DVRecords += f.Records
+					if !puffins[f.Path] {
+						puffins[f.Path] = true
+						s.PuffinFiles++
+						if f.ContentSize == nil {
+							s.DeleteSize += f.Size // no blob size: count the file once
+						}
 					}
+					if f.ContentSize != nil {
+						s.DeleteSize += *f.ContentSize
+					}
+					dvFiles[f.ReferencedDataFile] = true
+				case "position-deletes":
+					s.PositionDeletes++
+					s.PositionDeleteRecords += f.Records
+					s.DeleteSize += f.Size
+					if f.ReferencedDataFile != "" {
+						posByRef[f.ReferencedDataFile] += f.Records
+					} else {
+						posOther += f.Records
+					}
+				case "equality-deletes":
+					s.EqualityDeletes++
+					s.EqualityDeleteRecords += f.Records
+					s.DeleteSize += f.Size
 				}
 				files = append(files, f)
 			}
@@ -564,12 +639,29 @@ func Inspect(ctx context.Context, loadResult []byte, snapshot string, fetch Fetc
 		res.Truncated = true
 	}
 	res.Summary.EntriesScanned = entries
+	// Readers ignore the position deletes of a data file that has a deletion
+	// vector (the vector already includes them), so they are not subtracted.
+	removed := res.Summary.DVRecords + posOther
+	for ref, n := range posByRef {
+		if !dvFiles[ref] {
+			removed += n
+		}
+	}
+	res.Summary.LiveRecords = max(0, res.Summary.Records-removed)
+	res.Summary.LiveRecordsUpperBound = res.Summary.EqualityDeletes > 0
 
 	sort.Slice(files, func(i, j int) bool {
-		if files[i].Content != files[j].Content {
-			return files[i].Content < files[j].Content
+		a, b := files[i], files[j]
+		if a.Content != b.Content {
+			return a.Content < b.Content
 		}
-		return files[i].Path < files[j].Path
+		if a.Path != b.Path {
+			return a.Path < b.Path
+		}
+		if a.ContentOffset != nil && b.ContentOffset != nil && *a.ContentOffset != *b.ContentOffset {
+			return *a.ContentOffset < *b.ContentOffset
+		}
+		return a.ReferencedDataFile < b.ReferencedDataFile
 	})
 	if len(files) > lim.MaxFiles {
 		files, res.FilesTruncated = files[:lim.MaxFiles], true
@@ -653,6 +745,53 @@ func Inspect(ctx context.Context, loadResult []byte, snapshot string, fetch Fetc
 }
 
 func ptr(v int64) *int64 { return &v }
+
+// fileOf decodes a manifest entry's data_file (partition and row ids aside).
+func fileOf(location string, mf Manifest, e, df map[string]any) File {
+	path := fmt.Sprint(unwrap(df["file_path"]))
+	if !under(location, path) {
+		// Registered tables may reference data elsewhere; only record it.
+		path = "(outside table location) " + path
+	}
+	f := File{Path: path, Format: strings.ToLower(fmt.Sprint(unwrap(df["file_format"]))), SpecID: mf.SpecID, Records: num(df["record_count"]), Size: num(df["file_size_in_bytes"])}
+	switch num(df["content"]) {
+	case 1:
+		// A v3 deletion vector is a position delete entry pointing at a
+		// blob in a Puffin file.
+		f.Content = "position-deletes"
+		if f.Format == "puffin" {
+			f.Content = "deletion-vector"
+		}
+	case 2:
+		f.Content = "equality-deletes"
+	default:
+		f.Content = "data"
+	}
+	if num(e["status"]) == 1 {
+		f.Status = "added"
+	} else {
+		f.Status = "existing"
+	}
+	// Null sequence numbers of added entries inherit the manifest's.
+	f.Sequence = num(e["sequence_number"])
+	if _, ok := optNum(e["sequence_number"]); !ok && f.Status == "added" {
+		f.Sequence = mf.SequenceNumber
+	}
+	f.FileSequence = num(e["file_sequence_number"])
+	if _, ok := optNum(e["file_sequence_number"]); !ok && f.Status == "added" {
+		f.FileSequence = mf.SequenceNumber
+	}
+	if ref := unwrap(df["referenced_data_file"]); ref != nil {
+		f.ReferencedDataFile = fmt.Sprint(ref)
+	}
+	f.ContentOffset, f.ContentSize = optPtr(df["content_offset"]), optPtr(df["content_size_in_bytes"])
+	if ids, ok := unwrap(df["equality_ids"]).([]any); ok {
+		for _, id := range ids {
+			f.EqualityIDs = append(f.EqualityIDs, int(num(id)))
+		}
+	}
+	return f
+}
 
 func partKey(vs []PartitionValue) string {
 	var b strings.Builder

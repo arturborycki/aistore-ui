@@ -6,10 +6,11 @@ import { Field, Input, Textarea } from '@/components/ui/input'
 import { Card, CardHeader } from '@/components/ui/layout'
 import { EmptyState } from '@/components/ui/states'
 import { cn } from '@/lib/cn'
-import { completions, DATATYPES, DIALECTS, metricProblems, otherDialects, sqlOf, uniqueName, withOtherDialects, withSql, type Datatype, type DialectExpression, type OMetric, type OssieModel, type Problem } from '@/lib/ossie'
+import { completions, DATATYPES, DIALECTS, hasPresentation, metricProblems, otherDialects, sqlOf, uniqueName, withOtherDialects, withSql, type Datatype, type DialectExpression, type OMetric, type OssieModel, type Problem } from '@/lib/ossie'
 
 const DATALECTS_EXTRA = DIALECTS.filter((d) => d !== 'ANSI_SQL')
 import { AIContextEditor } from './AIContextEditor'
+import { PresentationEditor } from './PresentationEditor'
 
 /** A SQL textarea that completes dataset and field names as you type. */
 export function SqlEditor({ model, value, onChange, label }: { model: OssieModel; value: string; onChange: (v: string) => void; label: string }) {
@@ -143,6 +144,17 @@ function MetricEditor({ model, metric, onChange, onRemove, serverProblems }: { m
         </Field>
         <div className="md:col-span-2">
           <Field label="Description">{(p) => <Textarea {...p} rows={2} value={metric.description ?? ''} onChange={(e) => onChange({ ...metric, description: e.target.value || undefined })} />}</Field>
+        </div>
+        <div className="md:col-span-2">
+          <PresentationEditor
+            kind="metric"
+            subject={metric.name}
+            supported={hasPresentation(model)}
+            displayName={metric.display_name}
+            onDisplayName={(v) => onChange({ ...metric, display_name: v })}
+            metadata={metric.extended_metadata}
+            onMetadata={(v) => onChange({ ...metric, extended_metadata: v })}
+          />
         </div>
         <div className="flex flex-col gap-1.5 md:col-span-2">
           <span className="text-[12px] font-medium">{portable ? 'Expression (SQL)' : 'Expression (ANSI SQL)'}</span>
