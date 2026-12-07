@@ -181,6 +181,11 @@ func newTable(wh string, ns []string, name string, records, size int64, ix int) 
 	var snaps []any
 	var snapLog, metaLog []any
 	var total, totalSize, totalFiles int64
+	// Merge-on-read deletes: a delete writes position deletes (deletion
+	// vectors on v3), an overwrite equality deletes, so the delete files and
+	// their summary counters exist for the files and snapshot views.
+	v3 := ix%2 == 1
+	var totalDeleteFiles, totalPosDeletes, totalEqDeletes, nextRowID int64
 	var parent *int64
 	ops := []string{"append", "append", "append", "overwrite", "append", "delete", "replace"}
 	for i := 0; i < nSnaps; i++ {
@@ -212,8 +217,32 @@ func newTable(wh string, ns []string, name string, records, size int64, ix int) 
 			"operation": op, "added-records": strconv.FormatInt(added, 10), "deleted-records": strconv.FormatInt(deleted, 10),
 			"added-data-files": strconv.FormatInt(files, 10), "total-records": strconv.FormatInt(total, 10),
 			"total-files-size": strconv.FormatInt(totalSize, 10), "total-data-files": strconv.FormatInt(totalFiles, 10),
-			"total-delete-files": "0", "spark.app.id": fmt.Sprintf("app-%d", 20260000+r.Intn(9999)),
+			"spark.app.id": fmt.Sprintf("app-%d", 20260000+r.Intn(9999)),
 		}
+		itoa := func(n int64) string { return strconv.FormatInt(n, 10) }
+		if deleted > 0 && op == "delete" {
+			n := int64(1)
+			if v3 {
+				n = 1 + int64(i%3) // vectors, one per data file, in one Puffin file
+				summary["added-dvs"] = itoa(n)
+			} else {
+				summary["added-position-delete-files"] = "1"
+			}
+			summary["added-delete-files"] = itoa(n)
+			summary["added-position-deletes"] = itoa(deleted)
+			totalDeleteFiles += n
+			totalPosDeletes += deleted
+		}
+		if deleted > 0 && op == "overwrite" {
+			summary["added-delete-files"] = "1"
+			summary["added-equality-delete-files"] = "1"
+			summary["added-equality-deletes"] = itoa(deleted)
+			totalDeleteFiles++
+			totalEqDeletes += deleted
+		}
+		summary["total-delete-files"] = itoa(totalDeleteFiles)
+		summary["total-position-deletes"] = itoa(totalPosDeletes)
+		summary["total-equality-deletes"] = itoa(totalEqDeletes)
 		if op == "replace" {
 			summary["added-data-files"] = "0"
 			summary["rewritten-data-files"] = strconv.FormatInt(files*3, 10)
@@ -222,6 +251,10 @@ func newTable(wh string, ns []string, name string, records, size int64, ix int) 
 			"manifest-list": fmt.Sprintf("%s/metadata/snap-%d-1-%s.avro", loc, id, uuid[:8]), "schema-id": min(len(history)-1, i*len(history)/nSnaps)}
 		if parent != nil {
 			s["parent-snapshot-id"] = *parent
+		}
+		if v3 { // row lineage: every added row gets an id
+			s["first-row-id"], s["added-rows"] = nextRowID, added
+			nextRowID += added
 		}
 		snaps = append(snaps, s)
 		snapLog = append(snapLog, map[string]any{"snapshot-id": id, "timestamp-ms": ts})
@@ -246,6 +279,9 @@ func newTable(wh string, ns []string, name string, records, size int64, ix int) 
 			"history.expire.max-snapshot-age-ms": "432000000", "commit.retry.num-retries": "4"},
 		"current-snapshot-id": current, "refs": refs, "snapshots": snaps, "statistics": []any{}, "partition-statistics": []any{},
 		"snapshot-log": snapLog, "metadata-log": metaLog,
+	}
+	if v3 {
+		md["next-row-id"] = nextRowID
 	}
 	statuses := []string{"Successful", "Successful", "Successful", "Failed", "Not_Yet_Run", "Disabled"}
 	maint := map[string]map[string]any{}
