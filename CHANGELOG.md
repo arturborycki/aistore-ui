@@ -6,6 +6,19 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-07
+
+Loading CSV and Parquet files into tables (opt-in), Iceberg v3 deletion
+vectors and row lineage, and the Ossie semantic layer brought up to date
+with upstream.
+
+**Upgrading:** no configuration change is needed; loading stays off until
+`load.enabled: true` (or `AISTOR_UI_LOAD_ENABLED=true`). A load holds
+roughly 150–400 MiB while it runs, so raise the container memory limit
+when turning it on (the TrueNAS YAML app: 2 GiB). The policy a user needs
+to load data is in the README (`load.enabled`). The binary and image grow
+by about 28 MiB (Apache iceberg-go and arrow-go).
+
 ### Added
 - **Loading data from files** (off by default; `load.enabled`,
   docs/DATA_LOADING.md): create a table from a CSV or Parquet file, or
@@ -382,6 +395,7 @@ First release.
 - `-healthcheck auto` probes the server's own listener.
 - Light, dark and system themes. WCAG 2.1 AA contrast is checked in CI.
 
+[0.4.0]: https://github.com/arturborycki/aistore-ui/releases/tag/v0.4.0
 [0.3.1]: https://github.com/arturborycki/aistore-ui/releases/tag/v0.3.1
 [0.3.0]: https://github.com/arturborycki/aistore-ui/releases/tag/v0.3.0
 [0.2.1]: https://github.com/arturborycki/aistore-ui/releases/tag/v0.2.1
