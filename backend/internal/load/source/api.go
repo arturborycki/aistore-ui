@@ -30,6 +30,14 @@ const (
 // CSVOptions are the user's CSV settings (§3.1 step 4, §4.1). Zero values
 // mean the defaults: delimiter ",", quote `"`, header true, null markers
 // "" and `\N`, no trimming, ISO dates and timestamps.
+//
+// Delimiter is one of , ; | or a tab ("\t", `\t` or "tab"). Quote is " or '
+// ("none" disables quoting); Escape is \ or the quote (default: a doubled
+// quote). NullMarkers absent (nil) means the defaults; an empty list means
+// no null markers, so an empty field is "" in a string column and a row
+// error elsewhere. Null markers match unquoted fields only: `""` is always
+// the empty string. Sub-microsecond digits are truncated for timestamp
+// columns of v1/v2 tables (Infer warns about it).
 type CSVOptions struct {
 	Delimiter       string   `json:"delimiter,omitempty"`
 	Quote           string   `json:"quote,omitempty"`
@@ -54,7 +62,7 @@ type Options struct {
 type Limits struct {
 	MaxColumns     int   // load.maxColumns, default 1000
 	MaxFieldBytes  int   // one CSV field, default 1 MiB
-	MaxInflated    int64 // gzip: decompressed bytes allowed in total
+	MaxInflated    int64 // gzip: decompressed bytes allowed in total; capped (and defaulted) at 4 GiB
 	MaxNestedDepth int   // Parquet, default 32
 }
 

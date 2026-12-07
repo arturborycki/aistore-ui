@@ -309,8 +309,8 @@ func parseDecimal(s string, prec, scale int) (decimal128.Num, string) {
 		neg = body[0] == '-'
 		body = body[1:]
 	}
-	intPart, frac, hasPoint := strings.Cut(body, ".")
-	if intPart == "" && frac == "" || !allDigits(intPart) || !allDigits(frac) || hasPoint && frac == "" && intPart == "" {
+	intPart, frac, _ := strings.Cut(body, ".")
+	if intPart == "" && frac == "" || !allDigits(intPart) || !allDigits(frac) {
 		return decimal128.Num{}, "is not a decimal number"
 	}
 	intPart = strings.TrimLeft(intPart, "0")

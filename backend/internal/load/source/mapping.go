@@ -327,7 +327,8 @@ func checkMapping(target, fileTypes *iceberg.Schema, fileColumns []string, mappi
 			block(m.Table, "the table has no column `%s`", m.Table)
 			continue
 		}
-		if m.File != "" && !known[m.File] {
+		// Without file types (no preview), file names cannot be checked.
+		if m.File != "" && len(known) > 0 && !known[m.File] {
 			block(m.Table, "the file has no column `%s`", m.File)
 			continue
 		}

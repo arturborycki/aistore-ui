@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -258,6 +259,33 @@ func TestOpenCSVMappingErrors(t *testing.T) {
 				t.Fatalf("err %v", err)
 			}
 		})
+	}
+}
+
+func BenchmarkOpenCSV(b *testing.B) {
+	var sb strings.Builder
+	sb.WriteString("id,name,amount,ts,d,flag\n")
+	for i := range 100_000 {
+		sb.WriteString(strings.Join([]string{strconv.Itoa(i), "\"customer, " + strconv.Itoa(i%5000) + "\"", strconv.Itoa(i%100000) + ".25",
+			"2026-01-31T10:00:00Z", "2026-01-31", "true"}, ",") + "\n")
+	}
+	text := sb.String()
+	target := schemaOf(opt("id", iceberg.PrimitiveTypes.Int64), opt("name", iceberg.PrimitiveTypes.String),
+		opt("amount", iceberg.MustDecimalTypeOf(12, 2)), opt("ts", iceberg.PrimitiveTypes.TimestampTz),
+		opt("d", iceberg.PrimitiveTypes.Date), opt("flag", iceberg.PrimitiveTypes.Bool))
+	mapping := DefaultMapping(target, []string{"id", "name", "amount", "ts", "d", "flag"})
+	b.SetBytes(int64(len(text)))
+	for b.Loop() {
+		rdr, err := Open(context.Background(), Options{Format: CSV}, Input{Reader: strings.NewReader(text)}, target, mapping, memory.DefaultAllocator, Limits{}, 0)
+		if err != nil {
+			b.Fatal(err)
+		}
+		for rdr.Next() {
+		}
+		if rdr.Err() != nil {
+			b.Fatal(rdr.Err())
+		}
+		rdr.Release()
 	}
 }
 

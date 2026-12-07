@@ -109,7 +109,7 @@ func buildRecord(name string, dt arrow.DataType, fill func(b array.Builder)) arr
 
 func footerOf(data []byte) []byte {
 	n := int(data[len(data)-8]) | int(data[len(data)-7])<<8 | int(data[len(data)-6])<<16 | int(data[len(data)-5])<<24
-	return data[len(data)-8-n:]
+	return bytes.Clone(data[len(data)-8-n:])
 }
 
 // appendToTable creates a local table with schema sc and format version fv,
