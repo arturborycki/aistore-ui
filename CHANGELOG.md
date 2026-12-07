@@ -7,6 +7,14 @@ All notable changes to this project are documented here. Versions follow
 ## [Unreleased]
 
 ### Added
+- **Loading data from files** (off by default; `load.enabled`,
+  docs/DATA_LOADING.md): create a table from a CSV or Parquet file, or
+  append one to an existing table, as the signed-in user. The server
+  infers the schema from a sample, lets the user map file columns to
+  table columns, streams the file into Iceberg data files with the
+  user's AIStor credentials, and commits one snapshot. Bad values are
+  reported with their line and column and nothing is loaded. Settings
+  `load.*` / `AISTOR_UI_LOAD_*`; `/auth/me` reports `features.load`.
 - Files tab: v3 deletion vectors (the data file each one applies to,
   blob offset and size), the columns equality deletes match on, a
   breakdown of delete files, and an estimated live-row count ("at most"
