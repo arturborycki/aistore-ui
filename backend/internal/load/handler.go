@@ -1,0 +1,1077 @@
+package load
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"math/rand/v2"
+	"mime"
+	"mime/multipart"
+	"net/http"
+	"net/url"
+	"os"
+	"reflect"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/apache/arrow-go/v18/arrow"
+	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/memory"
+	"github.com/apache/iceberg-go"
+	"github.com/apache/iceberg-go/table"
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+
+	"github.com/arturborycki/aistore-ui/backend/internal/aistor"
+	"github.com/arturborycki/aistore-ui/backend/internal/apierr"
+	"github.com/arturborycki/aistore-ui/backend/internal/catalog"
+	"github.com/arturborycki/aistore-ui/backend/internal/config"
+	"github.com/arturborycki/aistore-ui/backend/internal/load/source"
+	"github.com/arturborycki/aistore-ui/backend/internal/session"
+)
+
+const (
+	// SummaryLoadID is the snapshot summary property naming the load (§6.1).
+	SummaryLoadID = "aistor-ui.load-id"
+
+	maxOptionsBytes   = 64 << 10
+	maxPlanBytes      = 64 << 10
+	maxCSVSample      = 4 << 20
+	maxParquetSample  = 16 << 20
+	multipartOverhead = 64 << 10
+	maxFieldBytes     = 1 << 20
+	maxNestedDepth    = 32
+	maxInflatedBytes  = 4 << 30
+	rowGroupLimit     = 65536
+	// maxCommitAttempts bounds the commits of one load: the first and up to
+	// 3 retries after a conflict or an outcome that turned out not to land.
+	maxCommitAttempts = 4
+	// cleanupTimeout bounds aborting uploads and deleting objects after a
+	// failure (the request context may be gone by then).
+	cleanupTimeout = 60 * time.Second
+)
+
+// Source is the file reader. It is a field of Handler so tests can feed
+// record batches without the real CSV/Parquet reader.
+type Source struct {
+	Infer          func(ctx context.Context, opts source.Options, sample []byte, fileSize int64, lim source.Limits) (*source.Preview, error)
+	Open           func(ctx context.Context, opts source.Options, in source.Input, target *iceberg.Schema, mapping []source.ColumnMapping, mem memory.Allocator, lim source.Limits, batchRows int) (array.RecordReader, error)
+	CheckMapping   func(target *iceberg.Schema, fileTypes *iceberg.Schema, mapping []source.ColumnMapping, formatVersion int) []source.Warning
+	DefaultMapping func(target *iceberg.Schema, fileColumns []string) []source.ColumnMapping
+}
+
+// RealSource is the source package's reader.
+func RealSource() Source {
+	return Source{Infer: source.Infer, Open: source.Open, CheckMapping: source.CheckMapping, DefaultMapping: source.DefaultMapping}
+}
+
+// Handler serves the load routes under /c/{cluster}.
+type Handler struct {
+	Deps   *catalog.Deps
+	Config config.DataLoad
+	// User identifies the caller for the per-user limits (the session subject).
+	User   func(*http.Request) string
+	Source Source
+	// IdleTimeout fails a load when the upload sends nothing for this long.
+	IdleTimeout time.Duration
+	Log         *slog.Logger
+
+	lim *limiter
+}
+
+// New returns a handler with the real source reader.
+func New(d *catalog.Deps, cfg config.DataLoad, user func(*http.Request) string) *Handler {
+	log := d.Log
+	if log == nil {
+		log = slog.Default()
+	}
+	return &Handler{Deps: d, Config: cfg, User: user, Source: RealSource(), IdleTimeout: 60 * time.Second, Log: log,
+		lim: newLimiter(cfg.Concurrency, cfg.PerUserPerHour)}
+}
+
+// Mount registers the routes (relative to /c/{cluster}). They exist when
+// loading is off too, and answer 404 LoadDisabled.
+func (h *Handler) Mount(r chi.Router) {
+	r.Post("/wh/{wh}/ns/{ns}/load/preview", h.preview)
+	r.Post("/wh/{wh}/ns/{ns}/t/{table}/data", h.data)
+}
+
+// Capabilities reports the feature to the UI (/auth/me features.load).
+func (h *Handler) Capabilities() Capabilities { return CapabilitiesFor(h.Config) }
+
+// CapabilitiesFor reports the feature for a configuration.
+func CapabilitiesFor(cfg config.DataLoad) Capabilities {
+	if !cfg.Enabled {
+		return Capabilities{Enabled: false, Formats: []string{}}
+	}
+	return Capabilities{Enabled: true, MaxBytes: cfg.MaxBytes, Formats: []string{string(source.CSV), string(source.Parquet)}}
+}
+
+func (h *Handler) sourceLimits() source.Limits {
+	return source.Limits{MaxColumns: h.Config.MaxColumns, MaxFieldBytes: maxFieldBytes,
+		MaxInflated: min(h.Config.MaxBytes*10, maxInflatedBytes), MaxNestedDepth: maxNestedDepth}
+}
+
+// ---------------------------------------------------------------- errors
+
+// loadError is an API error with an optional details object.
+type loadError struct {
+	status  int
+	typ     string
+	msg     string
+	details any
+	// op and action name the AIStor step that refused (403).
+	op, action string
+}
+
+func (e *loadError) Error() string { return e.typ + ": " + e.msg }
+
+func newErr(status int, typ, format string, a ...any) *loadError {
+	return &loadError{status: status, typ: typ, msg: fmt.Sprintf(format, a...)}
+}
+
+func (e *loadError) write(w http.ResponseWriter) {
+	if e.op != "" {
+		w.Header().Set("X-Aistor-Operation", e.op)
+	}
+	if e.action != "" {
+		w.Header().Set("X-Aistor-Action", e.action)
+	}
+	if e.details != nil {
+		apierr.WriteDetails(w, e.status, e.typ, e.msg, e.details)
+		return
+	}
+	apierr.Write(w, e.status, e.typ, e.msg)
+}
+
+// opLabels describes the AIStor operations a load performs, for messages.
+var opLabels = map[string]string{
+	"GetTable":                "loading the table",
+	"CommitTable":             "committing the new snapshot",
+	"PutObject":               "writing a data or metadata file",
+	"CreateMultipartUpload":   "writing a data file",
+	"UploadPart":              "writing a data file",
+	"CompleteMultipartUpload": "writing a data file",
+	"GetObject":               "reading the table's manifests",
+	"HeadObject":              "reading the table's manifests",
+	"DeleteObject":            "removing a file",
+}
+
+// classify maps any error of a load to the API error the user sees.
+func classify(err error) *loadError {
+	var le *loadError
+	var rowErrs *source.RowErrors
+	var ue *upstreamError
+	var mbe *http.MaxBytesError
+	switch {
+	case errors.As(err, &le):
+		return le
+	case errors.As(err, &rowErrs):
+		errs := rowErrs.Errors
+		if errs == nil {
+			errs = []source.RowError{}
+		}
+		return &loadError{status: http.StatusUnprocessableEntity, typ: "LoadRejected", msg: rowErrs.Error() + "; nothing was loaded", details: RowErrorsBody{Errors: errs}}
+	case errors.Is(err, errTooManyPartitions):
+		return newErr(http.StatusUnprocessableEntity, "LoadRejected", "%s; nothing was loaded. Load fewer partitions at a time, or use Spark, Trino or PyIceberg", cleanMsg(err))
+	case errors.Is(err, source.ErrLimit), errors.Is(err, source.ErrFormat):
+		return newErr(http.StatusUnprocessableEntity, "LoadRejected", "%s; nothing was loaded", cleanMsg(err))
+	case errors.Is(err, errors.ErrUnsupported):
+		return newErr(http.StatusNotImplemented, "NotImplemented", "reading this file is not supported by this server yet")
+	case errors.As(err, &mbe):
+		return newErr(http.StatusRequestEntityTooLarge, "TooLarge", "the upload is larger than the %d bytes this server accepts; use Spark, Trino or PyIceberg for larger loads", mbe.Limit)
+	case errors.As(err, &ue):
+		what := opLabels[ue.Op]
+		if what == "" {
+			what = ue.Op
+		}
+		switch {
+		case ue.Status == http.StatusForbidden || ue.Status == http.StatusUnauthorized:
+			msg := fmt.Sprintf("AIStor refused %s (%s, needs %s): %s", what, ue.Op, ue.Action, ue.Msg)
+			return &loadError{status: ue.Status, typ: ue.Type, msg: msg, op: ue.Op, action: ue.Action}
+		case ue.Status == http.StatusNotFound && ue.Op == "GetTable":
+			return &loadError{status: http.StatusNotFound, typ: ue.Type, msg: ue.Msg, op: ue.Op}
+		}
+		return &loadError{status: http.StatusBadGateway, typ: "UpstreamError", msg: fmt.Sprintf("%s failed: HTTP %d %s: %s", what, ue.Status, ue.Type, ue.Msg), op: ue.Op}
+	case errors.Is(err, catalog.ErrReauthenticate), errors.Is(err, catalog.ErrCredentialsExpired), errors.Is(err, catalog.ErrClusterUnavailable):
+		status, code, msg := catalog.ClassifyTransportErr(err)
+		return &loadError{status: status, typ: code, msg: msg}
+	case errors.Is(err, os.ErrDeadlineExceeded):
+		return newErr(http.StatusRequestTimeout, "LoadTimeout", "the upload stalled (no data received in time); nothing was loaded")
+	case errors.Is(err, context.DeadlineExceeded):
+		return newErr(http.StatusRequestTimeout, "LoadTimeout", "the load took longer than this server allows; nothing was loaded")
+	case errors.Is(err, context.Canceled):
+		return newErr(499, "ClientClosedRequest", "the load was cancelled; nothing was loaded")
+	}
+	var se *aistor.STSError
+	if errors.As(err, &se) {
+		status, code, msg := catalog.ClassifyTransportErr(err)
+		return &loadError{status: status, typ: code, msg: msg}
+	}
+	return newErr(http.StatusBadGateway, "LoadFailed", "%s", cleanMsg(err))
+}
+
+// cleanMsg shortens an error message for the user.
+func cleanMsg(err error) string {
+	s := err.Error()
+	if len(s) > 1000 {
+		s = s[:1000] + "…"
+	}
+	return s
+}
+
+// ---------------------------------------------------------------- request plumbing
+
+// target is the validated path of a request.
+type target struct {
+	cluster string
+	client  *aistor.Client
+	params  *catalog.Params
+}
+
+func (h *Handler) target(r *http.Request, withTable bool) (*target, *loadError) {
+	cluster := chi.URLParam(r, "cluster")
+	client, ok := h.Deps.Clients[cluster]
+	if !ok {
+		return nil, newErr(http.StatusNotFound, "NoSuchCluster", "unknown cluster")
+	}
+	wh, err := url.PathUnescape(chi.URLParam(r, "wh"))
+	if err != nil || catalog.ValidWarehouse(wh) != nil {
+		return nil, newErr(http.StatusBadRequest, "ValidationError", "invalid warehouse")
+	}
+	ns, err := catalog.ParseNamespace(chi.URLParam(r, "ns"))
+	if err != nil {
+		return nil, newErr(http.StatusBadRequest, "ValidationError", "invalid namespace")
+	}
+	p := &catalog.Params{Warehouse: wh, Namespace: ns}
+	if withTable {
+		name, err := url.PathUnescape(chi.URLParam(r, "table"))
+		if err != nil || catalog.ValidName("table", name) != nil {
+			return nil, newErr(http.StatusBadRequest, "ValidationError", "invalid table name")
+		}
+		p.Name = name
+	}
+	return &target{cluster: cluster, client: client, params: p}, nil
+}
+
+// sender returns the sendFunc for the caller's credentials on cluster.
+func (h *Handler) sender(r *http.Request, cluster string) sendFunc {
+	return func(ctx context.Context, send func(*session.Credentials) (*http.Response, error)) (*http.Response, error) {
+		return h.Deps.Upstream(r.WithContext(ctx), cluster, send)
+	}
+}
+
+func (h *Handler) requestID(r *http.Request) string {
+	if h.Deps.RequestID == nil {
+		return ""
+	}
+	return h.Deps.RequestID(r)
+}
+
+func (h *Handler) catalogFor(r *http.Request, t *target, oio *objectIO, tune bool) *tableCatalog {
+	return &tableCatalog{client: t.client, send: h.sender(r, t.cluster), requestID: h.requestID(r), params: t.params, io: oio, tune: tune}
+}
+
+// multipartBody checks the Content-Type and returns a part reader.
+func multipartBody(r *http.Request, body io.Reader) (*multipart.Reader, *loadError) {
+	mt, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mt != "multipart/form-data" || params["boundary"] == "" {
+		return nil, newErr(http.StatusUnsupportedMediaType, "UnsupportedMediaType", "the request body must be multipart/form-data")
+	}
+	return multipart.NewReader(body, params["boundary"]), nil
+}
+
+// nextPart returns the next part, which must be called name.
+func nextPart(mr *multipart.Reader, name string) (*multipart.Part, error) {
+	p, err := mr.NextPart()
+	if err != nil {
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) || errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return nil, err
+		}
+		return nil, newErr(http.StatusBadRequest, "BadRequest", "missing the %q part of the request", name)
+	}
+	if p.FormName() != name {
+		p.Close()
+		return nil, newErr(http.StatusBadRequest, "BadRequest", "expected the %q part, got %q (the %q part must come first)", name, p.FormName(), "plan")
+	}
+	return p, nil
+}
+
+// readPart reads a part of at most max bytes.
+func readPart(p *multipart.Part, max int64, what string) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(p, max+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > max {
+		return nil, newErr(http.StatusRequestEntityTooLarge, "TooLarge", "the %s part is larger than %d bytes", what, max)
+	}
+	return data, nil
+}
+
+func decodeJSON(data []byte, v any, what string) *loadError {
+	if err := json.Unmarshal(data, v); err != nil {
+		return newErr(http.StatusBadRequest, "BadRequest", "invalid %s: %v", what, err)
+	}
+	return nil
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func earlier(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}
+
+// deadlineReader extends the connection's read deadline as upload bytes
+// arrive (idle timeout), never past the load's overall deadline (§8).
+type deadlineReader struct {
+	r    io.ReadCloser
+	rc   *http.ResponseController
+	idle time.Duration
+	end  time.Time
+	last time.Time
+}
+
+func (d *deadlineReader) Read(p []byte) (int, error) {
+	if now := time.Now(); now.Sub(d.last) >= time.Second {
+		_ = d.rc.SetReadDeadline(earlier(now.Add(d.idle), d.end))
+		d.last = now
+	}
+	return d.r.Read(p)
+}
+
+func (d *deadlineReader) Close() error { return d.r.Close() }
+
+// countingReader counts the bytes read through it.
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
+}
+
+// drain reads what is left of the request body so the browser, which is
+// still uploading, receives the error response instead of a reset.
+func drain(r *http.Request, body io.Reader) {
+	if body == nil || r.Context().Err() != nil {
+		return
+	}
+	_, _ = io.Copy(io.Discard, body)
+}
+
+// tableARN names the table for audit records.
+func tableARN(p *catalog.Params, uuid string) string {
+	if uuid == "" {
+		uuid = "*"
+	}
+	return "arn:aws:s3tables:::bucket/" + p.Warehouse + "/table/" + uuid
+}
+
+func (h *Handler) audit(r *http.Request, t *target, ev *catalog.AuditEvent, start time.Time, status int, errMsg string) {
+	if h.Deps.Audit == nil {
+		return
+	}
+	ev.Cluster = t.cluster
+	ev.Resource = strings.Join([]string{t.cluster, t.params.Warehouse, t.params.NamespaceString(), t.params.Name}, "/")
+	ev.Status = status
+	ev.Error = errMsg
+	ev.DurationMs = time.Since(start).Milliseconds()
+	switch {
+	case status >= 200 && status < 300:
+		ev.Outcome = "success"
+	case status == http.StatusForbidden || status == http.StatusUnauthorized:
+		ev.Outcome = "denied"
+	default:
+		ev.Outcome = "failure"
+	}
+	h.Deps.Audit(r, *ev)
+}
+
+// ---------------------------------------------------------------- preview
+
+func (h *Handler) preview(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !h.Config.Enabled {
+		newErr(http.StatusNotFound, "LoadDisabled", "loading data is turned off on this server").write(w)
+		return
+	}
+	t, le := h.target(r, false)
+	if le != nil {
+		le.write(w)
+		return
+	}
+	body := http.MaxBytesReader(w, r.Body, maxOptionsBytes+maxParquetSample+multipartOverhead)
+	res, err := h.runPreview(r, t, body)
+	if err != nil {
+		e := classify(err)
+		if e.status != http.StatusRequestEntityTooLarge {
+			drain(r, body)
+		}
+		e.write(w)
+		return
+	}
+	writeJSON(w, res)
+}
+
+func (h *Handler) runPreview(r *http.Request, t *target, body io.Reader) (*PreviewResponse, error) {
+	mr, le := multipartBody(r, body)
+	if le != nil {
+		return nil, le
+	}
+	p, err := nextPart(mr, "options")
+	if err != nil {
+		return nil, err
+	}
+	raw, err := readPart(p, maxOptionsBytes, "options")
+	if err != nil {
+		return nil, err
+	}
+	var opts PreviewOptions
+	if le := decodeJSON(raw, &opts, "options"); le != nil {
+		return nil, le
+	}
+	limit := int64(maxCSVSample)
+	switch opts.Format {
+	case source.CSV:
+	case source.Parquet:
+		limit = maxParquetSample
+		if opts.FileSize <= 0 {
+			return nil, newErr(http.StatusBadRequest, "BadRequest", "fileSize is required for Parquet")
+		}
+	default:
+		return nil, newErr(http.StatusBadRequest, "BadRequest", "format must be csv or parquet")
+	}
+	if opts.FileSize < 0 {
+		return nil, newErr(http.StatusBadRequest, "BadRequest", "fileSize must not be negative")
+	}
+	fv := opts.FormatVersion
+	if fv == 0 {
+		fv = 2
+	}
+	if fv < 1 || fv > 3 {
+		return nil, newErr(http.StatusBadRequest, "BadRequest", "formatVersion must be 1, 2 or 3")
+	}
+
+	// For an append, the table decides the format version, so load it first.
+	var meta table.Metadata
+	if opts.Table != "" {
+		if catalog.ValidName("table", opts.Table) != nil {
+			return nil, newErr(http.StatusBadRequest, "BadRequest", "invalid table name")
+		}
+		tp := *t.params
+		tp.Name = opts.Table
+		tt := *t
+		tt.params = &tp
+		data, err := h.catalogFor(r, &tt, nil, false).loadRaw(r.Context())
+		if err != nil {
+			return nil, err
+		}
+		if meta, _, err = parseMetadata(data, false); err != nil {
+			return nil, err
+		}
+		fv = meta.FormatVersion()
+	}
+
+	sp, err := nextPart(mr, "sample")
+	if err != nil {
+		return nil, err
+	}
+	sample, err := readPart(sp, limit, "sample")
+	if err != nil {
+		return nil, err
+	}
+	pv, err := h.Source.Infer(r.Context(), source.Options{Format: opts.Format, CSV: opts.CSV, FormatVersion: fv}, sample, opts.FileSize, h.sourceLimits())
+	if err != nil {
+		return nil, err
+	}
+	res := &PreviewResponse{Columns: pv.Columns, Rows: pv.Rows, RowCount: pv.RowCount, Warnings: pv.Warnings}
+	if res.Columns == nil {
+		res.Columns = []string{}
+	}
+	if res.Rows == nil {
+		res.Rows = [][]*string{}
+	}
+	if res.Warnings == nil {
+		res.Warnings = []source.Warning{}
+	}
+	if pv.Schema != nil {
+		if res.Schema, err = json.Marshal(pv.Schema); err != nil {
+			return nil, err
+		}
+	} else {
+		res.Schema = json.RawMessage(`null`)
+	}
+	if meta != nil {
+		sc := meta.CurrentSchema()
+		if res.TableSchema, err = json.Marshal(sc); err != nil {
+			return nil, err
+		}
+		id := sc.ID
+		res.SchemaID = &id
+		res.FormatVersion = meta.FormatVersion()
+		if opts.Mapping != nil {
+			res.Mapping = opts.Mapping
+		} else {
+			res.Mapping = h.Source.DefaultMapping(sc, pv.Columns)
+		}
+		if res.Mapping == nil {
+			res.Mapping = []source.ColumnMapping{}
+		}
+		fileTypes := pv.Schema
+		if fileTypes == nil {
+			fileTypes = iceberg.NewSchema(0)
+		}
+		res.Problems = append(checkMapping(sc, res.Mapping, h.Config.MaxColumns), h.Source.CheckMapping(sc, fileTypes, res.Mapping, res.FormatVersion)...)
+		if res.Problems == nil {
+			res.Problems = []source.Warning{}
+		}
+	}
+	return res, nil
+}
+
+// checkMapping is the BFF's own check of a mapping: known table columns,
+// none twice, required columns fed from the file. source.CheckMapping adds
+// the type checks.
+func checkMapping(target *iceberg.Schema, mapping []source.ColumnMapping, maxColumns int) []source.Warning {
+	var out []source.Warning
+	if len(mapping) > maxColumns {
+		return []source.Warning{{Message: fmt.Sprintf("the mapping has more than %d columns", maxColumns), Blocking: true}}
+	}
+	seen := map[string]bool{}
+	for _, m := range mapping {
+		if _, ok := target.FindFieldByName(m.Table); !ok || strings.Contains(m.Table, ".") {
+			out = append(out, source.Warning{Column: m.Table, Message: "the table has no column " + strconv.Quote(m.Table), Blocking: true})
+			continue
+		}
+		if seen[m.Table] {
+			out = append(out, source.Warning{Column: m.Table, Message: "column " + strconv.Quote(m.Table) + " is mapped twice", Blocking: true})
+		}
+		seen[m.Table] = true
+	}
+	for _, f := range target.Fields() {
+		if !f.Required {
+			continue
+		}
+		mapped := false
+		for _, m := range mapping {
+			mapped = mapped || (m.Table == f.Name && m.File != "")
+		}
+		if !mapped {
+			out = append(out, source.Warning{Column: f.Name, Message: "required column " + strconv.Quote(f.Name) + " has no file column", Blocking: true})
+		}
+	}
+	return out
+}
+
+// ---------------------------------------------------------------- data
+
+func (h *Handler) data(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+	w.Header().Set("Cache-Control", "no-store")
+	if !h.Config.Enabled {
+		newErr(http.StatusNotFound, "LoadDisabled", "loading data is turned off on this server").write(w)
+		return
+	}
+	t, le := h.target(r, true)
+	if le != nil {
+		le.write(w)
+		return
+	}
+	ev := &catalog.AuditEvent{Operation: "LoadTableData", Action: "s3tables:UpdateTable", ARN: tableARN(t.params, "")}
+	user := ""
+	if h.User != nil {
+		user = h.User(r)
+	}
+	release, le := h.lim.acquire(user, time.Now())
+	if le != nil {
+		h.audit(r, t, ev, start, le.status, le.msg)
+		le.write(w)
+		return
+	}
+	released := false
+	releaseOnce := func() {
+		if !released {
+			released = true
+			release()
+		}
+	}
+	defer releaseOnce()
+
+	deadline := start.Add(h.Config.Timeout)
+	ctx, cancel := context.WithDeadline(r.Context(), deadline)
+	defer cancel()
+	rc := http.NewResponseController(w)
+	idle := h.IdleTimeout
+	if idle <= 0 {
+		idle = 60 * time.Second
+	}
+	_ = rc.SetReadDeadline(earlier(start.Add(idle), deadline))
+	_ = rc.SetWriteDeadline(deadline.Add(time.Minute))
+	body := http.MaxBytesReader(w, &deadlineReader{r: r.Body, rc: rc, idle: idle, end: deadline}, h.Config.MaxBytes+maxPlanBytes+multipartOverhead)
+
+	j := &job{h: h, r: r.WithContext(ctx), t: t, ev: ev}
+	res, err := j.run(ctx, body)
+	if err != nil {
+		e := classify(err)
+		if j.remaining > 0 {
+			e.msg += fmt.Sprintf(". %d file(s) already written could not be removed (deleting needs s3:DeleteObject); no snapshot references them, and AIStor's unreferenced-file removal will delete them", j.remaining)
+		}
+		if j.unknown {
+			e.msg += ". The commit's outcome is unknown: check the table's snapshots for load id " + j.loadID + " before loading again"
+		}
+		h.audit(r, t, ev, start, e.status, e.msg)
+		releaseOnce()
+		if e.status != http.StatusRequestEntityTooLarge && !j.bodyDone {
+			drain(r, body)
+		}
+		if ctx.Err() != nil && r.Context().Err() == nil {
+			// The overall deadline passed while reading: give the response its own time.
+			_ = rc.SetWriteDeadline(time.Now().Add(30 * time.Second))
+		}
+		e.write(w)
+		return
+	}
+	h.audit(r, t, ev, start, http.StatusOK, "")
+	releaseOnce()
+	drain(r, body)
+	writeJSON(w, res)
+}
+
+// job is one data load.
+type job struct {
+	h  *Handler
+	r  *http.Request
+	t  *target
+	ev *catalog.AuditEvent
+
+	loadID   string
+	io       *objectIO
+	cat      *tableCatalog
+	bodyDone bool
+	// remaining counts objects left behind after a failure; unknown marks a
+	// commit whose outcome could not be established.
+	remaining int
+	unknown   bool
+}
+
+func (j *job) param(k, v string) {
+	if j.ev.Params == nil {
+		j.ev.Params = map[string]string{}
+	}
+	j.ev.Params[k] = v
+}
+
+func (j *job) run(ctx context.Context, body io.Reader) (*Result, error) {
+	h := j.h
+	mr, le := multipartBody(j.r, body)
+	if le != nil {
+		return nil, le
+	}
+	pp, err := nextPart(mr, "plan")
+	if err != nil {
+		return nil, err
+	}
+	raw, err := readPart(pp, maxPlanBytes, "plan")
+	if err != nil {
+		return nil, err
+	}
+	var plan Plan
+	if le := decodeJSON(raw, &plan, "plan"); le != nil {
+		return nil, le
+	}
+	if plan.Format != source.CSV && plan.Format != source.Parquet {
+		return nil, newErr(http.StatusBadRequest, "BadRequest", "format must be csv or parquet")
+	}
+	loadUUID, err := uuid.Parse(plan.LoadID)
+	if err != nil || plan.LoadID == "" {
+		return nil, newErr(http.StatusBadRequest, "BadRequest", "loadId must be a UUID")
+	}
+	j.loadID = loadUUID.String()
+	j.param("loadId", j.loadID)
+	j.param("format", string(plan.Format))
+	if plan.FileSize > h.Config.MaxBytes {
+		return nil, newErr(http.StatusRequestEntityTooLarge, "TooLarge", "the file is larger than the %d bytes this server accepts; use Spark, Trino or PyIceberg for larger loads", h.Config.MaxBytes)
+	}
+
+	// 1. Load the table with the caller's credentials.
+	j.io = newObjectIO(j.t.client, h.sender(j.r, j.t.cluster), h.requestID(j.r), h.Config.MaxPartitions)
+	j.cat = h.catalogFor(j.r, j.t, j.io, true)
+	tbl, err := j.cat.LoadTable(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	meta := tbl.Metadata()
+	j.ev.ARN = tableARN(j.t.params, meta.TableUUID().String())
+
+	// Asked before: answer from the snapshot (a retry after a lost response).
+	if s := findLoad(meta, j.loadID); s != nil {
+		return replayed(s, j.loadID), nil
+	}
+
+	// 2. Validate the plan against the table.
+	sc := meta.CurrentSchema()
+	if plan.SchemaID != sc.ID {
+		return nil, newErr(http.StatusConflict, "SchemaChanged", "the table's schema changed since the preview (schema %d, now %d); review the mapping and load again", plan.SchemaID, sc.ID)
+	}
+	if err := checkTableWritable(meta); err != nil {
+		return nil, err
+	}
+	location := strings.TrimSuffix(meta.Location(), "/")
+	dataPath := strings.TrimSuffix(meta.Properties().Get(table.WriteDataPathKey, location+"/data"), "/")
+	if !under(location, dataPath+"/x") {
+		return nil, newErr(http.StatusUnprocessableEntity, "LoadRejected", "the table writes data outside its location (write.data.path); loading into it is not supported")
+	}
+	j.io.dataPath = dataPath
+	fv := meta.FormatVersion()
+	problems := checkMapping(sc, plan.Mapping, h.Config.MaxColumns)
+	fileTypes, le := fileSchema(plan, sc)
+	if le != nil {
+		return nil, le
+	}
+	problems = append(problems, h.Source.CheckMapping(sc, fileTypes, plan.Mapping, fv)...)
+	var blocking []source.Warning
+	for _, p := range problems {
+		if p.Blocking {
+			blocking = append(blocking, p)
+		}
+	}
+	if len(blocking) > 0 {
+		return nil, &loadError{status: http.StatusUnprocessableEntity, typ: "LoadRejected",
+			msg: "the column mapping cannot be loaded: " + blocking[0].Message, details: MappingProblemsBody{Problems: blocking}}
+	}
+	schemaID, specID := sc.ID, meta.DefaultPartitionSpec()
+	j.cat.schemaID, j.cat.specID = &schemaID, &specID
+
+	// 3. The file.
+	fp, err := nextPart(mr, "file")
+	if err != nil {
+		return nil, err
+	}
+	file := &countingReader{r: fp}
+	opts := source.Options{Format: plan.Format, CSV: plan.CSV, FormatVersion: fv}
+	res, err := j.write(ctx, tbl, opts, plan, file, loadUUID)
+	j.param("bytesIn", strconv.FormatInt(file.n, 10))
+	if err != nil {
+		return nil, err
+	}
+	res.BytesRead = file.n
+	return res, nil
+}
+
+// fileSchema returns the file's column types for CheckMapping: the plan's
+// fileSchema (the preview's inferred schema) when sent, else the mapped
+// table columns' own types (so only names and required columns are checked).
+func fileSchema(plan Plan, target *iceberg.Schema) (*iceberg.Schema, *loadError) {
+	if len(plan.FileSchema) > 0 && string(plan.FileSchema) != "null" {
+		var s iceberg.Schema
+		if err := json.Unmarshal(plan.FileSchema, &s); err != nil {
+			return nil, newErr(http.StatusBadRequest, "BadRequest", "invalid fileSchema: %v", err)
+		}
+		return &s, nil
+	}
+	var fields []iceberg.NestedField
+	seen := map[string]bool{}
+	for _, m := range plan.Mapping {
+		f, ok := target.FindFieldByName(m.Table)
+		if m.File == "" || !ok || seen[m.File] {
+			continue
+		}
+		seen[m.File] = true
+		fields = append(fields, iceberg.NestedField{ID: len(fields) + 1, Name: m.File, Type: f.Type})
+	}
+	return iceberg.NewSchema(0, fields...), nil
+}
+
+// checkTableWritable refuses tables Phase 1 cannot write (§6.1 step 7).
+func checkTableWritable(meta table.Metadata) error {
+	if f := meta.Properties().Get(table.WriteFormatDefaultKey, "parquet"); !strings.EqualFold(f, "parquet") {
+		return newErr(http.StatusUnprocessableEntity, "LoadRejected", "the table writes %s files; only Parquet is supported", f)
+	}
+	spec := meta.PartitionSpec()
+	for _, f := range spec.Fields() {
+		switch f.Transform.(type) {
+		case iceberg.IdentityTransform, iceberg.YearTransform, iceberg.MonthTransform, iceberg.DayTransform, iceberg.HourTransform, iceberg.VoidTransform:
+		default:
+			return newErr(http.StatusUnprocessableEntity, "LoadRejected", "partition field %q uses the %s transform, which loading does not support yet (identity, year, month, day and hour are supported)", f.Name, f.Transform)
+		}
+	}
+	return nil
+}
+
+// findLoad returns the snapshot a load with this id committed, if any.
+func findLoad(meta table.Metadata, loadID string) *table.Snapshot {
+	snaps := meta.Snapshots()
+	for i := len(snaps) - 1; i >= 0; i-- {
+		s := snaps[i]
+		if s.Summary != nil && s.Summary.Properties[SummaryLoadID] == loadID {
+			return &s
+		}
+	}
+	return nil
+}
+
+func replayed(s *table.Snapshot, loadID string) *Result {
+	res := &Result{SnapshotID: s.SnapshotID, LoadID: loadID, Replayed: true, Warnings: []source.Warning{
+		{Message: "this load was already committed (snapshot " + strconv.FormatInt(s.SnapshotID, 10) + "); the file was not loaded again"}}}
+	if s.Summary != nil {
+		res.Rows, _ = strconv.ParseInt(s.Summary.Properties["added-records"], 10, 64)
+		n, _ := strconv.Atoi(s.Summary.Properties["added-data-files"])
+		res.DataFiles = n
+		res.BytesWritten, _ = strconv.ParseInt(s.Summary.Properties["added-files-size"], 10, 64)
+	}
+	return res
+}
+
+// retainedBatches yields the reader's batches, each retained for the
+// consumer (table.WriteRecords releases every batch it receives).
+func retainedBatches(rdr array.RecordReader) func(yield func(arrow.RecordBatch, error) bool) {
+	return func(yield func(arrow.RecordBatch, error) bool) {
+		for rdr.Next() {
+			rec := rdr.RecordBatch()
+			rec.Retain()
+			if !yield(rec, nil) {
+				return
+			}
+		}
+		if err := rdr.Err(); err != nil {
+			yield(nil, err)
+		}
+	}
+}
+
+// write reads the file, writes data files and commits. On failure it aborts
+// uploads and removes what it wrote, unless the commit may have landed.
+func (j *job) write(ctx context.Context, tbl *table.Table, opts source.Options, plan Plan, file *countingReader, loadUUID uuid.UUID) (res *Result, err error) {
+	h := j.h
+	cleanCtx := func() (context.Context, context.CancelFunc) {
+		return context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+	}
+	staging := ""
+	defer func() {
+		cctx, cancel := cleanCtx()
+		defer cancel()
+		switch {
+		case err != nil && !j.unknown:
+			j.remaining = j.io.cleanup(cctx)
+		case err != nil:
+			j.io.abortOpen(cctx)
+		case staging != "":
+			// Committed: only the staging object is left to remove.
+			if rerr := j.io.Remove(cctx, staging); rerr != nil {
+				res.Warnings = append(res.Warnings, source.Warning{Message: "the uploaded Parquet file could not be removed from " + staging + "; AIStor's unreferenced-file removal will delete it"})
+			}
+		}
+	}()
+
+	wctx, cancelWrite := context.WithCancel(ctx)
+	defer cancelWrite()
+	in := source.Input{Reader: file}
+	if plan.Format == source.Parquet {
+		// Parquet needs random access: stage the upload, then read it back
+		// with ranged GETs (§6.1 step 4).
+		staging = j.io.dataPath + "/_staging/" + j.loadID + ".parquet"
+		w, err := j.io.Create(wctx, staging)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := io.Copy(w, file); err != nil {
+			if mw, ok := w.(*multipartWriter); ok {
+				mw.fail()
+			}
+			return nil, err
+		}
+		j.bodyDone = true
+		if err := w.Close(); err != nil {
+			return nil, err
+		}
+		f, err := j.io.Open(wctx, staging)
+		if err != nil {
+			return nil, err
+		}
+		rf := f.(*remoteFile)
+		in = source.Input{ReaderAt: rf, Size: rf.size}
+	}
+
+	rdr, err := h.Source.Open(wctx, opts, in, tbl.Schema(), plan.Mapping, memory.DefaultAllocator, h.sourceLimits(), 0)
+	if err != nil {
+		return nil, err
+	}
+	defer rdr.Release()
+
+	var dfs []iceberg.DataFile
+	var rows, size int64
+	var werr error
+	for df, err := range table.WriteRecords(wctx, tbl, rdr.Schema(), retainedBatches(rdr),
+		table.WithWriteUUID(loadUUID), table.WithParquetRowGroupLimit(rowGroupLimit)) {
+		if err != nil {
+			werr = err
+			break
+		}
+		dfs = append(dfs, df)
+		rows += df.Count()
+		size += df.FileSizeBytes()
+	}
+	if werr != nil {
+		cancelWrite()
+		// Prefer the reader's own error (row errors keep their details).
+		if rerr := rdr.Err(); rerr != nil {
+			werr = rerr
+		}
+		if j.io.overLimit {
+			werr = fmt.Errorf("%w: the file has rows for more than %d partitions", errTooManyPartitions, h.Config.MaxPartitions)
+		}
+		return nil, werr
+	}
+	if err := rdr.Err(); err != nil {
+		return nil, err
+	}
+	j.bodyDone = true
+	j.param("rows", strconv.FormatInt(rows, 10))
+	j.param("dataFiles", strconv.Itoa(len(dfs)))
+	if rows == 0 || len(dfs) == 0 {
+		return nil, newErr(http.StatusUnprocessableEntity, "LoadRejected", "the file has no data rows; nothing was loaded")
+	}
+
+	snap, err := j.commit(ctx, tbl, dfs)
+	if err != nil {
+		return nil, err
+	}
+	j.param("snapshotId", strconv.FormatInt(snap.SnapshotID, 10))
+	return &Result{SnapshotID: snap.SnapshotID, Rows: rows, DataFiles: len(dfs), BytesWritten: size, LoadID: j.loadID, Warnings: []source.Warning{}}, nil
+}
+
+// commit adds the data files in one append snapshot (§6.1 steps 8-10).
+//
+// Retries are ours, not iceberg-go's (its commit.retry.num-retries is 0 for
+// loads): a conflict (409), or an unknown outcome (5xx, lost response) that
+// turns out not to have landed, reloads the table and commits the same data
+// files again with a new manifest and manifest list, up to
+// maxCommitAttempts times with jitter. Data files are never rewritten. An
+// unknown outcome is first resolved by looking for the load id (§7).
+func (j *job) commit(ctx context.Context, tbl *table.Table, dfs []iceberg.DataFile) (*table.Snapshot, error) {
+	props := iceberg.Properties{SummaryLoadID: j.loadID}
+	for attempt := 1; ; attempt++ {
+		meta := tbl.Metadata()
+		if meta.FormatVersion() >= 3 {
+			// iceberg-go's AddDataFiles wants explicit row ids on v3: number
+			// the rows from the table's current next-row-id, again on every
+			// attempt, so the ids match the snapshot's first-row-id.
+			if err := assignRowIDs(dfs, meta.NextRowID()); err != nil {
+				return nil, err
+			}
+		}
+		txn := tbl.NewTransaction()
+		if err := txn.AddDataFiles(ctx, dfs, props, table.WithoutAutoNameMapping(), table.WithoutDuplicateCheck()); err != nil {
+			return nil, err
+		}
+		committed, err := txn.Commit(ctx)
+		if err == nil {
+			if s := findLoad(committed.Metadata(), j.loadID); s != nil {
+				return s, nil
+			}
+			if s := committed.CurrentSnapshot(); s != nil {
+				return s, nil
+			}
+			return nil, errors.New("the commit succeeded but the new snapshot is missing")
+		}
+		conflict := errors.Is(err, table.ErrCommitFailed)
+		var ue *upstreamError
+		switch {
+		case errors.Is(err, table.ErrTransactionUnusable):
+			return nil, j.conflict(ctx, err)
+		case conflict:
+		case errors.Is(err, table.ErrCommitRejected) || (errors.As(err, &ue) && ue.Status < 500):
+			return nil, err
+		}
+
+		// Reload. For an unknown outcome, look for our snapshot first:
+		// AIStor also answers a generic 500 when it rejects a commit as
+		// invalid, so a 500 alone proves nothing.
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		data, lerr := j.cat.loadRaw(cctx)
+		cancel()
+		var cur table.Metadata
+		if lerr == nil {
+			cur, _, lerr = parseMetadata(data, true)
+		}
+		if lerr != nil {
+			if !conflict {
+				j.unknown = true
+			}
+			return nil, err
+		}
+		if s := findLoad(cur, j.loadID); s != nil {
+			return s, nil
+		}
+		if cur.CurrentSchema().ID != *j.cat.schemaID || cur.DefaultPartitionSpec() != *j.cat.specID {
+			return nil, newErr(http.StatusConflict, "SchemaChanged", "the table's schema or partitioning changed during the load; nothing was loaded, load again")
+		}
+		if ctx.Err() != nil || attempt >= maxCommitAttempts {
+			if conflict {
+				return nil, &loadError{status: http.StatusConflict, typ: "CommitConflict", msg: "the table kept changing while the load was committing; nothing was loaded, load again (" + cleanMsg(err) + ")"}
+			}
+			return nil, err
+		}
+		if tbl, err = j.cat.toTable(data); err != nil {
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(time.Duration(50+rand.IntN(200)*attempt) * time.Millisecond):
+		}
+	}
+}
+
+// assignRowIDs sets explicit v3 first_row_ids on the data files, numbering
+// their rows from next. iceberg-go v0.8.0 offers no setter on a built
+// DataFile, so this sets the exported field of its data file type by
+// reflection; TestAppendV3RowLineage and TestConflictRetry guard it.
+func assignRowIDs(dfs []iceberg.DataFile, next int64) error {
+	for _, df := range dfs {
+		v := reflect.ValueOf(df)
+		if v.Kind() != reflect.Pointer || v.Elem().Kind() != reflect.Struct {
+			return fmt.Errorf("cannot assign row ids to data file type %T", df)
+		}
+		f := v.Elem().FieldByName("FirstRowIDField")
+		if !f.IsValid() || !f.CanSet() || f.Type() != reflect.TypeFor[*int64]() {
+			return fmt.Errorf("cannot assign row ids to data file type %T", df)
+		}
+		id := next
+		f.Set(reflect.ValueOf(&id))
+		if got := df.FirstRowID(); got == nil || *got != id {
+			return fmt.Errorf("cannot assign row ids to data file type %T", df)
+		}
+		next += df.Count()
+	}
+	return nil
+}
+
+// conflict explains a commit that lost to concurrent changes.
+func (j *job) conflict(ctx context.Context, err error) error {
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if data, lerr := j.cat.loadRaw(cctx); lerr == nil {
+		if meta, _, perr := parseMetadata(data, false); perr == nil &&
+			(meta.CurrentSchema().ID != *j.cat.schemaID || meta.DefaultPartitionSpec() != *j.cat.specID) {
+			return newErr(http.StatusConflict, "SchemaChanged", "the table's schema or partitioning changed during the load; nothing was loaded, load again")
+		}
+	}
+	return &loadError{status: http.StatusConflict, typ: "CommitConflict", msg: "the table kept changing while the load was committing; nothing was loaded, load again (" + cleanMsg(err) + ")"}
+}

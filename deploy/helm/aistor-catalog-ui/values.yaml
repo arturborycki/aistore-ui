@@ -52,6 +52,18 @@ config:
     bucket: aistor-semantics
     serving:
       enabled: false
+  # Loading CSV and Parquet files into tables from the browser, with each
+  # user's own credentials. Each running load holds roughly 150-400 MiB, so
+  # raise resources.limits.memory (about 1 GiB per concurrent load plus the
+  # base) and set GOMEMLIMIT in env when turning it on.
+  load:
+    enabled: false
+    maxBytes: 536870912 # 512 MiB
+    concurrency: 2
+    perUserPerHour: 30
+    timeout: 30m
+    maxColumns: 1000
+    maxPartitions: 32
   # audit:
   #   webhookUrl: https://siem.example.com/hooks/aistor
   #   webhookSecretFile: /etc/aistor-ui/secrets/audit-webhook-secret

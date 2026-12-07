@@ -26,3 +26,9 @@ clusters:
 semantic:
   enabled: true
   bucket: aistor-semantics   # create it first, with versioning enabled
+# Loading CSV/Parquet files into tables from the browser (off by default; each
+# running load holds roughly 150-400 MiB).
+# load:
+#   enabled: true
+#   maxBytes: 536870912   # 512 MiB
+#   concurrency: 2

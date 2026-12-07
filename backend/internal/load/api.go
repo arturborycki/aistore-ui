@@ -12,22 +12,31 @@ import (
 	"github.com/arturborycki/aistore-ui/backend/internal/load/source"
 )
 
-// Routes (registered under the authenticated, CSRF-protected API):
+// Routes (registered under the authenticated, CSRF-protected API, next to
+// the catalog routes):
 //
-//	POST /api/v1/clusters/{c}/wh/{wh}/ns/{ns}/load/preview   multipart: options (JSON PreviewOptions), sample (bytes)
-//	POST /api/v1/clusters/{c}/wh/{wh}/ns/{ns}/t/{table}/data multipart: plan (JSON Plan), then file (streamed)
+//	POST /api/c/{cluster}/wh/{wh}/ns/{ns}/load/preview   multipart: options (JSON PreviewOptions), sample (bytes)
+//	POST /api/c/{cluster}/wh/{wh}/ns/{ns}/t/{table}/data multipart: plan (JSON Plan), then file (streamed)
 //
 // Errors use the apierr shape. Codes specific to loading:
 //
 //	400 BadRequest      malformed options/plan, wrong part order
 //	403 (AIStor's)      the user's policy refuses a step; message names it
+//	                    (and X-Aistor-Operation / X-Aistor-Action headers)
 //	404 LoadDisabled    load.enabled is false
-//	409 SchemaChanged   plan.schemaId is not the table's current schema
+//	408 LoadTimeout     the upload stalled (idle 60 s) or passed load.timeout
+//	409 SchemaChanged   plan.schemaId is not the table's current schema, or
+//	                    the schema/partitioning changed during the load
+//	409 CommitConflict  the table kept changing while committing (retries used up)
 //	413 TooLarge        upload over load.maxBytes
-//	422 LoadRejected    row errors (details: RowErrorsBody) or a limit
-//	429 LoadBusy        no free load slot, or the per-user hourly limit
+//	422 LoadRejected    row errors (details: RowErrorsBody), mapping problems
+//	                    (details: MappingProblemsBody), a limit, an empty file
+//	429 LoadBusy        no free load slot, a load of yours is running, or the
+//	                    per-user hourly limit
+//	501 NotImplemented  the file reader is not available
+//	502 LoadFailed      anything else (message says what)
 //
-// Feature discovery: GET /api/v1/me gains `load` (Capabilities).
+// Feature discovery: GET /auth/me gains `features.load` (Capabilities).
 
 // Capabilities tells the UI whether and how loading is available.
 type Capabilities struct {
@@ -48,6 +57,10 @@ type PreviewOptions struct {
 	Table string `json:"table,omitempty"`
 	// FormatVersion for a new table (ignored when Table is set). Default 2.
 	FormatVersion int `json:"formatVersion,omitempty"`
+	// Mapping, with Table, is a mapping the user edited: the response checks
+	// it (CheckMapping) and returns it as `mapping` instead of the default
+	// name match.
+	Mapping []source.ColumnMapping `json:"mapping,omitempty"`
 }
 
 // PreviewResponse answers a preview.
@@ -63,7 +76,10 @@ type PreviewResponse struct {
 	SchemaID      *int                   `json:"schemaId,omitempty"`
 	FormatVersion int                    `json:"formatVersion,omitempty"`
 	Mapping       []source.ColumnMapping `json:"mapping,omitempty"`
-	Problems      []source.Warning       `json:"problems,omitempty"` // CheckMapping
+	// Problems are CheckMapping's (plus the BFF's own name/required checks).
+	// Problems[].column is always the TABLE column name ("" for a problem
+	// with the mapping as a whole).
+	Problems []source.Warning `json:"problems,omitempty"`
 }
 
 // Plan is the `plan` part of a data request; the `file` part follows it.
@@ -80,6 +96,11 @@ type Plan struct {
 	LoadID string `json:"loadId"`
 	// FileSize as the browser knows it, for limits and progress.
 	FileSize int64 `json:"fileSize"`
+	// FileSchema is optional: the preview's inferred file schema (Iceberg
+	// schema JSON, PreviewResponse.Schema as edited), so the server can check
+	// the mapping's conversions before reading. Without it only column names
+	// and required columns are checked up front.
+	FileSchema json.RawMessage `json:"fileSchema,omitempty"`
 }
 
 // Result answers a successful load.
@@ -90,6 +111,19 @@ type Result struct {
 	BytesRead    int64            `json:"bytesRead"`
 	BytesWritten int64            `json:"bytesWritten"`
 	Warnings     []source.Warning `json:"warnings"`
+	// LoadID is the plan's load id (as recorded in the snapshot summary).
+	LoadID string `json:"loadId"`
+	// Replayed is true when this load id was already committed (e.g. the
+	// browser retried after a lost response): nothing was loaded again, and
+	// the numbers come from the earlier snapshot's summary.
+	Replayed bool `json:"replayed,omitempty"`
+}
+
+// MappingProblemsBody is the `details` of a 422 LoadRejected caused by the
+// column mapping (blocking problems only).
+// Problems[].column is the TABLE column name, as in PreviewResponse.
+type MappingProblemsBody struct {
+	Problems []source.Warning `json:"problems"`
 }
 
 // RowErrorsBody is the `details` of a 422 LoadRejected, sent as

@@ -16,6 +16,7 @@ import (
 	"github.com/arturborycki/aistore-ui/backend/internal/apierr"
 	"github.com/arturborycki/aistore-ui/backend/internal/audit"
 	"github.com/arturborycki/aistore-ui/backend/internal/auth"
+	"github.com/arturborycki/aistore-ui/backend/internal/load"
 	"github.com/arturborycki/aistore-ui/backend/internal/session"
 )
 
@@ -501,6 +502,7 @@ func (s *Server) mePayload(sess *session.Session) map[string]any {
 		"sessionHandle":       sess.Handle,
 		"features": map[string]any{
 			"semantic": map[string]any{"enabled": s.cfg.Semantic.Enabled, "bucket": s.cfg.Semantic.Bucket, "serving": s.cfg.Semantic.Serving.Enabled},
+			"load":     load.CapabilitiesFor(s.cfg.Load),
 		},
 		"version": s.version,
 	}
