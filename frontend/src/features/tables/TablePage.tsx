@@ -411,7 +411,7 @@ export function TablePage() {
         </TabsContent>
         <TabsContent value="files">
           {!current && <p className="mb-3 text-[12.5px] text-muted">Showing files of {view.label}.</p>}
-          <FilesTab q={inspect} location={md.location} />
+          <FilesTab q={inspect} md={md} />
         </TabsContent>
         <TabsContent value="partitions">
           <PartitionsTab md={md} schema={schema} onEvolveSpec={() => setDialog({ kind: 'spec' })} onEvolveSort={() => setDialog({ kind: 'sort' })} />
