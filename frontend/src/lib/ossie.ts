@@ -525,7 +525,7 @@ export function metricProblems(model: OssieModel, sql: string): string[] {
     }
     const ds = model.datasets.find((d) => d.name === r.parts[0])
     if (!ds) out.push(`Unknown dataset ${r.parts[0]}`)
-    else if (ds.fields?.length && !ds.fields.some((f) => f.name === r.parts[1])) out.push(`${ds.name} has no field ${r.parts[1]}`)
+    else if (ds.fields?.length && !ds.fields.some((f) => f.name === r.parts[1]) && !ds.metrics?.some((m) => m.name === r.parts[1])) out.push(`${ds.name} has no field ${r.parts[1]}`)
   }
   return [...new Set(out)]
 }

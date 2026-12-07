@@ -63,6 +63,9 @@ describe('ossie references', () => {
     expect(metricProblems(m, 'SUM(orders.amount)')).toEqual([])
     expect(metricProblems(m, 'SUM(orders.amt) + ghost.x + amount')).toEqual(['orders has no field amt', 'Unknown dataset ghost', 'Qualify amount as orders.amount'])
     expect(metricProblems(m, 'SUM(orders.amount')).toContain('Missing )')
+    // Dataset-scoped metrics are references too (the server checks the AGG form).
+    const withScoped: OssieModel = { ...m, datasets: m.datasets.map((d) => (d.name === 'orders' ? { ...d, metrics: [{ name: 'total', expression: { sql: 'SUM(amount)' } }] } : d)) }
+    expect(metricProblems(withScoped, 'AGG(orders.total)')).toEqual([])
   })
 
   it('completes datasets, then their fields', () => {
