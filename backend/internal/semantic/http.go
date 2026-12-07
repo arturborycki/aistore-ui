@@ -388,7 +388,7 @@ func (a *API) handleCreate(w http.ResponseWriter, req *http.Request) {
 		Model       *Model     `json:"model"` // an imported document (JSON)
 		Raw         string     `json:"raw"`   // an imported document (YAML or JSON text)
 	}
-	if err := json.NewDecoder(io.LimitReader(req.Body, int64(a.Cfg.MaxModelBytes)*2)).Decode(&body); err != nil {
+	if err := decodeNumbers(io.LimitReader(req.Body, int64(a.Cfg.MaxModelBytes)*2), &body); err != nil {
 		a.writeErr(w, badRequest("invalid request body"))
 		return
 	}
@@ -577,7 +577,7 @@ func (a *API) handleParse(w http.ResponseWriter, req *http.Request) {
 	var body struct {
 		Raw string `json:"raw"`
 	}
-	if err := json.NewDecoder(io.LimitReader(req.Body, int64(a.Cfg.MaxModelBytes)*2)).Decode(&body); err != nil {
+	if err := decodeNumbers(io.LimitReader(req.Body, int64(a.Cfg.MaxModelBytes)*2), &body); err != nil {
 		a.writeErr(w, badRequest("send {raw: <YAML or JSON text>}"))
 		return
 	}
@@ -605,7 +605,7 @@ func (a *API) handleRender(w http.ResponseWriter, req *http.Request) {
 	var body struct {
 		Model *Model `json:"model"`
 	}
-	if err := json.NewDecoder(io.LimitReader(req.Body, int64(a.Cfg.MaxModelBytes)*2)).Decode(&body); err != nil || body.Model == nil {
+	if err := decodeNumbers(io.LimitReader(req.Body, int64(a.Cfg.MaxModelBytes)*2), &body); err != nil || body.Model == nil {
 		a.writeErr(w, badRequest("send {model: {...}}"))
 		return
 	}
@@ -1044,4 +1044,12 @@ func (a *API) handleSearch(w http.ResponseWriter, req *http.Request) {
 		hits = []SearchHit{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"results": hits, "truncated": truncated, "models": len(models)})
+}
+
+// decodeNumbers decodes a JSON request body, keeping numbers in free-form
+// values (ai_context, extension data) exact, as Parse does.
+func decodeNumbers(r io.Reader, v any) error {
+	dec := json.NewDecoder(r)
+	dec.UseNumber()
+	return dec.Decode(v)
 }

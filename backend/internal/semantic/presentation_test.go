@@ -127,6 +127,22 @@ func TestPresentationSchemaRules(t *testing.T) {
 	}
 }
 
+// The warnings header is ASCII JSON and stays within its size limit.
+func TestWarningsHeader(t *testing.T) {
+	var notes []Problem
+	for i := 0; i < 200; i++ {
+		notes = append(notes, warningAt("metrics[0].display_name", "Umsatz € %d has no place", i))
+	}
+	h := warningsHeader(notes)
+	var got []conversionWarning
+	if err := json.Unmarshal([]byte(h), &got); err != nil || len(got) == 0 || len(got) >= 200 || len(h) > maxWarningsHeader {
+		t.Fatalf("header (%d bytes, %d entries): %v", len(h), len(got), err)
+	}
+	if got[0].Message != "Umsatz € 0 has no place" || strings.ContainsFunc(h, func(r rune) bool { return r > 127 }) {
+		t.Fatalf("not ASCII-escaped JSON: %s", h[:80])
+	}
+}
+
 // The vocabularies exported for clients match the bundled schema.
 func TestPresentationVocabularies(t *testing.T) {
 	raw, _ := SchemaFor(Version03)

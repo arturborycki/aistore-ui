@@ -14,7 +14,9 @@ import (
 // data becomes an object (a string that holds a JSON object becomes that
 // object, any other string is kept as {"value": …}).
 //
-// 0.3.0.dev0 → 0.2.0.dev0: the reverse; display_name and extended_metadata
+// 0.3.0.dev0 → 0.2.0.dev0: the reverse (extension data becomes JSON text,
+// and {"value": s} becomes s again when s is a string that is not a JSON
+// object, so data round-trips both ways); display_name and extended_metadata
 // of fields and metrics are dropped (each with a note), and a relationship
 // that is not many-to-one cannot be expressed.
 func Convert(m *Model, to string) (*Model, []Problem, error) {

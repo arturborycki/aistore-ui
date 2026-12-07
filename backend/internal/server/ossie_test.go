@@ -146,6 +146,25 @@ semantic: { enabled: true, bucket: models, serving: { enabled: true, requestsPer
 	if r2, _ := call("GET", "/ossie/v1/models/dev/shop/sales/legacy?spec=0.3.0.dev0", alice, "", map[string]string{"If-None-Match": resp.Header.Get("ETag")}); r2.StatusCode != 304 {
 		t.Fatalf("conditional GET of a conversion: %d", r2.StatusCode)
 	}
+	if resp.Header.Get(semantic.ConversionWarningsHeader) != "" {
+		t.Fatalf("a lossless conversion has warnings: %v", resp.Header)
+	}
+	// A conversion that leaves something out says so: in headers, and in a
+	// second MCP text block.
+	shown := *m
+	shown.Name = "shown"
+	shown.Metrics = []semantic.Metric{{Name: "revenue", DisplayName: "Umsatz €", Expression: semantic.Simple("SUM(orders.amount)")}}
+	sy, _ := semantic.MarshalYAML(&shown)
+	fake.Objects.Put("models", "shop/sales/shown.ossie.yaml", sy)
+	resp, b = call("GET", "/ossie/v1/models/dev/shop/sales/shown?spec=0.2.0.dev0", alice, "", nil)
+	var warnings []map[string]string
+	if err := json.Unmarshal([]byte(resp.Header.Get(semantic.ConversionWarningsHeader)), &warnings); err != nil || len(warnings) != 1 || warnings[0]["path"] != "metrics[0].display_name" ||
+		resp.Header.Get(semantic.ConversionWarningCountHeader) != "1" || strings.Contains(string(b), "display_name") {
+		t.Fatalf("conversion warnings: %v %v %s", err, resp.Header, b)
+	}
+	if h := resp.Header.Get(semantic.ConversionWarningsHeader); strings.ContainsFunc(h, func(r rune) bool { return r > 127 }) {
+		t.Fatalf("warnings header is not ASCII: %q", h)
+	}
 	if resp, _ := call("GET", "/ossie/v1/models/dev/shop/sales/legacy?spec=9.9", alice, "", nil); resp.StatusCode != 400 {
 		t.Fatalf("unknown spec: %d", resp.StatusCode)
 	}
@@ -191,6 +210,17 @@ semantic: { enabled: true, bucket: models, serving: { enabled: true, requestsPer
 	conv := rpc(alice, `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"get_model","arguments":{"cluster":"dev","warehouse":"shop","namespace":["sales"],"model":"legacy","format":"json","spec":"0.3.0.dev0"}}}`)
 	if !strings.Contains(toJSON(conv["result"].(map[string]any)["structuredContent"]), `"version":"0.3.0.dev0"`) {
 		t.Fatalf("get_model with spec: %v", conv)
+	}
+	if n := len(conv["result"].(map[string]any)["content"].([]any)); n != 1 {
+		t.Fatalf("a lossless conversion has %d content blocks", n)
+	}
+	lossy := rpc(alice, `{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"get_model","arguments":{"cluster":"dev","warehouse":"shop","namespace":["sales"],"model":"shown","spec":"0.2.0.dev0"}}}`)
+	blocks := lossy["result"].(map[string]any)["content"].([]any)
+	var warned struct {
+		Warnings []struct{ Path, Message string } `json:"warnings"`
+	}
+	if len(blocks) != 2 || json.Unmarshal([]byte(blocks[1].(map[string]any)["text"].(string)), &warned) != nil || len(warned.Warnings) != 1 || warned.Warnings[0].Path != "metrics[0].display_name" {
+		t.Fatalf("get_model warnings: %v", lossy)
 	}
 	s := rpc(alice, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"search_semantics","arguments":{"query":"revenue"}}}`)
 	if !strings.Contains(toJSON(s["result"].(map[string]any)["structuredContent"]), `"kind":"metric"`) {

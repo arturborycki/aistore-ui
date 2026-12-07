@@ -112,6 +112,7 @@ func decodeDoc(version string, raw []byte) (*Model, error) {
 	strict := func(v any) error {
 		dec := json.NewDecoder(bytes.NewReader(raw))
 		dec.DisallowUnknownFields()
+		dec.UseNumber() // numbers in ai_context and extension data stay exact
 		if err := dec.Decode(v); err != nil {
 			return fmt.Errorf("%w: %v", ErrInvalid, err)
 		}
@@ -152,6 +153,7 @@ func unrepresentable(m *Model) []Problem {
 func ParseModelJSON(raw []byte, lim Limits) (*Model, []Problem, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
+	dec.UseNumber()
 	var m Model
 	if err := dec.Decode(&m); err != nil {
 		return nil, nil, fmt.Errorf("%w: %v", ErrInvalid, err)
