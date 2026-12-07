@@ -22,9 +22,10 @@ limits:
 semantic:
   enabled: true
   bucket: aistor-semantics
-# Loading CSV/Parquet files into tables (docs/DATA_LOADING.md). Off by default.
+# Loading CSV/Parquet files into tables (docs/DATA_LOADING.md). Off by default;
+# on here for development and the e2e tests.
 load:
-  enabled: false
+  enabled: true
   # maxBytes: 536870912
   # concurrency: 2
   # perUserPerHour: 30
