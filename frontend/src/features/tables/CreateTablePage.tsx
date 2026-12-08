@@ -29,6 +29,7 @@ import {
   csvFormFor,
   DEFAULT_CSV,
   DEFAULT_SKIP,
+  DEFAULT_XLSX,
   FilePicker,
   LoadFailurePanel,
   LoadProgress,
@@ -41,9 +42,12 @@ import {
   skipPlan,
   skipProblem,
   toCsvOptions,
+  toXlsxOptions,
   WarningList,
+  XlsxOptionsPanel,
   type CsvForm,
   type SkipForm,
+  type XlsxForm,
 } from '@/features/load/LoadParts'
 import { createMapping, mergeInferred, type FileSchemaState } from '@/features/load/mapping'
 import { useLoadCapabilities, useLoadPreview, useLoadUpload } from '@/features/load/useLoad'
@@ -118,6 +122,7 @@ export function CreateTablePage() {
   const [file, setFile] = useState<File | null>(null)
   const [format, setFormat] = useState<LoadFormat | null>(null)
   const [csv, setCsv] = useState<CsvForm>(DEFAULT_CSV)
+  const [xlsx, setXlsx] = useState<XlsxForm>(DEFAULT_XLSX)
   const [fileMeta, setFileMeta] = useState<Omit<FileSchemaState, 'fields'> | null>(null)
   const [skip, setSkip] = useState<SkipForm>(DEFAULT_SKIP)
   const [created, setCreated] = useState<string | null>(null)
@@ -125,7 +130,7 @@ export function CreateTablePage() {
   const [done, setDone] = useState<LoadResult | null>(null)
   const [reloading, setReloading] = useState(false)
   const [dialogRunning, setDialogRunning] = useState(false)
-  const preview = useLoadPreview({ cluster, wh, ns, file: fromFile ? file : null, format, csv: toCsvOptions(csv), formatVersion })
+  const preview = useLoadPreview({ cluster, wh, ns, file: fromFile ? file : null, format, csv: toCsvOptions(csv), xlsx: toXlsxOptions(xlsx), formatVersion })
   const upload = useLoadUpload()
   const leave = useUnsavedChanges(upload.running || dialogRunning)
 
@@ -145,6 +150,7 @@ export function CreateTablePage() {
     setFormat(fmt)
     setFileMeta(null)
     applied.current = undefined
+    setXlsx(DEFAULT_XLSX)
     if (f) {
       setCsv(csvFormFor(f.name))
       if (!name) setName(tableNameFor(f.name))
@@ -224,6 +230,7 @@ export function CreateTablePage() {
   const planFor = (fmt: LoadFormat, f: File, schemaId: number): LoadPlan => ({
     format: fmt,
     csv: fmt === 'csv' ? toCsvOptions(csv) : {},
+    ...(fmt === 'xlsx' ? { xlsx: toXlsxOptions(xlsx) } : {}),
     schemaId,
     mapping: createMapping(fields, fileMeta?.origin ?? new Map()),
     loadId: newLoadId(),
@@ -314,10 +321,11 @@ export function CreateTablePage() {
         <fieldset className="m-0 flex min-w-0 flex-col gap-5 border-0 p-0" disabled={locked}>
           {fromFile && (
             <Card>
-              <CardHeader title="File" description="The schema below is inferred from a sample: the first 4 MiB of a CSV or NDJSON file, or the footer of a Parquet file." />
+              <CardHeader title="File" description="The schema below is inferred from a sample: the first 4 MiB of a CSV or NDJSON file, the footer of a Parquet file, or the first rows of an Excel sheet." />
               <div className="flex flex-col gap-4 p-4">
                 <FilePicker caps={caps} file={file} format={format} onFile={chooseFile} onFormat={setFormat} disabled={locked} />
                 {file && format === 'csv' && <CsvOptionsPanel value={csv} onChange={setCsv} disabled={locked} />}
+                {file && format === 'xlsx' && <XlsxOptionsPanel value={xlsx} onChange={setXlsx} sheets={data?.sheets} disabled={locked} />}
                 {file && canSkip && <SkipBadRowsOption value={skip} onChange={setSkip} disabled={locked} />}
                 {file && format && preview.isError && (
                   <Notice tone="danger">
@@ -508,6 +516,7 @@ export function CreateTablePage() {
           table={created}
           initialFile={file}
           initialCsv={csv}
+          initialXlsx={xlsx}
           guard={false}
           onRunningChange={setDialogRunning}
           onOpenChange={setReloading}

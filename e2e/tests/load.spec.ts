@@ -11,6 +11,9 @@ import { login, shot, watchConsole } from './helpers'
 // Phase 2 (DATA_LOADING §11): NDJSON, create and load in one commit, skip
 // bad rows, add a new file column, replace the contents.
 //
+// Phase 3: existing Parquet files added to a table, and an Excel workbook
+// (its second sheet).
+//
 // Needs load.enabled: true (deploy/dev/config.local.yaml).
 
 const MARKETING = '/c/local/wh/analytics/ns/marketing'
@@ -344,6 +347,59 @@ test.describe('add Parquet files, Phase 3', () => {
     const page = await browser.newPage()
     try {
       await dropTable(page, IMPORTED)
+    } finally {
+      await page.close()
+    }
+  })
+})
+
+const XLSX_TABLE = 'e2e_load_xlsx'
+
+test.describe('load data, Phase 3', () => {
+  let left = false
+
+  test('create a table from the second sheet of an Excel workbook', async ({ page }) => {
+    const check = watchConsole(page)
+    await login(page, 'alice', 'alice-password')
+    await page.goto(`${MARKETING}/new-table?source=file`)
+    await page.getByLabel('File to load').setInputFiles(fixture('orders.xlsx'))
+
+    // .xlsx is detected; Excel options instead of CSV options; the first sheet is a note.
+    await expect(page.getByLabel('Format', { exact: true })).toHaveValue('xlsx')
+    await expect(page.getByLabel('Delimiter')).toHaveCount(0)
+    const sheet = page.getByLabel('Sheet', { exact: true })
+    await expect(sheet).toHaveValue('Notes')
+    await sheet.selectOption('Orders')
+
+    await expect(page.getByLabel('Column name')).toHaveCount(5)
+    await expect(page.getByLabel('Type of order_id', { exact: true })).toHaveValue('long')
+    await expect(page.getByLabel('Type of ordered_at', { exact: true })).toHaveValue('timestamp')
+    await expect(page.getByLabel('Type of shipped', { exact: true })).toHaveValue('boolean')
+    await expect(page.getByRole('table', { name: 'Sample rows of the file' }).getByText('Tromsø')).toBeVisible()
+    await expect(page.getByText(/sampled cells hold Excel errors \(such as #N\/A\)/)).toBeVisible()
+    await page.getByRole('checkbox', { name: /Load error cells/ }).click()
+    await expect(page.getByText(/they load as null/)).toBeVisible()
+
+    await page.getByLabel('Table name').fill(XLSX_TABLE)
+    left = true
+    await shot(page, '47-create-from-xlsx')
+    await page.getByRole('button', { name: 'Create and load' }).click()
+    await expect(page).toHaveURL(new RegExp(`/t/${XLSX_TABLE}\\?tab=preview$`))
+    await toast(page, /3 rows · 1 data file · snapshot \d+/)
+    await expect(await recordCount(page, XLSX_TABLE)).toHaveText('3')
+    check()
+  })
+
+  test('clean up', async ({ page }) => {
+    await dropTable(page, XLSX_TABLE)
+    left = false
+  })
+
+  test.afterAll(async ({ browser }) => {
+    if (!left) return
+    const page = await browser.newPage()
+    try {
+      await dropTable(page, XLSX_TABLE)
     } finally {
       await page.close()
     }

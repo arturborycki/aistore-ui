@@ -643,7 +643,7 @@ func TestPreview(t *testing.T) {
 	if r := send(PreviewOptions{Format: source.CSV, Table: "orders"}, bytes.Repeat([]byte("x"), maxCSVSample+1)); r.status != 413 {
 		t.Fatalf("large sample: %s", r)
 	}
-	if r := send(PreviewOptions{Format: "xlsx"}, []byte("x")); r.status != 400 {
+	if r := send(PreviewOptions{Format: "xls"}, []byte("x")); r.status != 400 {
 		t.Fatalf("format: %s", r)
 	}
 	e.h.Source.Infer = func(context.Context, source.Options, []byte, int64, source.Limits) (*source.Preview, error) {
