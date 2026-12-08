@@ -6,6 +6,22 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-08
+
+Loading NDJSON and Excel files, adding Parquet files to a table without
+rewriting them, Iceberg v3 `variant`, `geometry` and `geography` columns
+(with optional variant shredding), previews for tables AIStor cannot
+preview, and an explorer that stays fast on large catalogs.
+
+**Upgrading:** no configuration change is needed; loading is still off
+until `load.enabled: true`. "Add Parquet files…" also needs
+`s3:ListBucket` and `s3:GetObject` on the source bucket. Previews of
+tables with `geometry`, `geography` or `variant` columns, and of tables
+AIStor's preview fails on, are now read by the UI server with the user's
+credentials, so they use the UI container's memory. AIStor's own preview
+stops the AIStor server on tables with `geometry` columns
+(docs/AISTOR_ISSUES.md): keep other clients from previewing them.
+
 ### Added
 - **Data loading, Phase 2** (docs/DATA_LOADING.md §15; loading stays off
   by default):
@@ -584,6 +600,7 @@ First release.
 - `-healthcheck auto` probes the server's own listener.
 - Light, dark and system themes. WCAG 2.1 AA contrast is checked in CI.
 
+[0.5.0]: https://github.com/arturborycki/aistore-ui/releases/tag/v0.5.0
 [0.4.0]: https://github.com/arturborycki/aistore-ui/releases/tag/v0.4.0
 [0.3.1]: https://github.com/arturborycki/aistore-ui/releases/tag/v0.3.1
 [0.3.0]: https://github.com/arturborycki/aistore-ui/releases/tag/v0.3.0
