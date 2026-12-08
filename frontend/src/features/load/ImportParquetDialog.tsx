@@ -31,6 +31,7 @@ import {
   checkSummary,
   crumbs,
   failingKeys,
+  fileName,
   importSummary,
   locationText,
   matchedByLabel,
@@ -40,6 +41,7 @@ import {
   relativeName,
   selectionProblem,
   selectionSize,
+  sharedProblems,
   toggle,
   toggleAll,
   type ImportLocation,
@@ -298,9 +300,15 @@ export function ImportParquetDialog({
                   Leave out {summary.bad === 1 ? 'the file' : `the ${summary.bad} files`} that cannot be added
                 </Button>
               )}
-              <Button variant="primary" onClick={start} disabled={!check?.ok || checking || busy} loading={busy}>
-                {keys.length === 1 ? 'Add 1 file' : `Add ${keys.length} files`}
-              </Button>
+              {check && summary && summary.ok === 0 && check.files.length > 0 && !checking ? (
+                <p className="text-[12.5px] text-muted" role="note">
+                  None of these files fit the table as they are. Use Load data to convert a file, or change the table’s schema.
+                </p>
+              ) : (
+                <Button variant="primary" onClick={start} disabled={!check?.ok || checking || busy} loading={busy}>
+                  {keys.length === 1 ? 'Add 1 file' : `Add ${keys.length} files`}
+                </Button>
+              )}
             </>
           )}
           {step === 'done' && (
@@ -477,52 +485,78 @@ function Browser({
   )
 }
 
-/** The per-file outcome of a check. */
-function CheckTable({ files, partitioned }: { files: ImportFileCheck[]; partitioned: boolean }) {
+function ProblemList({ problems, label }: { problems: ImportFileCheck['problems']; label: string }) {
   return (
-    <div className="overflow-x-auto rounded-[var(--radius-card)] border border-border text-fg">
-      <table className="w-full border-collapse text-[12.5px]">
-        <caption className="sr-only">Checked files</caption>
-        <thead className="bg-bg-subtle">
-          <tr className="border-b border-border text-left text-[11.5px] font-medium text-muted">
-            <th scope="col" className="h-8 px-3">File</th>
-            <th scope="col" className="px-3 text-right">Rows</th>
-            <th scope="col" className="px-3">Columns matched</th>
-            {partitioned && <th scope="col" className="px-3">Partition</th>}
-            <th scope="col" className="px-3">Result</th>
-          </tr>
-        </thead>
-        <tbody>
-          {files.map((f) => (
-            <tr key={f.key} className="border-b border-border align-top last:border-0">
-              <td className="max-w-72 break-all px-3 py-2 font-mono">{f.key}</td>
-              <td className="tabular px-3 py-2 text-right">{f.matchedBy ? formatNumber(f.rows) : ''}</td>
-              <td className="px-3 py-2 text-muted">{matchedByLabel(f.matchedBy)}</td>
-              {partitioned && <td className="px-3 py-2 font-mono text-[12px]">{f.ok ? partitionLabel(f.partition) : ''}</td>}
-              <td className="px-3 py-2">
-                {f.ok ? (
-                  <Badge tone="success">
-                    <CircleCheck className="size-3" aria-hidden /> Can be added
-                  </Badge>
-                ) : (
-                  <ul className="flex flex-col gap-1" aria-label={`Problems of ${f.key}`}>
-                    {(f.problems ?? []).map((p, i) => (
-                      <li key={i} className="flex items-start gap-1.5 text-danger">
-                        <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-                        <span className="min-w-0 break-words">
-                          {p.column && <span className="font-mono">{p.column} </span>}
-                          {p.message}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                {(f.warnings?.length ?? 0) > 0 && <WarningList items={f.warnings} label={`Warnings of ${f.key}`} />}
-              </td>
+    <ul className="flex flex-col gap-1" aria-label={label}>
+      {(problems ?? []).map((p, i) => (
+        <li key={i} className="flex items-start gap-1.5 text-danger">
+          <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+          <span className="min-w-0 break-words">
+            {p.column && <span className="font-mono">{p.column} </span>}
+            {p.message}
+          </span>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+/**
+ * The per-file outcome of a check. When every refused file has the same
+ * problems, they are listed once above the table and the rows only say
+ * that the file cannot be added.
+ */
+function CheckTable({ files, partitioned }: { files: ImportFileCheck[]; partitioned: boolean }) {
+  const shared = sharedProblems(files)
+  const refused = files.filter((f) => !f.ok).length
+  return (
+    <div className="flex flex-col gap-2">
+      {shared && (
+        <div className="flex flex-col gap-1.5 text-[12.5px]">
+          <p className="font-medium">{refused === files.length ? `All ${refused} files have the same problems:` : `The ${refused} files that cannot be added have the same problems:`}</p>
+          <ProblemList problems={shared} label="Problems of every file that cannot be added" />
+        </div>
+      )}
+      <div className="overflow-x-auto rounded-[var(--radius-card)] border border-border text-fg">
+        <table className="w-full border-collapse text-[12.5px]">
+          <caption className="sr-only">Checked files</caption>
+          <thead className="bg-bg-subtle">
+            <tr className="border-b border-border text-left text-[11.5px] font-medium text-muted">
+              <th scope="col" className="h-8 px-3">File</th>
+              <th scope="col" className="px-3 text-right">Rows</th>
+              <th scope="col" className="px-3">Columns matched</th>
+              {partitioned && <th scope="col" className="px-3">Partition</th>}
+              <th scope="col" className="px-3">Result</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {files.map((f) => (
+              <tr key={f.key} className="border-b border-border align-top last:border-0">
+                <td className="max-w-72 break-all px-3 py-2 font-mono" title={f.key}>
+                  {fileName(f.key)}
+                </td>
+                <td className="tabular px-3 py-2 text-right">{f.matchedBy ? formatNumber(f.rows) : ''}</td>
+                <td className="px-3 py-2 text-muted">{matchedByLabel(f.matchedBy)}</td>
+                {partitioned && <td className="px-3 py-2 font-mono text-[12px]">{f.ok ? partitionLabel(f.partition) : ''}</td>}
+                <td className="px-3 py-2">
+                  {f.ok ? (
+                    <Badge tone="success">
+                      <CircleCheck className="size-3" aria-hidden /> Can be added
+                    </Badge>
+                  ) : shared ? (
+                    <Badge tone="danger">
+                      <TriangleAlert className="size-3" aria-hidden /> Cannot be added
+                    </Badge>
+                  ) : (
+                    <ProblemList problems={f.problems} label={`Problems of ${f.key}`} />
+                  )}
+                  {(f.warnings?.length ?? 0) > 0 && <WarningList items={f.warnings} label={`Warnings of ${f.key}`} />}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   )
 }

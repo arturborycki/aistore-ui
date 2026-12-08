@@ -180,6 +180,42 @@ describe('ImportParquetDialog', () => {
     expect((run.body as { keys: string[] }).keys).toEqual(['2026/a.parquet'])
   })
 
+  it('lists shared problems once and says what to do when no file fits', async () => {
+    const problems = [
+      { column: 'shape', message: 'has CRS srid:4326 in the file, but the table column is geometry with the default CRS, OGC:CRS84.', blocking: true },
+      { column: '', message: 'The file’s writer produced a variant layout the Parquet spec does not allow; Load data can rewrite the file.', blocking: true },
+    ]
+    server({
+      check: (keys) => ({
+        schemaId: 0,
+        formatVersion: 3,
+        partitioned: false,
+        ok: false,
+        files: keys.map((k) => ({ key: k, size: 1, rows: 5, matchedBy: 'id', problems, warnings: [], ok: false })),
+      }),
+    })
+    const user = userEvent.setup()
+    renderDialog()
+    await browseTo2026(user)
+    await user.click(screen.getByRole('checkbox', { name: 'Select all files shown' }))
+    await user.click(screen.getByRole('button', { name: 'Check files' }))
+
+    expect(await screen.findByText('All 2 files have the same problems:')).toBeVisible()
+    const shared = screen.getByRole('list', { name: 'Problems of every file that cannot be added' })
+    expect(within(shared).getAllByRole('listitem')).toHaveLength(2)
+    expect(within(shared).getByText(/default CRS, OGC:CRS84/)).toBeVisible()
+    // The rows only say the file cannot be added; the problems are not repeated.
+    expect(screen.queryByRole('list', { name: 'Problems of 2026/a.parquet' })).toBeNull()
+    const table = screen.getByRole('table', { name: 'Checked files' })
+    expect(within(table).getAllByText('Cannot be added')).toHaveLength(2)
+    // The File column shows the name; the full key is its title.
+    expect(within(table).getByText('a.parquet')).toHaveAttribute('title', '2026/a.parquet')
+    // No file fits: a next step instead of a disabled button.
+    expect(screen.getByText(/None of these files fit the table as they are\. Use Load data to convert a file, or change the table.s schema\./)).toBeVisible()
+    expect(screen.queryByRole('button', { name: /^Add \d files?$/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Leave out/ })).toBeNull()
+  })
+
   it('explains a refused import and a listing the user may not read', async () => {
     server({ importStatus: 403, importBody: { error: { message: 'AIStor refused copying a Parquet file into the table', type: 'AccessDenied', code: 403 } } })
     const user = userEvent.setup()

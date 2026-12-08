@@ -146,7 +146,12 @@ func geoFits(pn *schema.PrimitiveNode, t iceberg.Type, props iceberg.Properties,
 		return fmt.Sprintf("is %s in the file; geospatial values must be BYTE_ARRAY (WKB)", describeNode(pn))
 	}
 	if fileGeography != geography {
-		return fmt.Sprintf("is %s in the file, which a %s column cannot read: Iceberg keeps geometry (planar edges) and geography apart", describeNode(pn), t)
+		fileKind := "geometry"
+		if fileGeography {
+			fileKind = "geography"
+		}
+		return fmt.Sprintf("is %s in the file, which a %s column cannot read: Iceberg keeps geometry (planar edges) and geography apart; add the file to a table with a %s column",
+			describeNode(pn), t, fileKind)
 	}
 	want, err := writerGeoCRS(t, props)
 	if err != nil {
@@ -166,17 +171,43 @@ func geoFits(pn *schema.PrimitiveNode, t iceberg.Type, props iceberg.Properties,
 			return fmt.Sprintf("has CRS %s in the file, which refers to the file's key-value metadata entry %q, but the file has no such entry, so readers cannot resolve its CRS",
 				shorten(fileCRS, 80), key)
 		case !sameCRS(*doc, want):
-			return fmt.Sprintf("has CRS %s in the file, whose PROJJSON document (key-value metadata %q) is not the table column's: %s has %s; readers would place the values in the wrong coordinate system",
-				shorten(fileCRS, 80), key, t, crsText(want))
+			return fmt.Sprintf("has CRS %s in the file, whose PROJJSON document (key-value metadata %q) is not the table column's: %s expects %s. %s",
+				shorten(fileCRS, 80), key, t, crsText(want), notReprojected)
 		}
 	} else if !sameCRS(fileCRS, want) && !sameCRS(fileCRS, tableCRS) {
-		return fmt.Sprintf("has %s in the file, but the table column is %s, whose files have %s; readers would place the values in the wrong coordinate system",
-			crsText(fileCRS), t, crsText(want))
+		if canonCRS(tableCRS) == "" && isWGS84ID(fileCRS) {
+			// The common surprise: a WGS 84 file in a default-CRS column.
+			suggest := fmt.Sprintf("%s(%s)", kind, strings.TrimSpace(fileCRS))
+			if geography && !strings.EqualFold(tableAlg, string(schema.GeographyEdgeSpherical)) {
+				suggest = fmt.Sprintf("%s(%s, %s)", kind, strings.TrimSpace(fileCRS), tableAlg)
+			}
+			return fmt.Sprintf("has CRS %s in the file, but the table column is %s with the default CRS, %s. "+
+				"Both are WGS 84, but they are different CRS identifiers (axis order can differ), and this check does not treat them as equal. "+
+				"Add the file to a table whose column is %s, or rewrite the file without a CRS if its coordinates are longitude, latitude.",
+				shorten(strings.TrimSpace(fileCRS), 80), kind, iceberg.DefaultGeoCRS, suggest)
+		}
+		return fmt.Sprintf("has %s in the file, but the table column is %s and expects %s. %s",
+			crsText(fileCRS), t, crsText(want), notReprojected)
 	}
 	if geography && !strings.EqualFold(fileAlg, tableAlg) {
-		return fmt.Sprintf("has %s edges in the file, but the table column is %s, whose edges are %s; readers would draw the shapes differently", fileAlg, t, tableAlg)
+		return fmt.Sprintf("has %s edges in the file, but the table column is %s, whose edges are %s; readers would interpolate the edges differently; add the file to a table whose column uses %s edges",
+			fileAlg, t, tableAlg, fileAlg)
 	}
 	return ""
+}
+
+// notReprojected ends a CRS refusal with what it means and what to do.
+const notReprojected = "Values are not reprojected, so readers would place them in the wrong coordinate system. " +
+	"Reproject the data first, or add the file to a table whose column has this CRS."
+
+// isWGS84ID reports whether a CRS is an identifier of WGS 84 other than
+// the default OGC:CRS84: srid:4326 or EPSG:4326 (any case).
+func isWGS84ID(crs string) bool {
+	switch canonCRS(crs) {
+	case "srid:4326", "epsg:4326":
+		return true
+	}
+	return false
 }
 
 // writerGeoCRS is the CRS the BFF's writer puts in a Parquet file for the
@@ -305,6 +336,7 @@ func (c *schemaCheck) checkVariant(g *schema.GroupNode, p string) bool {
 	before := len(c.problems)
 	fields, ok := c.variantFields(g, p, "metadata", "value", "typed_value")
 	if !ok {
+		c.badVariant = true
 		return false
 	}
 	metadata, value, typed := fields["metadata"], fields["value"], fields["typed_value"]
@@ -320,14 +352,18 @@ func (c *schemaCheck) checkVariant(g *schema.GroupNode, p string) bool {
 	case value != nil && !isPlainBinary(value):
 		c.bad(joinPath(p, "value"), "is %s in the file; a variant's value must be a BYTE_ARRAY without annotation", describeNode(value))
 	case value != nil && typed == nil && value.RepetitionType() != parquet.Repetitions.Required:
-		c.bad(joinPath(p, "value"), "is %s, but an unshredded variant's value (no typed_value) must be required (VariantEncoding.md)", repetition(value))
+		c.bad(joinPath(p, "value"), "is %s, but an unshredded variant's value (no typed_value) must be required (Parquet Variant spec)", repetition(value))
 	case value != nil && typed != nil && value.RepetitionType() != parquet.Repetitions.Optional:
-		c.bad(joinPath(p, "value"), "is %s, but a shredded variant's value must be optional (VariantEncoding.md, VariantShredding.md)", repetition(value))
+		c.bad(joinPath(p, "value"), "is %s, but a shredded variant's value must be optional (Parquet Variant shredding spec)", repetition(value))
 	}
 	if typed != nil {
 		c.checkTypedValue(typed, joinPath(p, "typed_value"))
 	}
-	return len(c.problems) == before
+	if len(c.problems) == before {
+		return true
+	}
+	c.badVariant = true
+	return false
 }
 
 // variantFields collects the fields of a variant group or of a shredded
@@ -339,7 +375,7 @@ func (c *schemaCheck) variantFields(g *schema.GroupNode, p string, allowed ...st
 		name := ch.Name()
 		switch {
 		case !slices.Contains(allowed, name):
-			c.bad(joinPath(p, name), "is not a field a variant may have here (only %s; VariantShredding.md)", strings.Join(allowed, ", "))
+			c.bad(joinPath(p, name), "is not a field a variant may have here (only %s; Parquet Variant shredding spec)", strings.Join(allowed, ", "))
 			ok = false
 		case out[name] != nil:
 			c.bad(joinPath(p, name), "appears twice in the variant group")
@@ -358,13 +394,13 @@ func (c *schemaCheck) variantFields(g *schema.GroupNode, p string, allowed ...st
 // groups of value and typed_value, one per shredded object field).
 func (c *schemaCheck) checkTypedValue(n schema.Node, p string) {
 	if n.RepetitionType() != parquet.Repetitions.Optional {
-		c.bad(p, "is %s; a shredded variant's typed_value must be optional (VariantShredding.md)", repetition(n))
+		c.bad(p, "is %s; a shredded variant's typed_value must be optional (Parquet Variant shredding spec)", repetition(n))
 		return
 	}
 	switch t := n.(type) {
 	case *schema.PrimitiveNode:
 		if !shreddedPrimitive(t) {
-			c.bad(p, "is %s, which is not a type a variant may be shredded as (VariantShredding.md, Shredded Value Types)", describeNode(t))
+			c.bad(p, "is %s, which is not a type a variant may be shredded as (Parquet Variant shredding spec, shredded value types)", describeNode(t))
 		}
 	case *schema.GroupNode:
 		switch {
@@ -377,7 +413,7 @@ func (c *schemaCheck) checkTypedValue(n schema.Node, p string) {
 			ep := joinPath(joinPath(p, t.Field(0).Name()), elem.Name())
 			eg, ok := elem.(*schema.GroupNode)
 			if !ok || isList(eg) || isMap(eg) || isVariant(eg) || elem.RepetitionType() != parquet.Repetitions.Required {
-				c.bad(ep, "is %s; a shredded array's element must be a required group of value and typed_value (VariantShredding.md, Arrays)", describeWithRepetition(elem))
+				c.bad(ep, "is %s; a shredded array's element must be a required group of value and typed_value (Parquet Variant shredding spec, arrays)", describeWithRepetition(elem))
 				return
 			}
 			c.checkShreddedField(eg, ep)
@@ -398,7 +434,7 @@ func (c *schemaCheck) checkTypedValue(n schema.Node, p string) {
 				seen[ch.Name()] = true
 				fg, ok := ch.(*schema.GroupNode)
 				if !ok || isList(fg) || isMap(fg) || isVariant(fg) || ch.RepetitionType() != parquet.Repetitions.Required {
-					c.bad(fp, "is %s; each field of a shredded object must be a required group of value and typed_value (VariantShredding.md, Objects)", describeWithRepetition(ch))
+					c.bad(fp, "is %s; each field of a shredded object must be a required group of value and typed_value (Parquet Variant shredding spec, objects)", describeWithRepetition(ch))
 					continue
 				}
 				c.checkShreddedField(fg, fp)

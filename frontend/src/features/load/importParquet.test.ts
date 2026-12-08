@@ -5,6 +5,7 @@ import {
   checkSummary,
   crumbs,
   failingKeys,
+  fileName,
   importSummary,
   locationText,
   MAX_IMPORT_FILES,
@@ -13,6 +14,7 @@ import {
   relativeName,
   selectionProblem,
   selectionSize,
+  sharedProblems,
   toggle,
   toggleAll,
   type Selection,
@@ -90,6 +92,29 @@ describe('check results', () => {
   it('summarises an import', () => {
     expect(importSummary({ snapshotId: 42, rows: 1, dataFiles: 1, bytesRead: 0, bytesWritten: 0, warnings: [] })).toBe('1 file · 1 row · snapshot 42')
     expect(importSummary({ snapshotId: 7, rows: 12000, dataFiles: 3, bytesRead: 0, bytesWritten: 0, warnings: [] })).toBe('3 files · 12,000 rows · snapshot 7')
+  })
+})
+
+describe('file names and shared problems', () => {
+  const file = (key: string, ok: boolean, ...messages: string[]) => ({
+    key,
+    size: 1,
+    rows: 1,
+    ok,
+    warnings: [],
+    problems: messages.map((m) => ({ column: 'doc', message: m, blocking: true })),
+  })
+  it('shows the name after the folder', () => {
+    expect(fileName('2026/11/a.parquet')).toBe('a.parquet')
+    expect(fileName('a.parquet')).toBe('a.parquet')
+  })
+  it('finds the problems every refused file shares', () => {
+    expect(sharedProblems([file('a', false, 'x', 'y'), file('b', false, 'x', 'y'), file('c', true)])).toEqual(file('a', false, 'x', 'y').problems)
+    // One refused file, different problems, a different order: nothing shared.
+    expect(sharedProblems([file('a', false, 'x'), file('b', true)])).toBeNull()
+    expect(sharedProblems([file('a', false, 'x'), file('b', false, 'y')])).toBeNull()
+    expect(sharedProblems([file('a', false, 'x', 'y'), file('b', false, 'y', 'x')])).toBeNull()
+    expect(sharedProblems([file('a', true), file('b', true)])).toBeNull()
   })
 })
 

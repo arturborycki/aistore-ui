@@ -153,7 +153,7 @@ func TestImportVariantLayouts(t *testing.T) {
 			"doc.value: is INT64 in the file; a variant's value must be a BYTE_ARRAY"},
 		// VariantEncoding.md: value is required for unshredded values.
 		{"value optional when unshredded", variantGroup(2, bin("metadata", pqReq), bin("value", pqOpt)),
-			"doc.value: is optional, but an unshredded variant's value (no typed_value) must be required (VariantEncoding.md)"},
+			"doc.value: is optional, but an unshredded variant's value (no typed_value) must be required (Parquet Variant spec)"},
 		{"value required when shredded", variantGroup(2, bin("metadata", pqReq), bin("value", pqReq), i64("typed_value")),
 			"doc.value: is required, but a shredded variant's value must be optional"},
 		{"typed_value required", variantGroup(2, bin("metadata", pqReq), bin("value", pqOpt), leafNode("typed_value", pqReq, parquet.Types.Int64, nil, -1)),
@@ -233,8 +233,27 @@ func TestImportVariantLayouts(t *testing.T) {
 	// A variant where the table has a struct, and the other way round.
 	st := iceberg.NewSchema(0, iceberg.NestedField{ID: 1, Name: "id", Type: iceberg.PrimitiveTypes.Int64, Required: true},
 		iceberg.NestedField{ID: 2, Name: "doc", Type: &iceberg.StructType{FieldList: []iceberg.NestedField{{ID: 3, Name: "metadata", Type: iceberg.PrimitiveTypes.Binary}}}})
-	if probs, _ := checkNodes(st, nil, id, variantGroup(2, bin("metadata", pqReq), bin("value", pqReq))); !strings.Contains(probs, "doc: is a variant in the file, but the table column is a struct") {
+	if probs, _ := checkNodes(st, nil, id, variantGroup(2, bin("metadata", pqReq), bin("value", pqReq))); !strings.Contains(probs, "doc: is a VARIANT group in the file, which a struct column cannot read without rewriting the file; it needs a variant column (format version 3)") {
 		t.Errorf("variant into struct: %s", probs)
+	}
+	strTable := iceberg.NewSchema(0, iceberg.NestedField{ID: 1, Name: "id", Type: iceberg.PrimitiveTypes.Int64, Required: true},
+		iceberg.NestedField{ID: 2, Name: "doc", Type: iceberg.PrimitiveTypes.String})
+	if probs, _ := checkNodes(strTable, nil, id, variantGroup(2, bin("metadata", pqReq), bin("value", pqReq))); probs != "doc: is a VARIANT group in the file, which a string column cannot read without rewriting the file; it needs a variant column (format version 3)" {
+		t.Errorf("variant into string: %s", probs)
+	}
+
+	// Variant layout problems end with one hint per file, however many
+	// variant columns have them.
+	two := iceberg.NewSchema(0, iceberg.NestedField{ID: 1, Name: "id", Type: iceberg.PrimitiveTypes.Int64, Required: true},
+		iceberg.NestedField{ID: 2, Name: "doc", Type: iceberg.VariantType{}}, iceberg.NestedField{ID: 3, Name: "doc2", Type: iceberg.VariantType{}})
+	probs, _ := checkNodes(two, nil, id, variantGroup(2, bin("metadata", pqOpt), bin("value", pqReq)),
+		group("doc2", pqOpt, schema.VariantLogicalType{}, 3, bin("metadata", pqReq), bin("value", pqReq), bin("extra", pqOpt)))
+	const hint = ": The file's writer produced a variant layout the Parquet spec does not allow; Load data can rewrite the file."
+	if strings.Count(probs, hint) != 1 || !strings.HasSuffix(probs, hint) || !strings.Contains(probs, "doc.metadata:") || !strings.Contains(probs, "doc2.extra:") {
+		t.Errorf("hint: %s", probs)
+	}
+	if probs, _ := checkNodes(tbl, nil, id, variantGroup(2, bin("metadata", pqReq), bin("value", pqReq))); strings.Contains(probs, hint) || probs != "" {
+		t.Errorf("sound variant: %s", probs)
 	}
 }
 
@@ -290,10 +309,21 @@ func TestImportGeoTypes(t *testing.T) {
 		{"string", iceberg.GeometryType{}, leafNode("g", pqOpt, parquet.Types.ByteArray, schema.StringLogicalType{}, 2),
 			"g: is BYTE_ARRAY STRING in the file, which a geometry column cannot read without rewriting the file; Load data reads WKT"},
 		{"other CRS", iceberg.GeometryType{}, leafNode("g", pqOpt, parquet.Types.ByteArray, gm("srid:3857"), 2),
-			"g: has CRS srid:3857 in the file, but the table column is geometry, whose files have no CRS (OGC:CRS84, the default)"},
-		{"EPSG:4326 is not CRS84", iceberg.GeometryType{}, leafNode("g", pqOpt, parquet.Types.ByteArray, gm("EPSG:4326"), 2), "has CRS EPSG:4326 in the file"},
+			"g: has CRS srid:3857 in the file, but the table column is geometry and expects no CRS (OGC:CRS84, the default). " +
+				"Values are not reprojected, so readers would place them in the wrong coordinate system. Reproject the data first, or add the file to a table whose column has this CRS."},
+		{"other srid", geom("srid:3857"), leafNode("g", pqOpt, parquet.Types.ByteArray, gm("srid:4326"), 2),
+			"g: has CRS srid:4326 in the file, but the table column is geometry(srid:3857) and expects CRS srid:3857. Values are not reprojected"},
+		// WGS 84 under another identifier gets its own explanation.
+		{"EPSG:4326 is not CRS84", iceberg.GeometryType{}, leafNode("g", pqOpt, parquet.Types.ByteArray, gm("EPSG:4326"), 2),
+			"g: has CRS EPSG:4326 in the file, but the table column is geometry with the default CRS, OGC:CRS84. Both are WGS 84, but they are different CRS identifiers (axis order can differ), " +
+				"and this check does not treat them as equal. Add the file to a table whose column is geometry(EPSG:4326), or rewrite the file without a CRS if its coordinates are longitude, latitude."},
+		{"srid:4326 is not CRS84", iceberg.GeometryType{}, leafNode("g", pqOpt, parquet.Types.ByteArray, gm("srid:4326"), 2),
+			"g: has CRS srid:4326 in the file, but the table column is geometry with the default CRS, OGC:CRS84. Both are WGS 84"},
+		{"srid:4326 is not CRS84 (geography)", geog("OGC:CRS84", "karney"), leafNode("g", pqOpt, parquet.Types.ByteArray, gg("srid:4326", schema.GeographyEdgeKarney), 2),
+			"g: has CRS srid:4326 in the file, but the table column is geography with the default CRS, OGC:CRS84. Both are WGS 84, but they are different CRS identifiers (axis order can differ), " +
+				"and this check does not treat them as equal. Add the file to a table whose column is geography(srid:4326, karney), or rewrite"},
 		{"default where srid", geom("srid:4326"), leafNode("g", pqOpt, parquet.Types.ByteArray, gm(""), 2),
-			"g: has no CRS (OGC:CRS84, the default) in the file, but the table column is geometry(srid:4326), whose files have CRS srid:4326"},
+			"g: has no CRS (OGC:CRS84, the default) in the file, but the table column is geometry(srid:4326) and expects CRS srid:4326. Values are not reprojected"},
 		{"other projjson", geom("projjson:mercator"), leafNode("g", pqOpt, parquet.Types.ByteArray, gm(`{"id": {"authority": "EPSG", "code": 2180}}`), 2),
 			"has an inline PROJJSON CRS"},
 		// Iceberg Java writes the column's own "projjson:<property>" without
@@ -305,14 +335,17 @@ func TestImportGeoTypes(t *testing.T) {
 			gm(`{"id": {"code": 3857, "authority": "EPSG"}, "name": "WGS 84 / Pseudo-Mercator", "type": "ProjectedCRS"}`), 2), ""},
 		{"authority case", geom("srid:4326"), leafNode("g", pqOpt, parquet.Types.ByteArray, gm("SRID:4326"), 2), ""},
 		{"projjson entry differs", geom("projjson:mercator"), leafNode("g", pqOpt, parquet.Types.ByteArray, gm("projjson:other_doc"), 2),
-			`g: has CRS projjson:other_doc in the file, whose PROJJSON document (key-value metadata "other_doc") is not the table column's: geometry(projjson:mercator) has an inline PROJJSON CRS`},
+			`g: has CRS projjson:other_doc in the file, whose PROJJSON document (key-value metadata "other_doc") is not the table column's: geometry(projjson:mercator) expects an inline PROJJSON CRS`},
 		{"projjson entry where no projjson", geom("EPSG:3857"), leafNode("g", pqOpt, parquet.Types.ByteArray, gm("projjson:crs_doc"), 2),
-			`g: has CRS projjson:crs_doc in the file, whose PROJJSON document (key-value metadata "crs_doc") is not the table column's: geometry(EPSG:3857) has CRS EPSG:3857`},
+			`g: has CRS projjson:crs_doc in the file, whose PROJJSON document (key-value metadata "crs_doc") is not the table column's: geometry(EPSG:3857) expects CRS EPSG:3857. Values are not reprojected`},
 		{"geometry into geography", iceberg.GeographyType{}, leafNode("g", pqOpt, parquet.Types.ByteArray, gm(""), 2),
-			"g: is BYTE_ARRAY Geometry in the file, which a geography column cannot read: Iceberg keeps geometry (planar edges) and geography apart"},
-		{"geography into geometry", iceberg.GeometryType{}, leafNode("g", pqOpt, parquet.Types.ByteArray, gg("", ""), 2), "keeps geometry (planar edges) and geography apart"},
+			"g: is BYTE_ARRAY GEOMETRY in the file, which a geography column cannot read: Iceberg keeps geometry (planar edges) and geography apart; add the file to a table with a geometry column"},
+		{"geography into geometry", iceberg.GeometryType{}, leafNode("g", pqOpt, parquet.Types.ByteArray, gg("", ""), 2),
+			"keeps geometry (planar edges) and geography apart; add the file to a table with a geography column"},
 		{"edges", geog("srid:4326", "karney"), leafNode("g", pqOpt, parquet.Types.ByteArray, gg("srid:4326", ""), 2),
-			"g: has spherical edges in the file, but the table column is geography(srid:4326, karney), whose edges are karney"},
+			"g: has spherical edges in the file, but the table column is geography(srid:4326, karney), whose edges are karney; readers would interpolate the edges differently; add the file to a table whose column uses spherical edges"},
+		{"logical type in upper case", iceberg.PrimitiveTypes.String, leafNode("g", pqOpt, parquet.Types.ByteArray, gg("srid:4326", schema.GeographyEdgeKarney), 2),
+			"g: is BYTE_ARRAY GEOGRAPHY(crs=srid:4326, algorithm=karney) in the file, which a string column cannot read"},
 	}
 	kv := metadata.NewKeyValueMetadata()
 	if err := kv.Append("crs_doc", "{\n  \"type\": \"ProjectedCRS\",\n  \"name\": \"WGS 84 / Pseudo-Mercator\",\n  \"id\": {\"authority\": \"EPSG\", \"code\": 3857}\n}"); err != nil {

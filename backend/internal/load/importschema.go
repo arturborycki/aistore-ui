@@ -47,6 +47,9 @@ type schemaCheck struct {
 	// v3 lists the file's variant, geometry and geography columns that fit
 	// the table, whose metrics the import completes (importv3.go).
 	v3 []v3Column
+	// badVariant: a variant group of the file has a layout the spec does
+	// not allow (one closing hint per file).
+	badVariant bool
 }
 
 func (c *schemaCheck) bad(path, format string, a ...any) {
@@ -84,6 +87,9 @@ func checkImportSchema(fs *schema.Schema, kv metadata.KeyValueMetadata, table *i
 		return "", c.problems, nil, nil
 	}
 	c.matchFields(nodes, table.Fields(), []iceberg.MappedField(nm), "")
+	if c.badVariant {
+		c.bad("", "The file's writer produced a variant layout the Parquet spec does not allow; Load data can rewrite the file.")
+	}
 	if len(c.problems) > 0 {
 		c.v3 = nil
 	}
@@ -257,6 +263,10 @@ func (c *schemaCheck) compare(n schema.Node, tf iceberg.NestedField, p string, n
 		c.bad(p, "is optional in the file (it may hold nulls) but required in the table")
 	}
 	g, isGroup := n.(*schema.GroupNode)
+	if _, variantCol := tf.Type.(iceberg.VariantType); isGroup && isVariant(g) && !variantCol {
+		c.bad(p, "is a VARIANT group in the file, which a %s column cannot read without rewriting the file; it needs a variant column (format version 3)", typeName(tf.Type))
+		return
+	}
 	switch t := tf.Type.(type) {
 	case *iceberg.StructType:
 		if !isGroup || isList(g) || isMap(g) || isVariant(g) {
@@ -435,6 +445,20 @@ func isTimestampUnit(lt schema.LogicalType, unit schema.TimeUnitType) bool {
 	return ok && ts.TimeUnit() == unit
 }
 
+// typeName names a table column's type for messages: "struct", "list" and
+// "map" for nested types (their full type can be long), else the type.
+func typeName(t iceberg.Type) string {
+	switch t.(type) {
+	case *iceberg.StructType:
+		return "struct"
+	case *iceberg.ListType:
+		return "list"
+	case *iceberg.MapType:
+		return "map"
+	}
+	return t.String()
+}
+
 // describeNode names a Parquet field's type for messages, e.g.
 // "INT64 TIMESTAMP(MILLIS, UTC)" or "a group (struct)".
 func describeNode(n schema.Node) string {
@@ -446,7 +470,7 @@ func describeNode(n schema.Node) string {
 		case isMap(g):
 			return "a map"
 		case isVariant(g):
-			return "a variant"
+			return "a VARIANT group"
 		}
 		return "a group (struct)"
 	}
@@ -493,7 +517,13 @@ func describeNode(n schema.Node) string {
 		s += fmt.Sprintf(" TIME(%s)", unit(l.TimeUnit()))
 	default:
 		if !isNoLogical(lt) {
-			s += " " + lt.String()
+			// Parquet spells logical types in upper case (GEOMETRY(crs=…),
+			// JSON, ENUM); arrow-go's names are capitalized.
+			name, rest, _ := strings.Cut(lt.String(), "(")
+			if rest != "" {
+				rest = "(" + rest
+			}
+			s += " " + strings.ToUpper(name) + rest
 		}
 	}
 	return s
