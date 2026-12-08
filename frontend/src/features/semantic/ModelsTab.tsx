@@ -12,7 +12,7 @@ import { Field, Input, Textarea } from '@/components/ui/input'
 import { EmptyState, ErrorState, InlineError } from '@/components/ui/states'
 import { Checkbox } from '@/components/ui/switch'
 import { Tooltip } from '@/components/ui/tooltip'
-import { listAllTables } from '@/lib/catalog'
+import { listAllTables, PICKER_MAX } from '@/lib/catalog'
 import { formatDateTime, formatRelative } from '@/lib/format'
 import { MODEL_NAME_RE, ModelError, ossie, semanticKeys, SPEC_VERSION, type ModelSummary, type Problem } from '@/lib/ossie'
 import type { Namespace } from '@/lib/namespace'
@@ -124,7 +124,7 @@ export function NewModelDialog({ cluster, wh, ns, open, onOpenChange }: { cluste
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [picked, setPicked] = useState<string[]>([])
-  const tables = useQuery({ queryKey: ['semantic-new', cluster, wh, ns.join('\u001f')], queryFn: () => listAllTables(cluster, wh, ns), enabled: open })
+  const tables = useQuery({ queryKey: ['semantic-new', cluster, wh, ns.join('\u001f')], queryFn: () => listAllTables(cluster, wh, ns, PICKER_MAX), enabled: open })
   const create = useCreate(cluster, wh, ns, () => {
     onOpenChange(false)
     setName('')
@@ -148,9 +148,9 @@ export function NewModelDialog({ cluster, wh, ns, open, onOpenChange }: { cluste
               <legend className="mb-1 text-[12px] font-medium">Tables</legend>
               {tables.isPending && <p className="text-[12.5px] text-muted">Loading tables…</p>}
               {tables.isError && <InlineError error={tables.error} />}
-              {tables.data?.length === 0 && <p className="text-[12.5px] text-muted">This namespace has no tables.</p>}
+              {tables.data?.items.length === 0 && <p className="text-[12.5px] text-muted">This namespace has no tables.</p>}
               <div className="grid max-h-56 grid-cols-2 gap-1 overflow-y-auto">
-                {tables.data?.map((t) => (
+                {tables.data?.items.map((t) => (
                   <label key={t.name} className="flex cursor-pointer items-center gap-2 rounded px-1.5 py-1 hover:bg-surface">
                     <Checkbox label={`Include ${t.name}`} checked={picked.includes(t.name)} onCheckedChange={(v) => setPicked(v ? [...picked, t.name] : picked.filter((x) => x !== t.name))} />
                     <EntityIcon kind="table" className="size-3.5" />
@@ -158,6 +158,7 @@ export function NewModelDialog({ cluster, wh, ns, open, onOpenChange }: { cluste
                   </label>
                 ))}
               </div>
+              {tables.data?.truncated && <p className="text-[12px] text-muted">Showing the first {PICKER_MAX.toLocaleString()} tables of this namespace.</p>}
             </fieldset>
             <CreateError error={create.error} />
           </DialogBody>

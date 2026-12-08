@@ -1,5 +1,4 @@
-import { useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { CreateViewDialog, RegisterDialog } from '@/features/views/ViewEditors'
 import { Ellipsis, Eye, FileUp, Pencil, Plus, Search, Table2, Trash2 } from 'lucide-react'
@@ -10,10 +9,11 @@ import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@/compo
 import { EntityIcon } from '@/components/ui/entity-icon'
 import { Input } from '@/components/ui/input'
 import { EmptyState, ErrorState } from '@/components/ui/states'
-import { listAllViews, listTables, type EntryStats } from '@/lib/catalog'
+import { LIST_ALL_MAX, listTables, listViewsPage, type EntryStats } from '@/lib/catalog'
 import { formatBytes, formatCompact, formatNumber } from '@/lib/format'
 import type { TableIdentifier } from '@/lib/iceberg'
 import type { Namespace } from '@/lib/namespace'
+import { useTokenList } from '@/lib/paged'
 import { qk } from '@/lib/queryKeys'
 import { useStatsList } from '@/lib/useStatsList'
 import { paths } from '@/layout/paths'
@@ -25,6 +25,9 @@ interface Row {
   id: TableIdentifier
   stats?: EntryStats
 }
+
+/** Views read per request. */
+export const VIEWS_PAGE = 200
 
 type Pending = { kind: 'rename-table' | 'drop-table' | 'rename-view' | 'drop-view'; name: string } | null
 
@@ -134,8 +137,17 @@ export function ViewsList({ cluster, wh, ns }: { cluster: string; wh: string; ns
   const navigate = useNavigate()
   const [pending, setPending] = useState<Pending>(null)
   const [filter, setFilter] = useState('')
-  const q = useQuery({ queryKey: qk.views(cluster, wh, ns), queryFn: () => listAllViews(cluster, wh, ns) })
-  const rows = (q.data ?? []).filter((v) => !filter || v.name.toLowerCase().includes(filter.toLowerCase()))
+  // Views are read VIEWS_PAGE at a time; AIStor has no server-side filter for
+  // views, so filtering reads the remaining pages (up to LIST_ALL_MAX).
+  const list = useTokenList(qk.views(cluster, wh, ns), (pageToken) => listViewsPage(cluster, wh, ns, { pageToken, pageSize: VIEWS_PAGE }))
+  const q = list.query
+  const f = filter.toLowerCase()
+  const rows = useMemo(() => (f ? list.items.filter((v) => v.name.toLowerCase().includes(f)) : list.items), [list.items, f])
+  const capped = list.items.length >= LIST_ALL_MAX
+  const { loadMore } = list
+  useEffect(() => {
+    if (f && list.hasMore && !list.loadingMore && !q.isError && !capped) void loadMore()
+  }, [f, list.hasMore, list.loadingMore, q.isError, capped, loadMore])
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -178,11 +190,25 @@ export function ViewsList({ cluster, wh, ns }: { cluster: string; wh: string; ns
             />
           )}
           empty={
-            <EmptyState icon={<Eye />} title={filter ? 'No matching views' : 'No views in this namespace'} className="m-3 border-0">
-              {filter ? 'Try a different filter.' : 'Views are saved SQL queries created by engines such as Spark or Trino.'}
-            </EmptyState>
+            list.hasMore && f ? undefined : (
+              <EmptyState icon={<Eye />} title={filter ? 'No matching views' : 'No views in this namespace'} className="m-3 border-0">
+                {filter ? 'Try a different filter.' : 'Views are saved SQL queries created by engines such as Spark or Trino.'}
+              </EmptyState>
+            )
           }
         />
+      )}
+      {list.hasMore && !q.isError && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-[12px] text-muted">
+          <span aria-live="polite" className="tabular">
+            {f ? (capped ? `Filtered the first ${list.items.length.toLocaleString()} views` : `Filtering… ${list.items.length.toLocaleString()} views read`) : `${list.items.length.toLocaleString()} views loaded`}
+          </span>
+          {!f && (
+            <Button size="sm" variant="outline" disabled={list.loadingMore} onClick={() => void list.loadMore()}>
+              {list.loadingMore ? 'Loading…' : 'Load more views'}
+            </Button>
+          )}
+        </div>
       )}
       {pending?.kind === 'rename-view' && (
         <RenameDialog kind="view" cluster={cluster} wh={wh} ns={ns} name={pending.name} open onOpenChange={(v) => !v && setPending(null)} onRenamed={(nns, n) => navigate(paths.view(cluster, wh, nns, n))} />

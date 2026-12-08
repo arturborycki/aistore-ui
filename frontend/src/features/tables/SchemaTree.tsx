@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { ArrowDownUp, ChevronRight, ChevronsDownUp, ChevronsUpDown, KeyRound, Layers, Search } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -6,6 +6,7 @@ import { Input } from '@/components/ui/input'
 import { ScrollX } from '@/components/ui/scroll-x'
 import { Tooltip } from '@/components/ui/tooltip'
 import { TypeChip } from '@/components/ui/type-chip'
+import { SpacerRow, useRowWindow, VIRTUAL_MIN } from '@/components/ui/virtual-rows'
 import { cn } from '@/lib/cn'
 import { diffSchemas, flattenSchema, typeLabel, type FieldChange, type FlatField, type Schema } from '@/lib/iceberg'
 import type { InspectColumn } from '@/lib/catalog'
@@ -16,6 +17,9 @@ export interface FieldMarkers {
   partition?: Map<number, string>
   sort?: Map<number, string>
 }
+
+/** Schema changes listed before "Show all" (a wide schema can add thousands of columns at once). */
+const CHANGES_SHOWN = 50
 
 function ChangeBadge({ change }: { change: FieldChange }) {
   switch (change.kind) {
@@ -94,6 +98,8 @@ export function SchemaTree({
     return m
   }, [changes])
 
+  const [allChangesOf, setAllChangesOf] = useState<number | null>(null)
+  const allChanges = allChangesOf === schema['schema-id']
   const flat = useMemo(() => flattenSchema(schema), [schema])
   const [collapsed, setCollapsed] = useState<Set<number>>(new Set())
   const [filter, setFilter] = useState('')
@@ -114,6 +120,12 @@ export function SchemaTree({
   }
   const nestedIds = flat.filter((x) => x.hasChildren).map((x) => x.id)
   const topLevel = schema.fields.length
+  // Very wide schemas render only the rows in view.
+  const virtual = visible.length > VIRTUAL_MIN
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const win = useRowWindow(scrollRef, { count: visible.length, enabled: virtual, estimate: 33 })
+  const rendered = virtual ? win.items.map((it) => ({ x: visible[it.index], index: it.index })) : visible.map((x, index) => ({ x, index }))
+  const cols = withStats ? 8 : 5
 
   return (
     <div className="flex flex-col gap-3">
@@ -162,20 +174,25 @@ export function SchemaTree({
             Changes from schema {prev['schema-id']} → {schema['schema-id']}
           </div>
           <ul className="flex flex-col gap-1">
-            {changes.map((c, i) => (
+            {(allChanges ? changes : changes.slice(0, CHANGES_SHOWN)).map((c, i) => (
               <li key={i} className="flex items-center gap-2 text-[12.5px]">
                 <ChangeBadge change={c} />
                 <span className="font-mono text-[12px]">{describe(c)}</span>
               </li>
             ))}
           </ul>
+          {!allChanges && changes.length > CHANGES_SHOWN && (
+            <Button size="sm" variant="ghost" className="mt-1" onClick={() => setAllChangesOf(schema['schema-id'])}>
+              Show all {changes.length.toLocaleString()} changes
+            </Button>
+          )}
         </div>
       )}
 
-      <ScrollX className="rounded-[var(--radius-card)] border border-border">
-        <table className="w-full border-collapse whitespace-nowrap text-[13px]" role="treegrid" aria-label="Schema">
-          <thead className="bg-bg-subtle">
-            <tr className="border-b border-border text-left text-[11.5px] font-medium text-muted">
+      <ScrollX className="rounded-[var(--radius-card)] border border-border" scrollRef={scrollRef} scrollClassName={virtual ? 'max-h-[70vh] overflow-y-auto overscroll-contain' : undefined}>
+        <table className="w-full border-collapse whitespace-nowrap text-[13px]" role="treegrid" aria-label="Schema" aria-rowcount={virtual ? visible.length + 1 : undefined}>
+          <thead className={cn('bg-bg-subtle', virtual && 'sticky top-0 z-[1]')}>
+            <tr className="border-b border-border text-left text-[11.5px] font-medium text-muted" aria-rowindex={virtual ? 1 : undefined}>
               <th className="h-8 w-14 px-3 text-right">ID</th>
               <th className="px-3">Column</th>
               <th className="px-3">Type</th>
@@ -191,12 +208,16 @@ export function SchemaTree({
             </tr>
           </thead>
           <tbody>
-            {visible.map((x) => {
+            {virtual && <SpacerRow height={win.padTop} colSpan={cols} />}
+            {rendered.map(({ x, index }) => {
               const open = !collapsed.has(x.id)
               const change = changedIds.get(x.id)
               return (
                 <tr
                   key={x.path.join('.')}
+                  ref={virtual ? win.measure : undefined}
+                  data-index={virtual ? index : undefined}
+                  aria-rowindex={virtual ? index + 2 : undefined}
                   aria-selected={selectedField === x.id}
                   className={cn('border-b border-border last:border-0 hover:bg-bg-subtle', change?.kind === 'added' && 'bg-success-subtle/50', selectedField === x.id && 'bg-accent-subtle/60')}
                 >
@@ -264,9 +285,10 @@ export function SchemaTree({
                 </tr>
               )
             })}
+            {virtual && <SpacerRow height={win.padBottom} colSpan={cols} />}
             {visible.length === 0 && (
               <tr>
-                <td colSpan={withStats ? 8 : 5} className="px-3 py-6 text-center text-[12.5px] text-subtle">
+                <td colSpan={cols} className="px-3 py-6 text-center text-[12.5px] text-subtle">
                   No columns match “{filter}”.
                 </td>
               </tr>

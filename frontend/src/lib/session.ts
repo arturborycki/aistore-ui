@@ -116,14 +116,21 @@ export function mergeActivityPages(pages: ActivityPage[]): AuditRecord[] {
   return out
 }
 
-/** Fetches every record matching the filter (for export), page by page. */
-export async function listAllActivity(f: ActivityFilter) {
+/** Most records an export reads (the server keeps a bounded log anyway). */
+export const ACTIVITY_EXPORT_MAX = 100_000
+
+/**
+ * Fetches every record matching the filter (for export), page by page, up
+ * to `max`; `truncated` says the newest `max` were exported.
+ */
+export async function listAllActivity(f: ActivityFilter, max = ACTIVITY_EXPORT_MAX): Promise<{ records: AuditRecord[]; truncated: boolean }> {
   const out: AuditRecord[] = []
   for (let offset = 0; ; ) {
     const page = await listActivity(f, offset, 500)
     out.push(...page.records)
     offset += page.records.length
-    if (page.records.length === 0 || offset >= page.total) return out
+    if (page.records.length === 0 || offset >= page.total) return { records: out, truncated: false }
+    if (out.length >= max) return { records: out.slice(0, max), truncated: true }
   }
 }
 

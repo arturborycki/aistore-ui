@@ -62,7 +62,7 @@ import { PartitionsTab } from './PartitionsTab'
 import { PreviewTab } from './PreviewTab'
 import { SchemaTree } from './SchemaTree'
 import { ColumnDetail } from './ColumnDetail'
-import { FilesTab } from './FilesTab'
+import { FILES_FIRST, FILES_MAX, FilesTab } from './FilesTab'
 import { SettingsTab } from './SettingsTab'
 import { SnapshotsTab } from './SnapshotsTab'
 import { EncryptionKeysCard, StatisticsPanel } from './StatisticsPanel'
@@ -222,12 +222,18 @@ export function TablePage() {
   const snapId = shownSnapshot ? String(shownSnapshot['snapshot-id']) : ''
   const colParam = search.get('col')
   const selectedCol = colParam != null && /^\d+$/.test(colParam) ? Number(colParam) : undefined
+  // The Files tab lists the first FILES_FIRST files; on request, up to FILES_MAX of this snapshot.
+  const [allFilesOf, setAllFilesOf] = useState<string | null>(null)
+  const fileLimit = allFilesOf === snapId ? FILES_MAX : FILES_FIRST
+  const inspectKey = qk.inspect(cluster, wh, ns, table, snapId)
   const inspect = useQuery({
-    queryKey: qk.inspect(cluster, wh, ns, table, snapId),
-    queryFn: () => inspectTable(cluster, wh, ns, table, { snapshot: snapId || undefined, files: 1000 }),
+    queryKey: fileLimit === FILES_FIRST ? inspectKey : [...inspectKey, fileLimit],
+    queryFn: () => inspectTable(cluster, wh, ns, table, { snapshot: snapId || undefined, files: fileLimit }),
     enabled: !!q.data && (tab === 'schema' || tab === 'files'),
     staleTime: 5 * 60_000,
     retry: false,
+    // Keep this snapshot's first files on screen while more load.
+    placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[inspectKey.length - 1] === snapId ? prev : undefined),
   })
   const selectCol = (id?: number) => {
     const p: Record<string, string> = { tab: 'schema' }
@@ -434,7 +440,7 @@ export function TablePage() {
         </TabsContent>
         <TabsContent value="files">
           {!current && <p className="mb-3 text-[12.5px] text-muted">Showing files of {view.label}.</p>}
-          <FilesTab q={inspect} md={md} />
+          <FilesTab q={inspect} md={md} onShowAllFiles={fileLimit < FILES_MAX ? () => setAllFilesOf(snapId) : undefined} loadingFiles={inspect.isPlaceholderData} />
         </TabsContent>
         <TabsContent value="partitions">
           <PartitionsTab md={md} schema={schema} onEvolveSpec={() => setDialog({ kind: 'spec' })} onEvolveSort={() => setDialog({ kind: 'sort' })} />

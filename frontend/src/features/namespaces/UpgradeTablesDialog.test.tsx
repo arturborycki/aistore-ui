@@ -30,11 +30,14 @@ function table(version: number, summary: Record<string, string>): LoadTableResul
 
 describe('UpgradeTablesDialog', () => {
   it('flags tables with position deletes before upgrading to v3', async () => {
-    vi.mocked(catalog.listAllTables).mockResolvedValue([
-      { namespace: ['ns'], name: 'orders' },
-      { namespace: ['ns'], name: 'clean' },
-      { namespace: ['ns'], name: 'done' },
-    ])
+    vi.mocked(catalog.listAllTables).mockResolvedValue({
+      items: [
+        { namespace: ['ns'], name: 'orders' },
+        { namespace: ['ns'], name: 'clean' },
+        { namespace: ['ns'], name: 'done' },
+      ],
+      truncated: false,
+    })
     const tables: Record<string, LoadTableResult> = {
       orders: table(2, { 'total-position-deletes': '1200', 'total-delete-files': '3' }),
       clean: table(2, { 'total-position-deletes': '0', 'total-delete-files': '0' }),
