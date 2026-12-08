@@ -10,7 +10,8 @@ import { Tooltip } from '@/components/ui/tooltip'
 import { TypeChip } from '@/components/ui/type-chip'
 import type { InspectColumn, InspectResult } from '@/lib/catalog'
 import { formatBytes, formatNumber } from '@/lib/format'
-import { fieldHistory, flattenSchema, transformLabel, type Schema, type TableMetadata } from '@/lib/iceberg'
+import { fieldHistory, fieldNames, flattenSchema, type Schema, type TableMetadata } from '@/lib/iceberg'
+import { fieldExpression, sourceIdsOf } from '@/lib/sources'
 import { ossie, semanticKeys } from '@/lib/ossie'
 import { paths } from '@/layout/paths'
 import { useSemanticEnabled } from '@/features/semantic/ModelsTab'
@@ -39,21 +40,87 @@ export function ColumnStats({ col, result }: { col?: InspectColumn; result: Insp
     return <p className="text-[12.5px] text-subtle">No statistics recorded for this column{result.summary.dataFiles === 0 ? ' (the snapshot has no data files)' : ''}.</p>
   }
   const total = result.summary.dataSize
+  const mono = (v?: string) => <span className="break-all font-mono text-[12px]">{v ?? '—'}</span>
+  const bounds = col.bbox
+    ? bboxItems(col.bbox)
+    : col.variantBounds
+      ? [{ label: 'Bounds', value: col.variantBounds.length ? `${formatNumber(col.variantBounds.length)} field path${col.variantBounds.length === 1 ? '' : 's'} (below)` : 'none recorded' }]
+      : [
+          { label: 'Minimum', value: mono(col.lower) },
+          { label: 'Maximum', value: mono(col.upper) },
+        ]
   return (
-    <KeyValue
-      items={[
-        { label: 'Values', value: formatNumber(col.valueCount) },
-        { label: 'Nulls', value: col.nullCount != null ? `${formatNumber(col.nullCount)} (${pct(col.nullCount, col.valueCount)})` : '—' },
-        ...(col.nanCount != null ? [{ label: 'NaN', value: formatNumber(col.nanCount) }] : []),
-        { label: 'Minimum', value: <span className="break-all font-mono text-[12px]">{col.lower ?? '—'}</span> },
-        { label: 'Maximum', value: <span className="break-all font-mono text-[12px]">{col.upper ?? '—'}</span> },
-        { label: 'Size on disk', value: col.size != null ? `${formatBytes(col.size)} (${pct(col.size, total)} of data)` : '—' },
-        {
-          label: 'Coverage',
-          value: `${formatNumber(col.filesWithStats)} of ${formatNumber(result.summary.dataFiles)} files report metrics${result.truncated ? ' (sampled)' : ''}`,
-        },
-      ]}
-    />
+    <>
+      <KeyValue
+        items={[
+          { label: 'Values', value: formatNumber(col.valueCount) },
+          { label: 'Nulls', value: col.nullCount != null ? `${formatNumber(col.nullCount)} (${pct(col.nullCount, col.valueCount)})` : '—' },
+          ...(col.nanCount != null ? [{ label: 'NaN', value: formatNumber(col.nanCount) }] : []),
+          ...bounds,
+          { label: 'Size on disk', value: col.size != null ? `${formatBytes(col.size)} (${pct(col.size, total)} of data)` : '—' },
+          {
+            label: 'Coverage',
+            value: `${formatNumber(col.filesWithStats)} of ${formatNumber(result.summary.dataFiles)} files report metrics${result.truncated ? ' (sampled)' : ''}`,
+          },
+        ]}
+      />
+      {col.variantBounds && col.variantBounds.length > 0 && <VariantBoundsTable bounds={col.variantBounds} />}
+    </>
+  )
+}
+
+const coord = (v: number) => String(v)
+
+/** Geometry / geography bounds: the bounding box of all files' boxes. */
+function bboxItems(b: NonNullable<InspectColumn['bbox']>) {
+  const range = (lo?: number, hi?: number) => (lo != null && hi != null ? `${coord(lo)} … ${coord(hi)}` : undefined)
+  return [
+    {
+      label: 'Bounding box',
+      value: (
+        <span className="flex flex-col font-mono text-[12px]">
+          <span>x {range(b.xmin, b.xmax)}</span>
+          <span>y {range(b.ymin, b.ymax)}</span>
+          {range(b.zmin, b.zmax) && <span>z {range(b.zmin, b.zmax)}</span>}
+          {range(b.mmin, b.mmax) && <span>m {range(b.mmin, b.mmax)}</span>}
+          {b.crossesAntimeridian && <span className="font-sans text-[11.5px] text-muted">A file&apos;s box crosses the antimeridian, so x covers all longitudes.</span>}
+        </span>
+      ),
+    },
+  ]
+}
+
+/** Variant bounds: one minimum and maximum per field path. */
+function VariantBoundsTable({ bounds }: { bounds: NonNullable<InspectColumn['variantBounds']> }) {
+  return (
+    <table className="w-full text-[12px]" aria-label="Variant field bounds">
+      <thead>
+        <tr className="text-left text-[11px] text-subtle">
+          <th className="pb-1 font-medium">Path</th>
+          <th className="pb-1 font-medium">Type</th>
+          <th className="pb-1 font-medium">Minimum</th>
+          <th className="pb-1 font-medium">Maximum</th>
+        </tr>
+      </thead>
+      <tbody>
+        {bounds.map((b) => (
+          <tr key={b.path}>
+            <td className="break-all py-0.5 pr-2 font-mono">{b.path}</td>
+            {b.mixedTypes ? (
+              <td colSpan={3} className="py-0.5 text-subtle">
+                mixed types across files: no bound
+              </td>
+            ) : (
+              <>
+                <td className="py-0.5 pr-2 text-muted">{b.type}</td>
+                <td className="break-all py-0.5 pr-2 font-mono">{b.lower ?? '—'}</td>
+                <td className="break-all py-0.5 font-mono">{b.upper ?? '—'}</td>
+              </>
+            )}
+          </tr>
+        ))}
+      </tbody>
+    </table>
   )
 }
 
@@ -95,9 +162,12 @@ export function ColumnDetail({
   const nested = schema.fields && findNested(schema, fieldId)
   const idents = new Set(schema['identifier-field-ids'] ?? [])
   const currentSpec = md['default-spec-id']
-  const partitionUses = md['partition-specs'].flatMap((s) => s.fields.filter((p) => p['source-id'] === fieldId).map((p) => ({ spec: s['spec-id'], label: transformLabel(p.transform, f.path.join('.')), name: p.name })))
+  const names = fieldNames(schema)
+  const partitionUses = md['partition-specs'].flatMap((s) =>
+    s.fields.filter((p) => sourceIdsOf(p).includes(fieldId)).map((p) => ({ spec: s['spec-id'], label: fieldExpression(p, (id) => (id === fieldId ? f.path.join('.') : (names.get(id) ?? `#${id}`))), name: p.name })),
+  )
   const order = md['sort-orders']?.find((o) => o['order-id'] === md['default-sort-order-id'])
-  const sortUse = order?.fields.findIndex((s) => s['source-id'] === fieldId) ?? -1
+  const sortUse = order?.fields.findIndex((s) => sourceIdsOf(s).includes(fieldId)) ?? -1
   const history = fieldHistory(md.schemas, fieldId)
   const col = stats.data?.columns.find((c) => c.id === fieldId)
   const models = (usage.data?.usage ?? []).flatMap((u) => u.fields.filter((x) => x.fieldId === fieldId).map((x) => ({ ...u, field: x.field })))

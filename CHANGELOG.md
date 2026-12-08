@@ -44,6 +44,18 @@ All notable changes to this project are documented here. Versions follow
 - Metadata tab: the table's snapshot log.
 - Views: make an earlier version current again, after previewing the SQL
   and column changes.
+- Metadata tab: statistics files (Puffin) with their blobs (columns, NDV,
+  properties), the footer read on demand, and partition statistics;
+  "Remove statistics" commits `remove-statistics` /
+  `remove-partition-statistics` after confirmation.
+- Column statistics decode Iceberg v3 geometry/geography bounds (bounding
+  box, antimeridian-aware) and variant bounds per JSON path.
+- Read-only v3 encryption details: table encryption keys, the snapshots
+  that use them, and key-metadata sizes of manifests and files. Key
+  material is never shown.
+- API `GET …/t/{table}/statistics-footer?path=` reads a registered
+  statistics file's Puffin footer with the caller's credentials
+  (size-bounded range read, LZ4 supported).
 
 ### Changed
 - "Not found" pages add that AIStor also answers "not found" when your
@@ -53,9 +65,14 @@ All notable changes to this project are documented here. Versions follow
 - Snapshots: "Roll back to this snapshot" is offered only for ancestors
   of main's current snapshot (Iceberg's rollback); any other snapshot can
   be "Set as current snapshot", with a warning that it is not an ancestor.
+- Partition and sort fields with v3 `source-ids` (multi-argument
+  transforms) are shown as `transform(col1, col2)`; the layout editors
+  refuse to rewrite them instead of dropping arguments.
 
 ### Development
 - The test catalog supports `remove-schemas` and `remove-partition-specs`.
+- The test server's v3 tables carry statistics files, partition
+  statistics and encryption keys.
 
 ## [0.4.0] - 2026-12-07
 

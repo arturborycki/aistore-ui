@@ -44,7 +44,8 @@ import { propertiesChange } from '@/lib/commits'
 import type { Int64 } from '@/lib/json'
 import { cn } from '@/lib/cn'
 import { formatBytes, formatCompact, formatDateTime, formatNumber, formatRelative } from '@/lib/format'
-import { currentSchema, fieldNames, resolveView, shortId, summaryNumber, transformLabel, type LoadTableResult, type TableMetadata, type TableView } from '@/lib/iceberg'
+import { currentSchema, fieldNames, resolveView, shortId, summaryNumber, type LoadTableResult, type TableMetadata, type TableView } from '@/lib/iceberg'
+import { fieldExpression, sourceIdsOf } from '@/lib/sources'
 import { decodeNamespaceParam, namespaceLabel } from '@/lib/namespace'
 import { qk } from '@/lib/queryKeys'
 import { paths } from '@/layout/paths'
@@ -64,6 +65,7 @@ import { ColumnDetail } from './ColumnDetail'
 import { FilesTab } from './FilesTab'
 import { SettingsTab } from './SettingsTab'
 import { SnapshotsTab } from './SnapshotsTab'
+import { EncryptionKeysCard, StatisticsPanel } from './StatisticsPanel'
 import { SemanticsTab } from '@/features/semantic/SemanticsTab'
 import { useSemanticEnabled } from '@/features/semantic/ModelsTab'
 import { LoadDataDialog } from '@/features/load/LoadDataDialog'
@@ -75,6 +77,7 @@ function OverviewTab({ data, wh, view }: { data: LoadTableResult; wh: string; vi
   const snap = view.snapshot
   const schema = view.schema
   const names = schema ? fieldNames(schema) : new Map<number, string>()
+  const col = (id: number) => names.get(id) ?? '?'
   const spec = md['partition-specs'].find((s) => s['spec-id'] === md['default-spec-id'])
   const order = md['sort-orders']?.find((o) => o['order-id'] === md['default-sort-order-id'])
   return (
@@ -90,10 +93,10 @@ function OverviewTab({ data, wh, view }: { data: LoadTableResult; wh: string; vi
               { label: 'Format version', value: `v${md['format-version']}` },
               ...(md['format-version'] >= 3 ? [{ label: 'Next row ID', value: <span className="tabular">{formatNumber(md['next-row-id'])}</span> }] : []),
               { label: 'Last updated', value: formatDateTime(md['last-updated-ms']) },
-              { label: 'Partitioning', value: spec?.fields?.length ? <span className="font-mono text-[12px]">{spec.fields.map((f) => transformLabel(f.transform, names.get(f['source-id']) ?? '?')).join(', ')}</span> : 'Unpartitioned' },
+              { label: 'Partitioning', value: spec?.fields?.length ? <span className="font-mono text-[12px]">{spec.fields.map((f) => fieldExpression(f, col)).join(', ')}</span> : 'Unpartitioned' },
               {
                 label: 'Sort order',
-                value: order?.fields?.length ? <span className="font-mono text-[12px]">{order.fields.map((f) => `${transformLabel(f.transform, names.get(f['source-id']) ?? '?')} ${f.direction}`).join(', ')}</span> : 'Unsorted',
+                value: order?.fields?.length ? <span className="font-mono text-[12px]">{order.fields.map((f) => `${fieldExpression(f, col)} ${f.direction}`).join(', ')}</span> : 'Unsorted',
               },
               { label: 'File format', value: md.properties?.['write.format.default'] ?? 'parquet' },
             ]}
@@ -338,8 +341,9 @@ export function TablePage() {
   const spec = md['partition-specs'].find((s) => s['spec-id'] === md['default-spec-id'])
   const order = md['sort-orders']?.find((o) => o['order-id'] === md['default-sort-order-id'])
   const markers = {
-    partition: new Map(spec?.fields.map((f) => [f['source-id'], transformLabel(f.transform, names.get(f['source-id']) ?? '')]) ?? []),
-    sort: new Map(order?.fields.map((f) => [f['source-id'], `${f.direction}, ${f['null-order']}`]) ?? []),
+    // A multi-argument transform marks each of its source columns.
+    partition: new Map(spec?.fields.flatMap((f) => sourceIdsOf(f).map((id) => [id, fieldExpression(f, (s) => names.get(s) ?? '')] as const)) ?? []),
+    sort: new Map(order?.fields.flatMap((f) => sourceIdsOf(f).map((id) => [id, `${f.direction}, ${f['null-order']}`] as const)) ?? []),
   }
 
   const current = view.kind === 'current'
@@ -483,6 +487,10 @@ export function TablePage() {
           <SettingsTab cluster={cluster} wh={wh} ns={ns} table={table} />
         </TabsContent>
         <TabsContent value="metadata">
+          <div className="mb-4 flex flex-col gap-4">
+            <StatisticsPanel md={md} where={{ cluster, wh, ns, table }} id={identifier} commit={commit} />
+            <EncryptionKeysCard md={md} />
+          </div>
           <MetadataTab name={table} metadata={md} location={q.data['metadata-location']} log={md['metadata-log']} snapshotLog={md['snapshot-log']} snapshots={md.snapshots} currentSnapshot={md['current-snapshot-id']} />
         </TabsContent>
         <TabsContent value="access">

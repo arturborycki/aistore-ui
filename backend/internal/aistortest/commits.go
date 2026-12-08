@@ -449,6 +449,10 @@ func applyTableUpdates(md map[string]any, updates []any) error {
 			for _, k := range arr(up["removals"]) {
 				delete(props, fmt.Sprint(k))
 			}
+		case "remove-statistics", "remove-partition-statistics":
+			if err := statisticsUpdate(md, up); err != nil {
+				return bad("%v", err)
+			}
 		default:
 			return bad("update %v is not implemented by the test catalog", up["action"])
 		}

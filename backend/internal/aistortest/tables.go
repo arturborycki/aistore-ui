@@ -26,6 +26,9 @@ type tableState struct {
 	sse      string
 	kmsKey   string
 	version  int
+	// extra are objects besides manifests (Puffin statistics files) that
+	// WriteManifests stores: s3 path → bytes.
+	extra map[string][]byte
 }
 
 type viewState struct {
@@ -280,8 +283,10 @@ func newTable(wh string, ns []string, name string, records, size int64, ix int) 
 		"current-snapshot-id": current, "refs": refs, "snapshots": snaps, "statistics": []any{}, "partition-statistics": []any{},
 		"snapshot-log": snapLog, "metadata-log": metaLog,
 	}
+	var extra map[string][]byte
 	if v3 {
 		md["next-row-id"] = nextRowID
+		extra = seedStatistics(md, snaps, ix, loc)
 	}
 	statuses := []string{"Successful", "Successful", "Successful", "Failed", "Not_Yet_Run", "Disabled"}
 	maint := map[string]map[string]any{}
@@ -300,7 +305,7 @@ func newTable(wh string, ns []string, name string, records, size int64, ix int) 
 		maint[t] = e
 	}
 	return &tableState{name: name, uuid: uuid, records: total, size: size, metadata: normalize(md).(map[string]any), metaLoc: metaLoc, schemaIx: ix, maint: maint,
-		maintCfg: defaultTableMaintenance(), version: nSnaps + 1,
+		maintCfg: defaultTableMaintenance(), version: nSnaps + 1, extra: extra,
 		tags: map[string]string{"cost-center": "cc-" + strconv.Itoa(1000+r.Intn(8999)), "pii": strconv.FormatBool(ix%3 == 0)}, sse: "AES256"}
 }
 

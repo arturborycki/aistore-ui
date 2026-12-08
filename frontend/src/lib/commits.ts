@@ -6,14 +6,15 @@
  */
 import type { Int64 } from './json'
 import type { NestedField, PartitionField, SortField, TableIdentifier, TableMetadata, ViewMetadata } from './iceberg'
-import { currentSchema, fieldNames, fieldsWithDefaults, summaryNumber, transformLabel } from './iceberg'
+import { currentSchema, fieldNames, fieldsWithDefaults, summaryNumber } from './iceberg'
 import { formatNumber } from './format'
+import { fieldExpression } from './sources'
 
 export type Requirement = { type: string; [k: string]: unknown }
 export type Update = { action: string; [k: string]: unknown }
 
 /** What a change touches; at most one staged change per table and kind (properties merge). */
-export type ChangeKind = 'properties' | 'schema' | 'spec' | 'sort' | 'format' | 'snapshots' | `ref:${string}`
+export type ChangeKind = 'properties' | 'schema' | 'spec' | 'sort' | 'format' | 'snapshots' | `ref:${string}` | `statistics:${string}`
 
 export interface TableChange {
   identifier: TableIdentifier
@@ -105,7 +106,7 @@ export function assignPartitionFieldIds(md: TableMetadata, drafts: SpecFieldDraf
 export function specChange(md: TableMetadata, id: TableIdentifier, fields: PartitionField[]): TableChange {
   const names = fieldNames(currentSchema(md)!)
   const nextId = maxOf(md['partition-specs'].map((s) => s['spec-id'])) + 1
-  const label = fields.length ? fields.map((f) => transformLabel(f.transform, names.get(f['source-id']) ?? '?')).join(', ') : 'unpartitioned'
+  const label = fields.length ? fields.map((f) => fieldExpression(f, (s) => names.get(s) ?? '?')).join(', ') : 'unpartitioned'
   const req: Requirement[] = [uuidReq(md), { type: 'assert-default-spec-id', 'default-spec-id': md['default-spec-id'] }]
   if (md['last-partition-id'] != null) req.push({ type: 'assert-last-assigned-partition-id', 'last-assigned-partition-id': md['last-partition-id'] })
   return {
@@ -145,7 +146,7 @@ export function transformsFor(type: string): string[] {
 export function sortChange(md: TableMetadata, id: TableIdentifier, fields: SortField[]): TableChange {
   const names = fieldNames(currentSchema(md)!)
   const nextId = Math.max(1, maxOf((md['sort-orders'] ?? []).map((o) => o['order-id'])) + 1)
-  const label = fields.length ? fields.map((f) => `${transformLabel(f.transform, names.get(f['source-id']) ?? '?')} ${f.direction}`).join(', ') : 'unsorted'
+  const label = fields.length ? fields.map((f) => `${fieldExpression(f, (s) => names.get(s) ?? '?')} ${f.direction}`).join(', ') : 'unsorted'
   return {
     identifier: id,
     kind: 'sort',

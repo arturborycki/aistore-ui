@@ -65,6 +65,11 @@ func TestCommitValidation(t *testing.T) {
 	if _, err := vCommitTable(p, []byte(good)); err != nil {
 		t.Fatalf("good rejected: %v", err)
 	}
+	// Removing a snapshot's statistics files (the Metadata tab's "Remove statistics").
+	stats := `{"identifier":{"namespace":["a"],"name":"t"},"requirements":[{"type":"assert-table-uuid","uuid":"u"}],"updates":[{"action":"remove-statistics","snapshot-id":1152921504606846977},{"action":"remove-partition-statistics","snapshot-id":1152921504606846977}]}`
+	if _, err := vCommitTable(p, []byte(stats)); err != nil {
+		t.Fatalf("remove-statistics rejected: %v", err)
+	}
 	for name, body := range map[string]string{
 		"set-location":    `{"requirements":[],"updates":[{"action":"set-location","location":"s3://evil"}]}`,
 		"unknown action":  `{"requirements":[],"updates":[{"action":"drop-everything"}]}`,

@@ -37,19 +37,24 @@ func NewAPI(d *catalog.Deps) *API {
 
 func (a *API) Mount(r chi.Router) {
 	r.Get("/wh/{wh}/ns/{ns}/t/{table}/inspect", a.handle)
+	r.Get("/wh/{wh}/ns/{ns}/t/{table}/statistics-footer", a.handleFooter)
 }
 
 var snapshotRe = regexp.MustCompile(`^-?\d{1,20}$`)
 
-func (a *API) handle(w http.ResponseWriter, req *http.Request) {
-	cluster := chi.URLParam(req, "cluster")
-	client, ok := a.Deps.Clients[cluster]
+// loadTable validates the path parameters and loads the table with the
+// caller's own credentials. On failure it has written the response and ok is
+// false.
+func (a *API) loadTable(w http.ResponseWriter, req *http.Request) (cluster string, client *aistor.Client, tbl string, body []byte, ok bool) {
+	cluster = chi.URLParam(req, "cluster")
+	client, ok = a.Deps.Clients[cluster]
 	if !ok {
 		apierr.Write(w, http.StatusNotFound, "NoSuchCluster", "unknown cluster")
 		return
 	}
+	ok = false
 	wh, _ := url.PathUnescape(chi.URLParam(req, "wh"))
-	tbl, _ := url.PathUnescape(chi.URLParam(req, "table"))
+	tbl, _ = url.PathUnescape(chi.URLParam(req, "table"))
 	if catalog.ValidWarehouse(wh) != nil || catalog.ValidName("table", tbl) != nil {
 		apierr.Write(w, http.StatusBadRequest, "ValidationError", "invalid warehouse or table")
 		return
@@ -59,6 +64,25 @@ func (a *API) handle(w http.ResponseWriter, req *http.Request) {
 		apierr.Write(w, http.StatusBadRequest, "ValidationError", err.Error())
 		return
 	}
+	up := &aistor.Request{Method: http.MethodGet, Segments: []string{wh, "namespaces", strings.Join(ns, "\x1f"), "tables", tbl}, RequestID: a.Deps.RequestID(req)}
+	resp, err := a.Deps.Upstream(req, cluster, func(c *session.Credentials) (*http.Response, error) { return client.Do(req.Context(), c, up) })
+	if err != nil {
+		status, code, msg := catalog.ClassifyTransportErr(err)
+		apierr.Write(w, status, code, msg)
+		return
+	}
+	body, _ = io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(resp.StatusCode)
+		_, _ = w.Write(body)
+		return
+	}
+	return cluster, client, tbl, body, true
+}
+
+func (a *API) handle(w http.ResponseWriter, req *http.Request) {
 	snap := req.URL.Query().Get("snapshot")
 	if snap != "" && !snapshotRe.MatchString(snap) {
 		apierr.Write(w, http.StatusBadRequest, "ValidationError", "invalid snapshot id")
@@ -70,19 +94,8 @@ func (a *API) handle(w http.ResponseWriter, req *http.Request) {
 	}
 
 	// Load the table with the caller's own credentials.
-	up := &aistor.Request{Method: http.MethodGet, Segments: []string{wh, "namespaces", strings.Join(ns, "\x1f"), "tables", tbl}, RequestID: a.Deps.RequestID(req)}
-	resp, err := a.Deps.Upstream(req, cluster, func(c *session.Credentials) (*http.Response, error) { return client.Do(req.Context(), c, up) })
-	if err != nil {
-		status, code, msg := catalog.ClassifyTransportErr(err)
-		apierr.Write(w, status, code, msg)
-		return
-	}
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(resp.StatusCode)
-		_, _ = w.Write(body)
+	cluster, client, tbl, body, ok := a.loadTable(w, req)
+	if !ok {
 		return
 	}
 

@@ -10,7 +10,8 @@ import { Checkbox } from '@/components/ui/switch'
 import { inspectTable } from '@/lib/catalog'
 import { removeSchemasChange, removeSpecsChange, specUsageBlocked, unusedSchemas, unusedSpecs } from '@/lib/commits'
 import { formatNumber } from '@/lib/format'
-import { fieldNames, transformLabel, type TableIdentifier, type TableMetadata } from '@/lib/iceberg'
+import { fieldNames, type TableIdentifier, type TableMetadata } from '@/lib/iceberg'
+import { fieldExpression } from '@/lib/sources'
 import type { Namespace } from '@/lib/namespace'
 import { CommitBar, type TableCommit } from './CommitBar'
 
@@ -83,7 +84,7 @@ export function MetadataCleanup({ cluster, wh, ns, table, md, id, commit }: { cl
   }, [md])
   const specLabel = (specId: number) => {
     const spec = md['partition-specs'].find((s) => s['spec-id'] === specId)
-    return spec?.fields.length ? spec.fields.map((f) => transformLabel(f.transform, names.get(f['source-id']) ?? `#${f['source-id']}`)).join(', ') : 'unpartitioned'
+    return spec?.fields.length ? spec.fields.map((f) => fieldExpression(f, (id) => names.get(id) ?? `#${id}`)).join(', ') : 'unpartitioned'
   }
 
   return (
