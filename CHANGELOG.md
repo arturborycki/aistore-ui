@@ -79,6 +79,8 @@ All notable changes to this project are documented here. Versions follow
   manifests (geometry bounding boxes) and the files read back exactly with
   DuckDB. PyIceberg 0.12 cannot load tables with geo columns: it expects a
   quoted CRS, `geometry('srid:4326')`, unlike the spec.
+- Files tab: "Show all N files" lists up to 10,000 files of a snapshot
+  when there are more than the first 1,000.
 
 ### Changed
 - "Not found" pages add that AIStor also answers "not found" when your
@@ -97,6 +99,20 @@ All notable changes to this project are documented here. Versions follow
 - Parquet columns annotated as JSON infer as `string` instead of `binary`.
 - When a table is created from a file, the type picker offers only the v3
   types the server can load.
+- **Large catalogs and tables:**
+  - The explorer tree reads each level 200 entries at a time instead of
+    the whole listing; "Show more" reads the next page, and the
+    warehouse filter asks the server while more warehouses exist.
+  - The Views tab loads 200 views at a time ("Load more views");
+    filtering reads the rest.
+  - Lists with more than 200 rows render only the rows in view, with a
+    sticky header and the same filters: Files tab (partitions, files,
+    manifests), views, activity, and the schema tree of very wide tables.
+  - Long schema change lists, inline column lists and expanded tables in
+    the explorer are capped, with a way to see the rest.
+  - Full listings are capped, with a note when the cap is hit: "Upgrade
+    tables to Iceberg v3" (10,000 tables), semantic table pickers (1,000
+    tables), activity CSV export (100,000 records).
 
 ### Development
 - The test catalog supports `remove-schemas` and `remove-partition-specs`.
@@ -106,6 +122,12 @@ All notable changes to this project are documented here. Versions follow
   Parquet logical types and manifest bounds; e2e for variant and geometry
   loading. geoarrow-go and go-geom are direct dependencies (they were
   already in the module graph).
+- Test server control API: `POST /scale` seeds a large namespace
+  (tables, views, a table with many data files, a wide table) and
+  `DELETE /scale` removes it. View listings are token-paged in name order.
+- New dependency `@tanstack/react-virtual` 3.14.28, pinned. e2e
+  `scale.spec.ts` covers a namespace with 2,000 tables and a table with
+  5,000 files.
 
 ## [0.4.0] - 2026-12-07
 
