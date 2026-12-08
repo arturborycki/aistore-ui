@@ -16,10 +16,8 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 
-	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/iceberg-go"
@@ -38,6 +36,9 @@ import (
 const (
 	// SummaryLoadID is the snapshot summary property naming the load (§6.1).
 	SummaryLoadID = "aistor-ui.load-id"
+	// SummarySkippedRows is the snapshot summary property counting the rows a
+	// load left out with Plan.SkipBadRows (absent when none were).
+	SummarySkippedRows = "aistor-ui.skipped-rows"
 
 	maxOptionsBytes   = 64 << 10
 	maxPlanBytes      = 64 << 10
@@ -109,8 +110,34 @@ func CapabilitiesFor(cfg config.DataLoad) Capabilities {
 	if !cfg.Enabled {
 		return Capabilities{Enabled: false, Formats: []string{}}
 	}
-	return Capabilities{Enabled: true, MaxBytes: cfg.MaxBytes, Formats: []string{string(source.CSV), string(source.Parquet)}}
+	return Capabilities{Enabled: true, MaxBytes: cfg.MaxBytes, Formats: []string{string(source.CSV), string(source.Parquet), string(source.NDJSON)},
+		Features: enabledFeatures()}
 }
+
+// Phase 2 features (Capabilities.Features), named as in api.go.
+const (
+	FeatureSkipBadRows    = "skipBadRows"
+	FeatureBucketTruncate = "bucketTruncate"
+	FeatureSortOrder      = "sortOrder"
+)
+
+// enabledFeatures lists the Phase 2 features this server supports; add a
+// feature here when its code path is enabled.
+func enabledFeatures() []string {
+	return []string{FeatureSkipBadRows, FeatureBucketTruncate, FeatureSortOrder}
+}
+
+// checkMappingFormat is the source's type check of a mapping for a file
+// format. Every format uses Source.CheckMapping for now; the place to switch
+// to a format-aware check (NDJSON allows struct/list -> string as JSON text).
+func (h *Handler) checkMappingFormat(f source.Format, target, fileTypes *iceberg.Schema, mapping []source.ColumnMapping, formatVersion int) []source.Warning {
+	_ = f
+	return h.Source.CheckMapping(target, fileTypes, mapping, formatVersion)
+}
+
+// streamedFormat reports whether f is read from the request stream (CSV,
+// NDJSON; gzip allowed) rather than staged for random access (Parquet).
+func streamedFormat(f source.Format) bool { return f == source.CSV || f == source.NDJSON }
 
 func (h *Handler) sourceLimits() source.Limits {
 	return source.Limits{MaxColumns: h.Config.MaxColumns, MaxFieldBytes: maxFieldBytes,
@@ -449,14 +476,14 @@ func (h *Handler) runPreview(r *http.Request, t *target, body io.Reader) (*Previ
 	}
 	limit := int64(maxCSVSample)
 	switch opts.Format {
-	case source.CSV:
+	case source.CSV, source.NDJSON:
 	case source.Parquet:
 		limit = maxParquetSample
 		if opts.FileSize <= 0 {
 			return nil, newErr(http.StatusBadRequest, "BadRequest", "fileSize is required for Parquet")
 		}
 	default:
-		return nil, newErr(http.StatusBadRequest, "BadRequest", "format must be csv or parquet")
+		return nil, newErr(http.StatusBadRequest, "BadRequest", "format must be csv, parquet or ndjson")
 	}
 	if opts.FileSize < 0 {
 		return nil, newErr(http.StatusBadRequest, "BadRequest", "fileSize must not be negative")
@@ -538,7 +565,7 @@ func (h *Handler) runPreview(r *http.Request, t *target, body io.Reader) (*Previ
 		if fileTypes == nil {
 			fileTypes = iceberg.NewSchema(0)
 		}
-		res.Problems = append(checkMapping(sc, res.Mapping, h.Config.MaxColumns), h.Source.CheckMapping(sc, fileTypes, res.Mapping, res.FormatVersion)...)
+		res.Problems = append(checkMapping(sc, res.Mapping, h.Config.MaxColumns), h.checkMappingFormat(opts.Format, sc, fileTypes, res.Mapping, res.FormatVersion)...)
 		if res.Problems == nil {
 			res.Problems = []source.Warning{}
 		}
@@ -669,6 +696,18 @@ type job struct {
 	// commit whose outcome could not be established.
 	remaining int
 	unknown   bool
+	// summary holds snapshot summary properties added by the write (e.g.
+	// SummarySkippedRows), next to the load id.
+	summary map[string]string
+}
+
+// summaryProps are the snapshot summary properties of this load's commit.
+func (j *job) summaryProps() iceberg.Properties {
+	props := iceberg.Properties{SummaryLoadID: j.loadID}
+	for k, v := range j.summary {
+		props[k] = v
+	}
+	return props
 }
 
 func (j *job) param(k, v string) {
@@ -696,8 +735,11 @@ func (j *job) run(ctx context.Context, body io.Reader) (*Result, error) {
 	if le := decodeJSON(raw, &plan, "plan"); le != nil {
 		return nil, le
 	}
-	if plan.Format != source.CSV && plan.Format != source.Parquet {
-		return nil, newErr(http.StatusBadRequest, "BadRequest", "format must be csv or parquet")
+	if !streamedFormat(plan.Format) && plan.Format != source.Parquet {
+		return nil, newErr(http.StatusBadRequest, "BadRequest", "format must be csv, parquet or ndjson")
+	}
+	if plan.MaxSkippedRows < 0 {
+		return nil, newErr(http.StatusBadRequest, "BadRequest", "maxSkippedRows must not be negative")
 	}
 	loadUUID, err := uuid.Parse(plan.LoadID)
 	if err != nil || plan.LoadID == "" {
@@ -745,7 +787,7 @@ func (j *job) run(ctx context.Context, body io.Reader) (*Result, error) {
 	if le != nil {
 		return nil, le
 	}
-	problems = append(problems, h.Source.CheckMapping(sc, fileTypes, plan.Mapping, fv)...)
+	problems = append(problems, h.checkMappingFormat(plan.Format, sc, fileTypes, plan.Mapping, fv)...)
 	var blocking []source.Warning
 	for _, p := range problems {
 		if p.Blocking {
@@ -765,7 +807,10 @@ func (j *job) run(ctx context.Context, body io.Reader) (*Result, error) {
 		return nil, err
 	}
 	file := &countingReader{r: fp}
-	opts := source.Options{Format: plan.Format, CSV: plan.CSV, FormatVersion: fv}
+	opts := source.Options{Format: plan.Format, CSV: plan.CSV, FormatVersion: fv, SkipBadRows: plan.SkipBadRows, MaxSkippedRows: plan.MaxSkippedRows}
+	if plan.SkipBadRows {
+		j.param("skipBadRows", "true")
+	}
 	res, err := j.write(ctx, tbl, opts, plan, file, loadUUID)
 	j.param("bytesIn", strconv.FormatInt(file.n, 10))
 	if err != nil {
@@ -799,20 +844,56 @@ func fileSchema(plan Plan, target *iceberg.Schema) (*iceberg.Schema, *loadError)
 	return iceberg.NewSchema(0, fields...), nil
 }
 
-// checkTableWritable refuses tables Phase 1 cannot write (§6.1 step 7).
+// checkTableWritable refuses tables the loader cannot write (§6.1 step 7).
 func checkTableWritable(meta table.Metadata) error {
 	if f := meta.Properties().Get(table.WriteFormatDefaultKey, "parquet"); !strings.EqualFold(f, "parquet") {
 		return newErr(http.StatusUnprocessableEntity, "LoadRejected", "the table writes %s files; only Parquet is supported", f)
 	}
 	spec := meta.PartitionSpec()
+	sc := meta.CurrentSchema()
 	for _, f := range spec.Fields() {
 		switch f.Transform.(type) {
 		case iceberg.IdentityTransform, iceberg.YearTransform, iceberg.MonthTransform, iceberg.DayTransform, iceberg.HourTransform, iceberg.VoidTransform:
+		case iceberg.BucketTransform, iceberg.TruncateTransform:
+			src, ok := sc.FindFieldByID(f.FirstSourceID())
+			if len(f.SourceIDs) != 1 || !ok {
+				return newErr(http.StatusUnprocessableEntity, "LoadRejected", "partition field %q has no single source column in the current schema; loading into it is not supported", f.Name)
+			}
+			if !loadableTransform(f.Transform, src.Type) {
+				return newErr(http.StatusUnprocessableEntity, "LoadRejected", "partition field %q uses the %s transform on a %s column, which loading does not support", f.Name, f.Transform, src.Type)
+			}
 		default:
-			return newErr(http.StatusUnprocessableEntity, "LoadRejected", "partition field %q uses the %s transform, which loading does not support yet (identity, year, month, day and hour are supported)", f.Name, f.Transform)
+			return newErr(http.StatusUnprocessableEntity, "LoadRejected", "partition field %q uses the %s transform, which loading does not support (identity, year, month, day, hour, bucket and truncate are supported)", f.Name, f.Transform)
 		}
 	}
 	return nil
+}
+
+// loadableTransform reports whether the loader writes bucket or truncate
+// partition values for a source column of type t. iceberg-go v0.8.0's
+// partitioned writer computes them; transforms_test.go checks every type
+// listed here against the spec's reference hashes and truncate rules
+// through that writer (bucket: Murmur3 x86_32 of the spec's byte forms,
+// with nanosecond timestamps hashed as microseconds; truncate: floor to a
+// multiple of W for integers and decimal unscaled values, the first W code
+// points of a string, the first W bytes of binary). The spec allows no
+// other source types for these transforms.
+func loadableTransform(tr iceberg.Transform, t iceberg.Type) bool {
+	switch tr.(type) {
+	case iceberg.BucketTransform:
+		switch t.(type) {
+		case iceberg.Int32Type, iceberg.Int64Type, iceberg.DecimalType, iceberg.DateType, iceberg.TimeType,
+			iceberg.TimestampType, iceberg.TimestampTzType, iceberg.TimestampNsType, iceberg.TimestampTzNsType,
+			iceberg.StringType, iceberg.UUIDType, iceberg.FixedType, iceberg.BinaryType:
+			return true
+		}
+	case iceberg.TruncateTransform:
+		switch t.(type) {
+		case iceberg.Int32Type, iceberg.Int64Type, iceberg.DecimalType, iceberg.StringType, iceberg.BinaryType:
+			return true
+		}
+	}
+	return false
 }
 
 // findLoad returns the snapshot a load with this id committed, if any.
@@ -835,26 +916,9 @@ func replayed(s *table.Snapshot, loadID string) *Result {
 		n, _ := strconv.Atoi(s.Summary.Properties["added-data-files"])
 		res.DataFiles = n
 		res.BytesWritten, _ = strconv.ParseInt(s.Summary.Properties["added-files-size"], 10, 64)
+		res.SkippedRows, _ = strconv.ParseInt(s.Summary.Properties[SummarySkippedRows], 10, 64)
 	}
 	return res
-}
-
-// retainedBatches yields the reader's batches, each retained for the
-// consumer (table.WriteRecords releases every batch it receives).
-func retainedBatches(rdr array.RecordReader, rowsRead *atomic.Int64) func(yield func(arrow.RecordBatch, error) bool) {
-	return func(yield func(arrow.RecordBatch, error) bool) {
-		for rdr.Next() {
-			rec := rdr.RecordBatch()
-			rec.Retain()
-			rowsRead.Add(rec.NumRows())
-			if !yield(rec, nil) {
-				return
-			}
-		}
-		if err := rdr.Err(); err != nil {
-			yield(nil, err)
-		}
-	}
 }
 
 // write reads the file, writes data files and commits. On failure it aborts
@@ -916,47 +980,18 @@ func (j *job) write(ctx context.Context, tbl *table.Table, opts source.Options, 
 	}
 	defer rdr.Release()
 
-	var dfs []iceberg.DataFile
-	var rows, size int64
-	var rowsRead atomic.Int64
-	var werr error
-	for df, err := range table.WriteRecords(wctx, tbl, rdr.Schema(), retainedBatches(rdr, &rowsRead),
-		table.WithWriteUUID(loadUUID), table.WithParquetRowGroupLimit(rowGroupLimit)) {
-		if err != nil {
-			werr = err
-			break
-		}
-		dfs = append(dfs, df)
-		rows += df.Count()
-		size += df.FileSizeBytes()
-	}
-	// iceberg-go's partitioned writer can drop the error of a file it could
-	// not create (the partition limit, for one), and finish with the other
-	// partitions' files. Never commit part of a file: check the limit and
-	// that every row read was written.
-	if werr == nil && j.io.tooManyPartitions() {
-		werr = errTooManyPartitions
-	}
-	if werr == nil && rdr.Err() == nil && rows != rowsRead.Load() {
-		werr = fmt.Errorf("the data files hold %d of the %d rows read", rows, rowsRead.Load())
-	}
-	if werr != nil {
-		cancelWrite()
-		// Prefer the reader's own error (row errors keep their details).
-		if rerr := rdr.Err(); rerr != nil {
-			werr = rerr
-		}
-		if j.io.tooManyPartitions() {
-			werr = fmt.Errorf("%w: the file has rows for more than %d partitions", errTooManyPartitions, h.Config.MaxPartitions)
-		}
-		return nil, werr
-	}
-	if err := rdr.Err(); err != nil {
+	out, err := j.writeData(wctx, cancelWrite, tbl, rdr, opts, loadUUID)
+	if err != nil {
 		return nil, err
 	}
+	dfs, rows, size := out.files, out.rows, out.bytes
 	j.bodyDone = true
 	j.param("rows", strconv.FormatInt(rows, 10))
 	j.param("dataFiles", strconv.Itoa(len(dfs)))
+	if (rows == 0 || len(dfs) == 0) && out.skipped > 0 {
+		return nil, &loadError{status: http.StatusUnprocessableEntity, typ: "LoadRejected",
+			msg: fmt.Sprintf("every row of the file was skipped (%d bad rows); nothing was loaded", out.skipped), details: RowErrorsBody{Errors: out.sample}}
+	}
 	if rows == 0 || len(dfs) == 0 {
 		return nil, newErr(http.StatusUnprocessableEntity, "LoadRejected", "the file has no data rows; nothing was loaded")
 	}
@@ -966,7 +1001,12 @@ func (j *job) write(ctx context.Context, tbl *table.Table, opts source.Options, 
 		return nil, err
 	}
 	j.param("snapshotId", strconv.FormatInt(snap.SnapshotID, 10))
-	return &Result{SnapshotID: snap.SnapshotID, Rows: rows, DataFiles: len(dfs), BytesWritten: size, LoadID: j.loadID, Warnings: []source.Warning{}}, nil
+	warnings := out.warnings
+	if warnings == nil {
+		warnings = []source.Warning{}
+	}
+	return &Result{SnapshotID: snap.SnapshotID, Rows: rows, DataFiles: len(dfs), BytesWritten: size, LoadID: j.loadID, Warnings: warnings,
+		SkippedRows: out.skipped, Skipped: out.sample}, nil
 }
 
 // commit adds the data files in one append snapshot (§6.1 steps 8-10).
@@ -978,7 +1018,7 @@ func (j *job) write(ctx context.Context, tbl *table.Table, opts source.Options, 
 // maxCommitAttempts times with jitter. Data files are never rewritten. An
 // unknown outcome is first resolved by looking for the load id (§7).
 func (j *job) commit(ctx context.Context, tbl *table.Table, dfs []iceberg.DataFile) (*table.Snapshot, error) {
-	props := iceberg.Properties{SummaryLoadID: j.loadID}
+	props := j.summaryProps()
 	for attempt := 1; ; attempt++ {
 		meta := tbl.Metadata()
 		if meta.FormatVersion() >= 3 {
