@@ -63,37 +63,58 @@ var ErrInvalid = errors.New("invalid semantic model")
 // typed model (in the internal shape, with Version kept). Problems are schema
 // violations; err is returned when the bytes are not a document at all.
 func Parse(data []byte, lim Limits) (*Model, []Problem, error) {
-	if len(data) > lim.MaxBytes {
-		return nil, nil, fmt.Errorf("%w: document is larger than %d bytes", ErrInvalid, lim.MaxBytes)
-	}
-	generic, err := decodeGeneric(data, lim)
+	p, err := parseDoc(data, lim)
 	if err != nil {
 		return nil, nil, err
 	}
+	return p.model, p.problems, nil
+}
+
+// parsed is what parseDoc learned about a document.
+type parsed struct {
+	// model is set when the document passed the schema; problems may then
+	// still report limits it exceeds.
+	model *Model
+	// version is the declared version, when it is a supported one.
+	version string
+	// generic is the decoded document (maps, slices, scalars), set with model.
+	generic  any
+	problems []Problem
+}
+
+// parseDoc is Parse, keeping the declared version and the decoded document.
+func parseDoc(data []byte, lim Limits) (*parsed, error) {
+	if len(data) > lim.MaxBytes {
+		return nil, fmt.Errorf("%w: document is larger than %d bytes", ErrInvalid, lim.MaxBytes)
+	}
+	generic, err := decodeGeneric(data, lim)
+	if err != nil {
+		return nil, err
+	}
 	doc, ok := generic.(map[string]any)
 	if !ok {
-		return nil, nil, fmt.Errorf("%w: the document must be a mapping (an Ossie model)", ErrInvalid)
+		return nil, fmt.Errorf("%w: the document must be a mapping (an Ossie model)", ErrInvalid)
 	}
 	version, _ := doc["version"].(string)
 	if !Supported(version) {
 		if _, legacy := doc["semantic_model"]; legacy {
-			return nil, []Problem{errorAt("semantic_model", "this is an Ossie 0.1 document (a semantic_model list); move the model's properties to the root and declare version %s", SpecVersion)}, nil
+			return &parsed{problems: []Problem{errorAt("semantic_model", "this is an Ossie 0.1 document (a semantic_model list); move the model's properties to the root and declare version %s", SpecVersion)}}, nil
 		}
-		return nil, []Problem{errorAt("version", "version must be one of %s, not %q", strings.Join(SupportedVersions, ", "), fmt.Sprint(doc["version"]))}, nil
+		return &parsed{problems: []Problem{errorAt("version", "version must be one of %s, not %q", strings.Join(SupportedVersions, ", "), fmt.Sprint(doc["version"]))}}, nil
 	}
 	if ps := jsonValues(generic); len(ps) > 0 && version == Version03 {
-		return nil, ps, nil
+		return &parsed{version: version, problems: ps}, nil
 	}
 	if ps := schemaProblems(version, generic); len(ps) > 0 {
-		return nil, ps, nil
+		return &parsed{version: version, problems: ps}, nil
 	}
 	raw, err := json.Marshal(generic)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w: %v", ErrInvalid, err)
+		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
 	m, err := decodeDoc(version, raw)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	var ps []Problem
 	if len(m.Datasets) > lim.MaxDatasets {
@@ -110,7 +131,7 @@ func Parse(data []byte, lim Limits) (*Model, []Problem, error) {
 	if len(m.Metrics) > lim.MaxMetrics {
 		ps = append(ps, errorAt("metrics", "at most %d metrics are allowed", lim.MaxMetrics))
 	}
-	return m, ps, nil
+	return &parsed{model: m, version: version, generic: generic, problems: ps}, nil
 }
 
 // decodeDoc decodes a schema-valid document of version into the internal model.

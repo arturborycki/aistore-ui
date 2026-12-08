@@ -20,6 +20,7 @@ import (
 	"github.com/arturborycki/aistore-ui/backend/internal/apierr"
 	"github.com/arturborycki/aistore-ui/backend/internal/audit"
 	"github.com/arturborycki/aistore-ui/backend/internal/catalog"
+	"github.com/arturborycki/aistore-ui/backend/internal/config"
 	"github.com/arturborycki/aistore-ui/backend/internal/semantic"
 	"github.com/arturborycki/aistore-ui/backend/internal/session"
 )
@@ -312,10 +313,48 @@ func (s *Server) mountOssie(r chi.Router) {
 	}
 	r.Route("/ossie", func(r chi.Router) {
 		r.Get("/v1/schema", semantic.ServeSchema)
+		r.With(s.publicValidation).Post("/v1/validate", api.ServeValidate)
 		r.Group(func(r chi.Router) {
 			r.Use(s.servingAuth)
 			api.MountServing(r)
 			r.HandleFunc("/mcp", api.HandleMCP(s.version))
 		})
+	})
+}
+
+// validatePerMinute is how many documents one address may validate a
+// minute without credentials: a quarter of the per-caller serving limit, at
+// least 10.
+func validatePerMinute(c *config.Config) int {
+	return max(c.Semantic.Serving.RequestsPerMinute/4, 10)
+}
+
+// publicValidation guards /ossie/v1/validate, which needs no credentials (it
+// reads nothing and calls no cluster, so there is nothing to authorize): the
+// same origin check as the other /ossie endpoints, the per-address serving
+// limit, a stricter per-address validation limit, and a bound on concurrent
+// validations, since each one costs CPU. Errors are RFC 9457 problems, as the
+// Ossie REST API draft specifies.
+func (s *Server) publicValidation(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if o := r.Header.Get("Origin"); o != "" && !s.checkOrigin(r) {
+			semantic.WriteProblem(w, http.StatusForbidden, "OriginRejected", "cross-origin requests are not allowed")
+			return
+		}
+		ip := clientIP(r)
+		if !s.servingIPLimiter.allow(r.Context(), "ossie-ip:"+ip) || !s.validateLimiter.allow(r.Context(), "validate-ip:"+ip) {
+			w.Header().Set("Retry-After", "10")
+			semantic.WriteProblem(w, http.StatusTooManyRequests, "RateLimited", "too many validations; slow down")
+			return
+		}
+		select {
+		case s.validateSlots <- struct{}{}:
+			defer func() { <-s.validateSlots }()
+		default:
+			w.Header().Set("Retry-After", "1")
+			semantic.WriteProblem(w, http.StatusServiceUnavailable, "ServerBusy", "too many validations are running; try again shortly")
+			return
+		}
+		next.ServeHTTP(w, r)
 	})
 }

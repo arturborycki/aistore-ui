@@ -67,7 +67,8 @@ Semantic models describe the data in business terms: dataset and field descripti
   - `GET /ossie/v1/models/{cluster}/{warehouse}/{namespace}/{model}`: YAML, or JSON with `?format=json` or `Accept: application/json`. `?spec=0.3.0.dev0` (or `0.2.0.dev0`) converts the model to that spec version; what the conversion leaves out is listed in the `Ossie-Conversion-Warnings` header. Supports ETag and `If-None-Match`. Namespace levels are joined with `%1F`.
   - `GET /ossie/v1/search?q=`: search names, synonyms and descriptions.
   - `GET /ossie/v1/schema`: the Ossie JSON Schema (public; `?version=0.2.0.dev0` for the older one).
-  - `POST /ossie/mcp`: an MCP server (Streamable HTTP, JSON responses) with the read-only tools `list_models`, `get_model` and `search_semantics`. `/.well-known/oauth-protected-resource` tells MCP clients where to get tokens.
+  - `POST /ossie/v1/validate`: checks an Ossie document you send (YAML or JSON) with the editor's rules and returns `{valid, specVersion, errors, warnings}`; `?spec=` also converts it, `?report=true` adds a portability report. Public (it reads no data), rate-limited per address. Nothing is stored.
+  - `POST /ossie/mcp`: an MCP server (Streamable HTTP, JSON responses) with the read-only tools `list_models`, `get_model`, `search_semantics` and `validate_model`. `/.well-known/oauth-protected-resource` tells MCP clients where to get tokens.
 
 ```bash
 # A model as YAML, with an agent's AIStor access key
@@ -78,6 +79,9 @@ curl -H "Authorization: Bearer $TOKEN" https://catalog.example.com/ossie/v1/mode
 curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search_semantics","arguments":{"query":"revenue"}}}' \
   https://catalog.example.com/ossie/mcp
+# Validate a model before you hand it on (no credentials needed)
+curl -H 'Content-Type: application/yaml' --data-binary @retail.ossie.yaml \
+  'https://catalog.example.com/ossie/v1/validate?report=true'
 ```
 
 **Setup:**

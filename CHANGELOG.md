@@ -23,10 +23,22 @@ All notable changes to this project are documented here. Versions follow
     files are written in the table's sort order.
 - `make e2e-live-load`: data loading through the browser against a real
   AIStor, on a new `uitest_*` table.
+- `POST /ossie/v1/validate` checks an Apache Ossie document (YAML or JSON)
+  with the editor's rules and returns `{valid, specVersion, errors,
+  warnings}` in the shape of the Ossie REST API draft (apache/ossie#573).
+  `?spec=` also returns it converted, `?report=true` adds a portability
+  report. It is public (it reads no data), rate-limited per address and
+  capped by size and concurrency; request errors are RFC 9457 problems.
+- MCP tool `validate_model` returns the same diagnostics.
+- The portability report shows each expression's most portable form and
+  dialects (matching upstream `validate.py --report`), counts, the share
+  of extensions and an A–F grade.
 
 ### Changed
 - "Not found" pages add that AIStor also answers "not found" when your
   policy does not allow reading the object.
+- The MCP endpoint accepts requests up to twice `semantic.maxModelBytes`
+  (at least 1 MiB) and says clearly when a request is too large.
 
 ## [0.4.0] - 2026-12-07
 
