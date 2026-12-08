@@ -78,7 +78,10 @@ All notable changes to this project are documented here. Versions follow
   list the features `variant` and `geo`. Checked on the lab AIStor: tables,
   manifests (geometry bounding boxes) and the files read back exactly with
   DuckDB. PyIceberg 0.12 cannot load tables with geo columns: it expects a
-  quoted CRS, `geometry('srid:4326')`, unlike the spec.
+  quoted CRS, `geometry('srid:4326')`, unlike the spec. Each mapped column
+  says how its values are read and what fails the load; type-inference
+  warnings about the file column (such as mixed JSON types) are hidden
+  while it feeds a variant, geometry or geography column.
 - **Data loading: "Shred variant columns"** (opt-in, off by default;
   docs/DATA_LOADING.md §16; feature `variantShredding`, plan field
   `shredVariants`). The top-level variant columns of a v3 table are written
@@ -91,6 +94,10 @@ All notable changes to this project are documented here. Versions follow
   still stops a partitioned load as rows arrive. Without the option, loads
   now always write unshredded, even if the table sets
   `write.parquet.shred-variants`. The lab AIStor accepts the files.
+  The load result says, per column, which fields were stored as typed
+  columns (read back from the written files' footers), or that the column
+  was not shredded and why; the snapshot summary records
+  `aistor-ui.shred-variants=true`.
 - "Add Parquet files…" adds files with `variant`, `geometry` and
   `geography` columns to v3 tables when they are what an Iceberg v3 writer
   writes: Parquet `VARIANT` groups, unshredded or shredded (checked
@@ -101,6 +108,10 @@ All notable changes to this project are documented here. Versions follow
   files' geospatial statistics) and null and value counts for all three
   types; no geography or variant bounds (docs/DATA_LOADING.md §3.3). A
   table with a partition field on such a column is refused up front.
+  Refusals say what to do next: reproject the data, use a column type
+  such as `geometry(srid:4326)` for WGS 84 files, or use Load data for a
+  file whose variant layout breaks the spec. When the refused files all
+  have the same problems, the dialog lists them once.
 - Files tab: "Show all N files" lists up to 10,000 files of a snapshot
   when there are more than the first 1,000.
 
@@ -149,8 +160,11 @@ All notable changes to this project are documented here. Versions follow
   refuses), are read by the UI server with the signed-in user's
   credentials. Geometry and geography show as WKT and variant as JSON; the
   other values have the same forms as AIStor's preview. The Preview tab
-  says the UI server read the rows, and why. Files without Iceberg field
-  ids are matched by column name when the table has no name mapping.
+  says the UI server read the rows, and why, and how geometry and variant
+  values are shown. When neither AIStor nor the UI server can read the
+  preview, it gives each reason and offers Try again. Files without
+  Iceberg field ids are matched by column name when the table has no name
+  mapping.
 - Tables with `variant` columns are previewed by the UI server as well:
   AIStor's preview shows an empty array in a shredded variant as null.
 - docs/AISTOR_ISSUES.md: three AIStor preview bugs, written up to file
