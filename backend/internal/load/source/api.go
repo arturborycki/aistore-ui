@@ -25,6 +25,10 @@ type Format string
 const (
 	CSV     Format = "csv"
 	Parquet Format = "parquet"
+	// NDJSON is one JSON object per line (Phase 2, §4.3). Nested objects
+	// map to struct, arrays to list, mixed types fall back to string; on v3
+	// tables a JSON value is loaded as string (variant is Phase 3).
+	NDJSON Format = "ndjson"
 )
 
 // CSVOptions are the user's CSV settings (§3.1 step 4, §4.1). Zero values
@@ -56,6 +60,13 @@ type Options struct {
 	// FormatVersion of the target table (1, 2 or 3); decides whether
 	// nanosecond timestamps and `unknown` may be inferred or written.
 	FormatVersion int `json:"formatVersion"`
+	// SkipBadRows (Phase 2): rows with a value that cannot be converted are
+	// left out and reported instead of failing the load, up to
+	// MaxSkippedRows (0 = 1000); one more fails the load as before. Format
+	// errors (broken quoting, invalid UTF-8, a broken Parquet page) still
+	// fail it. The reader then implements SkipReport.
+	SkipBadRows    bool  `json:"skipBadRows,omitempty"`
+	MaxSkippedRows int64 `json:"maxSkippedRows,omitempty"`
 }
 
 // Limits bound what a file may cost before anything is allocated (§8).
@@ -148,6 +159,18 @@ func Infer(ctx context.Context, opts Options, sample []byte, fileSize int64, lim
 	}
 	return nil, fmt.Errorf("%w: unknown format %q", ErrFormat, opts.Format)
 }
+
+// SkipReport is implemented by readers opened with Options.SkipBadRows.
+// Valid after Next returned false.
+type SkipReport interface {
+	// SkippedRows is how many rows were left out.
+	SkippedRows() int64
+	// SkippedSample is up to MaxRowErrors of the reasons, in file order.
+	SkippedSample() []RowError
+}
+
+// DefaultMaxSkippedRows is Options.MaxSkippedRows when it is 0.
+const DefaultMaxSkippedRows = 1000
 
 // ColumnMapping maps one top-level table column to a file column.
 // File == "" means "no file column": the value is null (an error when the

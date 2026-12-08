@@ -17,6 +17,10 @@ import (
 //
 //	POST /api/c/{cluster}/wh/{wh}/ns/{ns}/load/preview   multipart: options (JSON PreviewOptions), sample (bytes)
 //	POST /api/c/{cluster}/wh/{wh}/ns/{ns}/t/{table}/data multipart: plan (JSON Plan), then file (streamed)
+//	POST /api/c/{cluster}/wh/{wh}/ns/{ns}/load/create    multipart: create (JSON Iceberg CreateTableRequest),
+//	                                                      plan (JSON Plan), then file (Phase 2: the table is
+//	                                                      created and loaded in one commit, a staged create;
+//	                                                      nothing exists if the load fails)
 //
 // Errors use the apierr shape. Codes specific to loading:
 //
@@ -42,7 +46,11 @@ import (
 type Capabilities struct {
 	Enabled  bool     `json:"enabled"`
 	MaxBytes int64    `json:"maxBytes"`
-	Formats  []string `json:"formats"` // "csv", "parquet"
+	Formats  []string `json:"formats"` // "csv", "parquet", "ndjson"
+	// Features lists the Phase 2 options this server supports, so the UI
+	// shows only those: "skipBadRows", "replace", "addColumns",
+	// "createAndLoad", "bucketTruncate", "sortOrder".
+	Features []string `json:"features,omitempty"`
 }
 
 // PreviewOptions is the `options` part of a preview request.
@@ -80,6 +88,9 @@ type PreviewResponse struct {
 	// Problems[].column is always the TABLE column name ("" for a problem
 	// with the mapping as a whole).
 	Problems []source.Warning `json:"problems,omitempty"`
+	// ExtraColumns (appends): file columns the table does not have, with
+	// their inferred types, which Plan.AddColumns may add (Phase 2).
+	ExtraColumns []ExtraColumn `json:"extraColumns,omitempty"`
 }
 
 // Plan is the `plan` part of a data request; the `file` part follows it.
@@ -101,6 +112,42 @@ type Plan struct {
 	// the mapping's conversions before reading. Without it only column names
 	// and required columns are checked up front.
 	FileSchema json.RawMessage `json:"fileSchema,omitempty"`
+
+	// --- Phase 2 (all optional; zero values keep Phase 1 behaviour) ---
+
+	// Mode is "append" (default) or "replace": replace commits one overwrite
+	// snapshot that removes every current data and delete file of the table
+	// and adds the new files, so readers see either the old or the new
+	// contents. ConfirmTable must then equal the table name (the same
+	// type-the-name confirmation as a drop).
+	Mode         string `json:"mode,omitempty"`
+	ConfirmTable string `json:"confirmTable,omitempty"`
+	// SkipBadRows / MaxSkippedRows: see source.Options.
+	SkipBadRows    bool  `json:"skipBadRows,omitempty"`
+	MaxSkippedRows int64 `json:"maxSkippedRows,omitempty"`
+	// AddColumns adds file columns that the table does not have, as new
+	// optional top-level columns, in the same commit as the data (one
+	// add-schema + set-current-schema + add-snapshot). They are mapped
+	// from their file column automatically; Mapping lists only existing
+	// table columns.
+	AddColumns []AddColumn `json:"addColumns,omitempty"`
+}
+
+// AddColumn is a new table column filled from a file column.
+type AddColumn struct {
+	File string `json:"file"`
+	Name string `json:"name"`
+	// Type is the Iceberg type JSON (e.g. "long", or a struct/list/map
+	// object), usually PreviewResponse.ExtraColumns[i].Type.
+	Type json.RawMessage `json:"type"`
+	Doc  string          `json:"doc,omitempty"`
+}
+
+// ExtraColumn is a file column the table does not have (PreviewResponse,
+// appends only), with the type inferred for it.
+type ExtraColumn struct {
+	File string          `json:"file"`
+	Type json.RawMessage `json:"type"`
 }
 
 // Result answers a successful load.
@@ -117,6 +164,20 @@ type Result struct {
 	// browser retried after a lost response): nothing was loaded again, and
 	// the numbers come from the earlier snapshot's summary.
 	Replayed bool `json:"replayed,omitempty"`
+
+	// --- Phase 2 ---
+	// SkippedRows / Skipped (a sample, up to 20): rows left out with SkipBadRows.
+	SkippedRows int64             `json:"skippedRows,omitempty"`
+	Skipped     []source.RowError `json:"skipped,omitempty"`
+	// AddedColumns are the names of columns added by Plan.AddColumns.
+	AddedColumns []string `json:"addedColumns,omitempty"`
+	// Replaced is true for Mode "replace"; RemovedRows and RemovedFiles
+	// describe what the overwrite snapshot removed.
+	Replaced     bool  `json:"replaced,omitempty"`
+	RemovedRows  int64 `json:"removedRows,omitempty"`
+	RemovedFiles int   `json:"removedFiles,omitempty"`
+	// Created is true for the create-and-load route.
+	Created bool `json:"created,omitempty"`
 }
 
 // MappingProblemsBody is the `details` of a 422 LoadRejected caused by the
