@@ -5,7 +5,7 @@
  * the mapping step of an append, and the new columns an append may add.
  */
 import type { IcebergType, NestedField, Schema } from '@/lib/iceberg'
-import type { AddColumn, ColumnMapping, ExtraColumn, LoadFormat, LoadWarning } from '@/lib/load'
+import { v3LoadKind, type AddColumn, type ColumnMapping, type ExtraColumn, type GeoEncoding, type LoadFormat, type LoadWarning } from '@/lib/load'
 import { baseType, minFormatVersion, newUid, typeText, validPrimitive, type EField, type EType } from '@/lib/schemaModel'
 
 // ---------------------------------------------------------------- create from a file
@@ -92,9 +92,37 @@ export function mergeInferred(prev: FileSchemaState | null, schema: Schema): Fil
   return { fields, origin, inferred: next.inferred }
 }
 
-/** The plan mapping for a new table: every column reads its file column, columns the user added are null. */
-export function createMapping(fields: EField[], origin: Map<string, string>): ColumnMapping[] {
-  return fields.map((f) => ({ table: f.name.trim(), file: origin.get(f.uid) ?? '' }))
+/** The plan mapping for a new table: every column reads its file column, columns the user added are null. Geometry columns carry their encoding (by field uid). */
+export function createMapping(fields: EField[], origin: Map<string, string>, encodings: Record<string, GeoEncoding> = {}): ColumnMapping[] {
+  return fields.map((f) => withEncoding({ table: f.name.trim(), file: origin.get(f.uid) ?? '' }, f.type.kind === 'primitive' ? f.type.name : undefined, encodings[f.uid]))
+}
+
+/** Adds a geometry encoding to a mapping entry that reads a file column into a geometry or geography column. */
+function withEncoding(m: ColumnMapping, type: IcebergType | undefined, enc: GeoEncoding | undefined): ColumnMapping {
+  const k = v3LoadKind(type)
+  return enc && m.file && (k === 'geometry' || k === 'geography') ? { ...m, encoding: enc } : m
+}
+
+// ---------------------------------------------------------------- v3 types (variant, geometry, geography)
+
+/** Whether the encoding choice applies: text formats, or a Parquet string column (WKB bytes need none). */
+export function needsEncoding(format: LoadFormat, fileType: IcebergType | undefined): boolean {
+  return format !== 'parquet' || fileType === 'string'
+}
+
+/** How values of a file column become values of a variant, geometry or geography column (null for other types). */
+export function v3Hint(type: IcebergType | undefined, format: LoadFormat, fileType?: IcebergType): string | null {
+  const k = v3LoadKind(type)
+  if (!k) return null
+  if (k === 'variant') {
+    if (format === 'ndjson') return 'Each JSON value is stored as a variant value.'
+    if (format === 'parquet') return fileType === 'variant' ? 'Variant values are copied.' : 'Values are read as JSON text.'
+    return 'Values are read as JSON: objects, arrays, numbers, true/false and "quoted" text. Other text fails the row.'
+  }
+  const params = typeof type === 'string' ? /\((.*)\)/.exec(type)?.[1] : undefined
+  const crs = params ? `The column's ${k === 'geography' ? 'CRS and edges' : 'CRS'} (${params}) apply` : `The column's default CRS (OGC:CRS84) applies`
+  if (format === 'parquet' && fileType !== 'string') return `WKB values are checked and copied. ${crs}; values are not reprojected.`
+  return `Stored as WKB. ${crs}; values are not reprojected.`
 }
 
 // ---------------------------------------------------------------- append
@@ -115,8 +143,11 @@ export function initialMapping(tableFields: NestedField[], fileColumns: string[]
   return out
 }
 
-export function toPlanMapping(tableFields: NestedField[], choice: MappingChoice): ColumnMapping[] {
-  return tableFields.map((f) => ({ table: f.name, file: choice[f.name] ?? '' }))
+/** Table column → geometry encoding. */
+export type EncodingChoice = Record<string, GeoEncoding>
+
+export function toPlanMapping(tableFields: NestedField[], choice: MappingChoice, encodings: EncodingChoice = {}): ColumnMapping[] {
+  return tableFields.map((f) => withEncoding({ table: f.name, file: choice[f.name] ?? '' }, f.type, encodings[f.name]))
 }
 
 /** Widenings the load performs without loss (§3.2). */
@@ -171,6 +202,8 @@ export function mappingView(args: {
   proposed?: ColumnMapping[] | null
   problems?: LoadWarning[] | null
   format: LoadFormat
+  /** why the server cannot load a column of this type (variant, geometry, geography), or null */
+  typeProblem?: (t: IcebergType) => string | null
 }): MappingView {
   const { tableSchema, fileSchema, columns, choice, proposed, format } = args
   const fileTypes = new Map((fileSchema?.fields ?? []).map((f) => [f.name, f.type]))
@@ -186,6 +219,8 @@ export function mappingView(args: {
       notes.push({ column: f.name, message: `${f.name} is required, so it needs a file column`, blocking: true })
     }
     const fileType = file ? fileTypes.get(file) : undefined
+    const unsupported = file ? args.typeProblem?.(f.type) : null
+    if (unsupported) notes.push({ column: f.name, message: unsupported, blocking: true })
     if (changed && file && format === 'parquet' && fileType != null) {
       const from = typeLabel(fileType)
       const to = typeLabel(f.type)

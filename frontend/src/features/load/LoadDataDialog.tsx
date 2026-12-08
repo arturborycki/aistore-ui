@@ -14,7 +14,7 @@ import { UnsavedChangesDialog, useUnsavedChanges } from '@/components/ui/unsaved
 import { cn } from '@/lib/cn'
 import { formatNumber } from '@/lib/format'
 import { typeLabel } from '@/lib/iceberg'
-import { canLoad, describeLoadError, formatOfName, hasFeature, newLoadId, type ExtraColumn, type LoadFormat, type LoadPlan, type LoadResult } from '@/lib/load'
+import { canLoad, describeLoadError, formatOfName, hasFeature, loadTypeProblem, newLoadId, unloadableKinds, v3LoadKind, type ExtraColumn, type LoadFormat, type LoadPlan, type LoadResult } from '@/lib/load'
 import { namespaceLabel, type Namespace } from '@/lib/namespace'
 import { qk } from '@/lib/queryKeys'
 import { invalidateCluster } from '@/features/warehouses/WarehouseDialogs'
@@ -25,6 +25,7 @@ import {
   DEFAULT_XLSX,
   DEFAULT_SKIP,
   FilePicker,
+  GeoEncodingSelect,
   LoadFailurePanel,
   LoadProgress,
   LoadResultPanel,
@@ -43,7 +44,20 @@ import {
   type XlsxForm,
   type SkipForm,
 } from './LoadParts'
-import { addChoicesFor, addColumnProblems, initialMapping, mappingView, toAddColumns, toPlanMapping, type AddColumnChoice, type AddColumnChoices, type MappingChoice } from './mapping'
+import {
+  addChoicesFor,
+  addColumnProblems,
+  initialMapping,
+  mappingView,
+  needsEncoding,
+  toAddColumns,
+  toPlanMapping,
+  v3Hint,
+  type AddColumnChoice,
+  type AddColumnChoices,
+  type EncodingChoice,
+  type MappingChoice,
+} from './mapping'
 import { useLoadCapabilities, useLoadPreview, useLoadUpload } from './useLoad'
 
 const selectCls = 'h-7 w-full min-w-40 rounded-[var(--radius-control)] border border-border-control bg-bg px-1.5 font-mono text-[12px]'
@@ -99,6 +113,7 @@ export function LoadDataDialog({
   const [csv, setCsv] = useState<CsvForm>(initialCsv ?? csvFormFor(initialFile?.name))
   const [xlsx, setXlsx] = useState<XlsxForm>(initialXlsx ?? DEFAULT_XLSX)
   const [overrides, setOverrides] = useState<MappingChoice>({})
+  const [encodings, setEncodings] = useState<EncodingChoice>({})
   const [notice, setNotice] = useState<string | null>(null)
   const [skip, setSkip] = useState<SkipForm>(DEFAULT_SKIP)
   const [mode, setMode] = useState<Mode>('append')
@@ -122,8 +137,11 @@ export function LoadDataDialog({
     return base
   }, [tableSchema, columns, data?.mapping, overrides])
   const view = useMemo(
-    () => (tableSchema && format ? mappingView({ tableSchema, fileSchema: data?.schema, columns, choice, proposed: data?.mapping, problems: data?.problems, format }) : null),
-    [tableSchema, data, columns, choice, format],
+    () =>
+      tableSchema && format
+        ? mappingView({ tableSchema, fileSchema: data?.schema, columns, choice, proposed: data?.mapping, problems: data?.problems, format, typeProblem: (t) => loadTypeProblem(caps, t, formatVersion) })
+        : null,
+    [tableSchema, data, columns, choice, format, caps, formatVersion],
   )
 
   // New columns: file columns the table does not have and no table column reads.
@@ -158,7 +176,7 @@ export function LoadDataDialog({
       csv: format === 'csv' ? toCsvOptions(csv) : {},
       ...(format === 'xlsx' ? { xlsx: toXlsxOptions(xlsx) } : {}),
       schemaId: data?.schemaId ?? tableSchema['schema-id'],
-      mapping: toPlanMapping(tableSchema.fields, choice),
+      mapping: toPlanMapping(tableSchema.fields, choice, encodings),
       loadId: newLoadId(),
       fileSize: file.size,
       fileSchema: data?.schema,
@@ -219,6 +237,7 @@ export function LoadDataDialog({
                   setFile(f)
                   setFormat(fmt)
                   setOverrides({})
+                  setEncodings({})
                   setAddEdits({})
                   setNotice(null)
                   if (f) setCsv(csvFormFor(f.name))
@@ -276,8 +295,11 @@ export function LoadDataDialog({
                     <MappingTable
                       view={view}
                       columns={columns}
+                      format={format}
                       fileTypes={new Map((data.schema?.fields ?? []).map((f) => [f.name, typeLabel(f.type)]))}
+                      encodings={encodings}
                       onChange={(col, file) => setOverrides((o) => ({ ...o, [col]: file }))}
+                      onEncoding={(col, enc) => setEncodings((e) => ({ ...e, [col]: enc }))}
                     />
                   )}
                   {view && <WarningList items={view.general} label="Problems" />}
@@ -287,6 +309,7 @@ export function LoadDataDialog({
                       choices={addChoices}
                       problems={addProblems}
                       formatVersion={formatVersion}
+                      exclude={unloadableKinds(caps)}
                       onChange={(file, c) => setAddEdits((e) => ({ ...e, [file]: c }))}
                     />
                   )}
@@ -398,12 +421,14 @@ function NewColumnsTable({
   choices,
   problems,
   formatVersion,
+  exclude,
   onChange,
 }: {
   extras: ExtraColumn[]
   choices: AddColumnChoices
   problems: Map<string, string>
   formatVersion: number
+  exclude: string[]
   onChange: (file: string, c: AddColumnChoice) => void
 }) {
   const id = useId()
@@ -457,6 +482,7 @@ function NewColumnsTable({
                         label={`Type of new column ${x.file}`}
                         value={{ kind: 'primitive', name: c.type }}
                         formatVersion={formatVersion}
+                        exclude={exclude}
                         nested={false}
                         onChange={(t) => t.kind === 'primitive' && onChange(x.file, { ...c, type: t.name })}
                       />
@@ -480,13 +506,19 @@ function NewColumnsTable({
 function MappingTable({
   view,
   columns,
+  format,
   fileTypes,
+  encodings,
   onChange,
+  onEncoding,
 }: {
   view: NonNullable<ReturnType<typeof mappingView>>
   columns: string[]
+  format: LoadFormat
   fileTypes: Map<string, string>
+  encodings: EncodingChoice
   onChange: (tableColumn: string, fileColumn: string) => void
+  onEncoding: (tableColumn: string, enc: EncodingChoice[string]) => void
 }) {
   return (
     <div className="overflow-x-auto rounded-[var(--radius-card)] border border-border">
@@ -523,8 +555,12 @@ function MappingTable({
                         </option>
                       ))}
                     </select>
+                    {r.file && (v3LoadKind(r.type) === 'geometry' || v3LoadKind(r.type) === 'geography') && needsEncoding(format, r.fileType) && (
+                      <GeoEncodingSelect label={`Geometry encoding for ${r.column}`} value={encodings[r.column] ?? ''} onChange={(v) => onEncoding(r.column, v)} />
+                    )}
                     {r.changed && <Badge tone="accent">changed</Badge>}
                   </div>
+                  {r.file && v3Hint(r.type, format, r.fileType) && <p className="text-[12px] text-subtle">{v3Hint(r.type, format, r.fileType)}</p>}
                   {r.notes.map((n, i) => (
                     <p key={i} className={cn('text-[12px]', n.blocking ? 'text-danger' : 'text-warning')}>
                       {n.blocking && <span className="sr-only">Blocking: </span>}

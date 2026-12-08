@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { Schema } from '@/lib/iceberg'
 import { typeText } from '@/lib/schemaModel'
-import { addChoicesFor, addColumnProblems, createMapping, initialMapping, mappingView, mergeInferred, schemaFromInferred, toAddColumns, toPlanMapping } from './mapping'
+import { loadTypeProblem, unloadableKinds, v3LoadKind, type LoadCapabilities } from '@/lib/load'
+import { addChoicesFor, addColumnProblems, createMapping, initialMapping, mappingView, mergeInferred, needsEncoding, schemaFromInferred, toAddColumns, toPlanMapping, v3Hint } from './mapping'
 
 const schema = (fields: [string, string, boolean?][], id = 0): Schema => ({
   type: 'struct',
@@ -188,5 +189,72 @@ describe('new columns of an append', () => {
       { file: 'channel', name: 'sales_channel', type: 'string' },
       { file: 'tags', name: 'tags', type: tags },
     ])
+  })
+})
+
+describe('variant, geometry and geography columns (Phase 3)', () => {
+  const caps = (features: string[]): LoadCapabilities => ({ enabled: true, maxBytes: 1, formats: ['csv'], features })
+  const table = schema([
+    ['id', 'long', true],
+    ['doc', 'variant'],
+    ['shape', 'geometry(srid:3857)'],
+    ['route', 'geography(srid:4326, karney)'],
+  ])
+
+  it('knows the kinds and what the server can load', () => {
+    expect(['variant', 'geometry', 'geometry(srid:4326)', 'geography(OGC:CRS84, karney)', 'string', 'geometryx'].map((t) => v3LoadKind(t))).toEqual(['variant', 'geometry', 'geometry', 'geography', null, null])
+    expect(v3LoadKind({ type: 'list', 'element-id': 1, element: 'variant', 'element-required': false })).toBeNull()
+    const all = caps(['variant', 'geo'])
+    expect(loadTypeProblem(all, 'geometry', 3)).toBeNull()
+    expect(loadTypeProblem(all, 'variant', 2)).toMatch(/format version 3/)
+    expect(loadTypeProblem(caps(['variant']), 'geography(srid:4326, karney)', 3)).toMatch(/cannot load geography/)
+    expect(loadTypeProblem(caps([]), 'long', 2)).toBeNull()
+    expect(unloadableKinds(caps(['geo']))).toEqual(['variant'])
+    expect(unloadableKinds(caps(['variant']))).toEqual(['geometry', 'geography'])
+    expect(unloadableKinds(all)).toEqual([])
+  })
+
+  it('sends the geometry encoding of mapped geometry columns only', () => {
+    const choice = { id: 'id', doc: 'doc', shape: 'wkt_col', route: '' }
+    expect(toPlanMapping(table.fields, choice, { shape: 'wkt', route: 'geojson', doc: 'wkb' })).toEqual([
+      { table: 'id', file: 'id' },
+      { table: 'doc', file: 'doc' },
+      { table: 'shape', file: 'wkt_col', encoding: 'wkt' },
+      { table: 'route', file: '' },
+    ])
+    // Detect (empty) is the default: no field.
+    expect(toPlanMapping(table.fields, choice, { shape: '' })[2]).toEqual({ table: 'shape', file: 'wkt_col' })
+
+    const s = schemaFromInferred(schema([['geom', 'string'], ['doc', 'string']]))
+    s.fields[0].type = { kind: 'primitive', name: 'geometry' }
+    s.fields[1].type = { kind: 'primitive', name: 'variant' }
+    expect(createMapping(s.fields, s.origin, { [s.fields[0].uid]: 'wkb', [s.fields[1].uid]: 'wkt' })).toEqual([
+      { table: 'geom', file: 'geom', encoding: 'wkb' },
+      { table: 'doc', file: 'doc' },
+    ])
+  })
+
+  it('blocks columns the server cannot load, only when a file column feeds them', () => {
+    const args = { tableSchema: table, columns: ['id', 'doc', 'shape'], proposed: null, problems: [], format: 'csv' as const }
+    const typeProblem = (t: Parameters<typeof loadTypeProblem>[1]) => loadTypeProblem(caps(['variant']), t, 3)
+    const v = mappingView({ ...args, choice: { id: 'id', doc: 'doc', shape: 'shape', route: '' }, typeProblem })
+    expect(v.blocking).toBe(true)
+    expect(v.rows.find((r) => r.column === 'shape')!.notes).toEqual([{ column: 'shape', message: 'This server cannot load geometry columns', blocking: true }])
+    expect(v.rows.find((r) => r.column === 'doc')!.notes).toEqual([])
+    // Left null: nothing to load, so no problem.
+    expect(mappingView({ ...args, choice: { id: 'id', doc: 'doc', shape: '', route: '' }, typeProblem }).blocking).toBe(false)
+  })
+
+  it('explains how values are read', () => {
+    expect(v3Hint('variant', 'csv')).toMatch(/read as JSON/)
+    expect(v3Hint('variant', 'ndjson')).toMatch(/Each JSON value/)
+    expect(v3Hint('variant', 'parquet', 'variant')).toMatch(/copied/)
+    expect(v3Hint('geometry(srid:3857)', 'csv')).toMatch(/CRS \(srid:3857\) apply/)
+    expect(v3Hint('geography(srid:4326, karney)', 'xlsx')).toMatch(/CRS and edges \(srid:4326, karney\)/)
+    expect(v3Hint('geometry', 'parquet', 'geometry')).toMatch(/WKB values are checked and copied.*OGC:CRS84/)
+    expect(v3Hint('long', 'csv')).toBeNull()
+    expect(needsEncoding('csv', 'long')).toBe(true)
+    expect(needsEncoding('parquet', 'binary')).toBe(false)
+    expect(needsEncoding('parquet', 'string')).toBe(true)
   })
 })

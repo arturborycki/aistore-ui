@@ -405,3 +405,96 @@ test.describe('load data, Phase 3', () => {
     }
   })
 })
+
+// Variant and geometry columns (features "variant" and "geo"): a v3 table
+// created from a CSV file whose JSON and WKT columns the user retypes, then
+// an NDJSON append with GeoJSON objects, and a file with bad JSON and WKT.
+
+const PLACES = 'e2e_load_places'
+
+test.describe('load data, Phase 3: variant and geometry', () => {
+  let left = false
+
+  test('create a v3 table with variant and geometry columns from a CSV file', async ({ page }) => {
+    const check = watchConsole(page)
+    await login(page, 'alice', 'alice-password')
+    await page.goto(`${MARKETING}/new-table?source=file`)
+    await page.getByLabel('File to load').setInputFiles(fixture('places.csv'))
+    await expect(page.getByLabel('Column name')).toHaveCount(4)
+    // Inference never picks these types: the JSON and WKT columns are text.
+    await expect(page.getByLabel('Type of attributes', { exact: true })).toHaveValue('string')
+    await expect(page.getByLabel('Type of location', { exact: true })).toHaveValue('string')
+
+    await page.getByLabel('Iceberg format version').selectOption('3')
+    await page.getByLabel('Type of attributes', { exact: true }).selectOption('variant')
+    await page.getByLabel('Type of location', { exact: true }).selectOption('geometry')
+    await page.getByLabel('Type of location CRS').fill('srid:4326')
+    const v3 = page.getByRole('group', { name: 'Variant and geometry columns' })
+    await expect(v3.getByText(/read as JSON/)).toBeVisible()
+    await expect(v3.getByText(/CRS \(srid:4326\) apply/)).toBeVisible()
+    await v3.getByLabel('Geometry encoding for location').selectOption('wkt')
+
+    await page.getByLabel('Table name').fill(PLACES)
+    left = true
+    await shot(page, '48-create-variant-geometry')
+    await page.getByRole('button', { name: 'Create and load' }).click()
+    await expect(page).toHaveURL(new RegExp(`/t/${PLACES}\\?tab=preview$`))
+    await toast(page, /3 rows · 1 data file · snapshot \d+/)
+    await expect(await recordCount(page, PLACES)).toHaveText('3')
+
+    await page.goto(`${MARKETING}/t/${PLACES}?tab=schema`)
+    const schema = page.getByRole('treegrid', { name: 'Schema' })
+    await expect(schema.getByText('variant', { exact: true })).toBeVisible()
+    await expect(schema.getByText('geometry(srid:4326)')).toBeVisible()
+    check()
+  })
+
+  test('append NDJSON with GeoJSON geometries and nested values', async ({ page }) => {
+    const check = watchConsole(page)
+    await login(page, 'alice', 'alice-password')
+    const dialog = await openLoadDialog(page, PLACES)
+    await dialog.getByLabel('File to load').setInputFiles(fixture('places-more.ndjson'))
+    await expect(dialog.getByLabel('File column for location')).toHaveValue('location')
+    await expect(dialog.getByText('Each JSON value is stored as a variant value.')).toBeVisible()
+    // Detect reads GeoJSON objects (and WKT or hex WKB strings).
+    await expect(dialog.getByLabel('Geometry encoding for location')).toHaveValue('')
+    await shot(page, '49-append-geojson')
+    await dialog.getByRole('button', { name: 'Load', exact: true }).click()
+    await toast(page, /2 rows/)
+    await expect(dialog).toBeHidden()
+    await expect(await recordCount(page, PLACES)).toHaveText('5')
+    check()
+  })
+
+  test('bad JSON and WKT are rejected with line and column', async ({ page }) => {
+    const check = watchConsole(page)
+    await login(page, 'alice', 'alice-password')
+    const dialog = await openLoadDialog(page, PLACES)
+    await dialog.getByLabel('File to load').setInputFiles(fixture('places-bad.csv'))
+    await expect(dialog.getByLabel('File column for location')).toHaveValue('location')
+    await dialog.getByRole('button', { name: 'Load', exact: true }).click()
+    const rejected = dialog.getByRole('table', { name: 'Rejected rows' })
+    await expect(rejected.getByRole('cell', { name: 'attributes' })).toBeVisible()
+    await expect(rejected.getByRole('cell', { name: 'location' })).toBeVisible()
+    await expect(rejected.getByText(/is not valid JSON/)).toBeVisible()
+    await expect(rejected.getByText(/is not valid WKT/)).toBeVisible()
+    await dialog.getByRole('button', { name: 'Close' }).last().click()
+    await expect(await recordCount(page, PLACES)).toHaveText('5')
+    check()
+  })
+
+  test('clean up', async ({ page }) => {
+    await dropTable(page, PLACES)
+    left = false
+  })
+
+  test.afterAll(async ({ browser }) => {
+    if (!left) return
+    const page = await browser.newPage()
+    try {
+      await dropTable(page, PLACES)
+    } finally {
+      await page.close()
+    }
+  })
+})

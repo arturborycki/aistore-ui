@@ -1,0 +1,3 @@
+place_id,name,attributes,location
+6,Nowhere,{oops},POINT (1 2)
+7,Somewhere,"{}",POINT (1

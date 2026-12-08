@@ -12,9 +12,11 @@ import (
 	"github.com/apache/iceberg-go/table"
 )
 
-// targetArrowSchema is the Arrow schema iceberg-go expects for appends.
-func targetArrowSchema(target *iceberg.Schema) (*arrow.Schema, error) {
-	sc, err := table.SchemaToArrowSchema(target, nil, true, false)
+// targetArrowSchema is the Arrow schema iceberg-go expects for appends
+// (table.SchemaToArrowSchema(target, nil, true, false), with the table's
+// properties for projjson CRS references).
+func targetArrowSchema(target *iceberg.Schema, props map[string]string) (*arrow.Schema, error) {
+	sc, err := table.SchemaToArrowSchemaWithOptions(target, table.ArrowSchemaOptions{IncludeFieldIDs: true, TableProperties: props})
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrMapping, err)
 	}
@@ -28,6 +30,7 @@ type csvPlan struct {
 	conv     textConv
 	required bool
 	isString bool
+	typ      string // the table column's type, for messages
 }
 
 // csvReader streams CSV rows as record batches of the target schema.
@@ -58,7 +61,7 @@ func openCSV(ctx context.Context, opts Options, in Input, target *iceberg.Schema
 	if err != nil {
 		return nil, err
 	}
-	outSchema, err := targetArrowSchema(target)
+	outSchema, err := targetArrowSchema(target, opts.TableProperties)
 	if err != nil {
 		return nil, err
 	}
@@ -103,17 +106,20 @@ func openCSV(ctx context.Context, opts Options, in Input, target *iceberg.Schema
 		idx[n] = i
 	}
 	srcOf := map[string]string{}
+	encOf := map[string]string{}
 	for _, m := range mapping {
 		srcOf[m.Table] = m.File
+		encOf[m.Table] = m.Encoding
 	}
 	for _, f := range target.Fields() {
 		p := csvPlan{name: f.Name, src: -1, required: f.Required}
 		if i, ok := idx[srcOf[f.Name]]; ok && srcOf[f.Name] != "" {
 			p.src, p.srcName = i, names[i]
-			if p.conv, err = textConverter(f.Type, &r.cfg); err != nil {
+			if p.conv, err = textConverterEnc(f.Type, &r.cfg, encOf[f.Name]); err != nil {
 				return nil, err
 			}
 			_, p.isString = f.Type.(iceberg.StringType)
+			p.typ = f.Type.String()
 		}
 		r.plans = append(r.plans, p)
 	}
@@ -181,7 +187,7 @@ func (r *csvReader) convertRecord() int {
 		if v == "" && !p.isString {
 			// No null marker matched (or none are set): an empty field
 			// in a non-string column is not a value.
-			r.sink.add(RowError{Line: line, Row: r.row, Column: p.srcName, Message: "empty value is not a " + r.schema.Field(i).Type.String() + " (and not a null marker)"})
+			r.sink.add(RowError{Line: line, Row: r.row, Column: p.srcName, Message: "empty value is not a " + p.typ + " (and not a null marker)"})
 			b.AppendNull()
 			continue
 		}

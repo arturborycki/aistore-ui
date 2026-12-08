@@ -51,7 +51,8 @@ func loadable(t iceberg.Type) bool {
 	case iceberg.BooleanType, iceberg.Int32Type, iceberg.Int64Type, iceberg.Float32Type, iceberg.Float64Type,
 		iceberg.DecimalType, iceberg.DateType, iceberg.TimeType, iceberg.TimestampType, iceberg.TimestampTzType,
 		iceberg.TimestampNsType, iceberg.TimestampTzNsType, iceberg.StringType, iceberg.UUIDType,
-		iceberg.BinaryType, iceberg.FixedType, iceberg.UnknownType:
+		iceberg.BinaryType, iceberg.FixedType, iceberg.UnknownType,
+		iceberg.VariantType, iceberg.GeometryType, iceberg.GeographyType:
 		return true
 	case *iceberg.StructType:
 		for _, f := range t.FieldList {
@@ -79,6 +80,16 @@ func convertible(from, to iceberg.Type) conversion {
 	}
 	if from.Equals(to) && !isNested(to) {
 		return okConv
+	}
+	switch to.(type) {
+	case iceberg.VariantType:
+		return toVariant(from)
+	case iceberg.GeometryType, iceberg.GeographyType:
+		return toGeo(from, to)
+	}
+	switch from.(type) {
+	case iceberg.VariantType, iceberg.GeometryType, iceberg.GeographyType:
+		return noConv("%s values cannot be loaded into a %s column", from, to)
 	}
 	switch f := from.(type) {
 	case *iceberg.StructType, *iceberg.ListType, *iceberg.MapType:
@@ -194,6 +205,57 @@ func convertible(from, to iceberg.Type) conversion {
 	return noConv("%s values cannot be loaded into a %s column", from, to)
 }
 
+// Notes for the text conversions into v3 types.
+const (
+	jsonTextNote = "text is read as JSON; values that are not valid JSON fail the load (text values must be quoted, e.g. \"abc\")"
+	geoTextNote  = "text is read as WKT, hexadecimal WKB or GeoJSON; values that do not parse fail the load"
+)
+
+// toVariant classifies loading a column of type from into a variant column:
+// a variant column, or JSON text.
+func toVariant(from iceberg.Type) conversion {
+	switch from.(type) {
+	case iceberg.VariantType:
+		return okConv
+	case iceberg.StringType, iceberg.UnknownType:
+		return lossy(jsonTextNote)
+	}
+	return noConv("%s values cannot be loaded into a variant column; only variant columns and JSON text can", from)
+}
+
+// toGeo classifies loading a column of type from into a geometry or
+// geography column: the same type with the same parameters, WKB bytes, or
+// text.
+func toGeo(from, to iceberg.Type) conversion {
+	switch from.(type) {
+	case iceberg.GeometryType, iceberg.GeographyType:
+		if fmt.Sprintf("%T", from) != fmt.Sprintf("%T", to) {
+			return noConv("%s values cannot be loaded into a %s column (Iceberg keeps geometry and geography apart)", from, to)
+		}
+		return noConv("the file's %s differs from the column's %s; values are not reprojected", from, to)
+	case iceberg.BinaryType:
+		return lossy("bytes are read as WKB; values that are not WKB fail the load")
+	case iceberg.StringType, iceberg.UnknownType:
+		return lossy(geoTextNote)
+	}
+	return noConv("%s values cannot be loaded into a %s column; only WKB bytes and WKT, hex WKB or GeoJSON text can", from, to)
+}
+
+// textConvertible is convertible for CSV and Excel input, whose values are
+// text whatever type the preview inferred: a variant column reads them as
+// JSON (a number or true is JSON already), a geometry column as WKT, hex
+// WKB or GeoJSON.
+func textConvertible(from, to iceberg.Type) conversion {
+	switch to.(type) {
+	case iceberg.VariantType, iceberg.GeometryType, iceberg.GeographyType:
+		if isNested(from) {
+			break
+		}
+		return convertible(iceberg.PrimitiveTypes.String, to)
+	}
+	return convertible(from, to)
+}
+
 func fromDecimal(f iceberg.DecimalType, to iceberg.Type) conversion {
 	switch t := to.(type) {
 	case iceberg.DecimalType:
@@ -300,6 +362,22 @@ func jsonConvertible(from, to iceberg.Type) conversion {
 	if _, ok := to.(iceberg.StringType); ok && isNested(from) {
 		return lossy("objects and arrays are loaded as JSON text")
 	}
+	switch to.(type) {
+	case iceberg.VariantType:
+		// Every JSON value is a variant value (strings stay strings).
+		return okConv
+	case iceberg.GeometryType, iceberg.GeographyType:
+		switch from.(type) {
+		case iceberg.GeometryType, iceberg.GeographyType:
+			// No preview schema: the table's own types stand for the file's.
+			return convertible(from, to)
+		case *iceberg.StructType:
+			return lossy("objects are read as GeoJSON geometries; ones that are not fail the load")
+		case iceberg.StringType, iceberg.UnknownType:
+			return lossy("text is read as WKT or hexadecimal WKB; values that do not parse fail the load")
+		}
+		return noConv("%s values cannot be loaded into a %s column; only WKT or hex WKB text and GeoJSON objects can", from, to)
+	}
 	return convertible(from, to)
 }
 
@@ -344,6 +422,19 @@ func checkMappingWith(target, fileTypes *iceberg.Schema, fileColumns []string, m
 		if m.File != "" && len(known) > 0 && !known[m.File] {
 			block(m.Table, "the file has no column `%s`", m.File)
 			continue
+		}
+		if m.Encoding != "" {
+			f, _ := target.FindFieldByName(m.Table)
+			switch f.Type.(type) {
+			case iceberg.GeometryType, iceberg.GeographyType:
+				if !ValidGeoEncoding(m.Encoding) {
+					block(m.Table, "column `%s`: unknown geometry encoding %q (use wkt, wkb or geojson)", m.Table, m.Encoding)
+					continue
+				}
+			default:
+				block(m.Table, "column `%s`: an encoding applies to geometry and geography columns only", m.Table)
+				continue
+			}
 		}
 		byTable[m.Table] = m.File
 		if m.File != "" {
