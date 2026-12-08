@@ -923,7 +923,7 @@ func (j *job) run(ctx context.Context, body io.Reader) (*Result, error) {
 	if plan.SkipBadRows {
 		j.param("skipBadRows", "true")
 	}
-	if plan.ShredVariants && fv >= 3 && hasTopLevelVariant(sc) {
+	if plan.ShredVariants && fv >= 3 && mapsTopLevelVariant(sc, plan.Mapping) {
 		j.shredVariants = true
 		j.param("shredVariants", "true")
 	}

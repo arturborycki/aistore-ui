@@ -350,8 +350,8 @@ export function ShredVariantsOption({ value, onChange, disabled }: { value: bool
         <label htmlFor={`${id}-c`}>Shred variant columns</label>
       </div>
       <p id={`${id}-h`} className="text-[11.5px] text-subtle">
-        Object fields that most values share with one type are also stored as typed Parquet columns, so engines can skip data by them. Each data file gets its own layout from its first 1,000 rows. Values read back
-        the same; check that your query engines read shredded variants before turning this on.
+        Object fields found in at least 10% of the sampled values, always with one type, are also stored as typed Parquet columns, so engines can skip data by them. Each data file gets its own layout from its first
+        1,000 rows. Values read back the same; check that your query engines read shredded variants before turning this on.
       </p>
     </div>
   )

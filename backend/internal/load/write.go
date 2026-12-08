@@ -67,7 +67,18 @@ func (j *job) writeData(ctx context.Context, cancelWrite context.CancelFunc, tbl
 	}
 
 	if j.shredVariants {
-		st, err := shreddingTable(writeTbl, j.io, j.cat)
+		// Keep load.maxPartitions enforced as rows arrive (partitionCounter):
+		// count partitions here, or, when the counter cannot compute this
+		// spec's partitions, infer from one row so every file opens at once.
+		rows := shredInferenceRows
+		if limit := j.h.Config.MaxPartitions; limit > 0 && !writeTbl.Spec().IsUnpartitioned() {
+			if pc, err := newPartitionCounter(writeTbl.Spec(), writeTbl.Schema(), rdr.Schema(), limit); err != nil {
+				rows = 1
+			} else {
+				batches = countPartitions(pc, batches, j.io.markTooManyPartitions)
+			}
+		}
+		st, err := shreddingTable(writeTbl, j.io, j.cat, rows)
 		if err != nil {
 			return nil, fmt.Errorf("preparing the shredded write: %w", err)
 		}
@@ -185,27 +196,29 @@ func retainedBatches(rdr array.RecordReader, rowsRead *atomic.Int64) func(yield 
 }
 
 // shredInferenceRows is how many rows of each data file iceberg-go buffers
-// to infer the file's shredding layout (its default is 100).
+// to infer the file's shredding layout (its default is 100). A file is
+// created only once its buffer is full or the input ends (see
+// partitionCounter).
 const shredInferenceRows = 1000
 
 // shreddingTable is tbl with iceberg-go's variant shredding turned on, in
 // memory only (like writeProps, never committed): each data file's
 // top-level variant columns get a layout inferred from the file's first
-// shredInferenceRows rows (table/internal AnalyzeVariantShredding: object
+// inferenceRows rows (table/internal AnalyzeVariantShredding: object
 // fields present in at least 10% of the sampled values with one type
 // family, nested objects and arrays included, at most 300 fields per object
 // and 50 levels). Values that do not fit stay in the residual `value`, as
 // parquet-format VariantShredding.md requires. iceberg-go v0.8.0 takes no
 // caller-supplied layout: shredded arrays given to WriteRecords are
 // unshredded by its projection, so the table property is the only way in.
-func shreddingTable(tbl *table.Table, fsys icebergio.IO, cat table.CatalogIO) (*table.Table, error) {
+func shreddingTable(tbl *table.Table, fsys icebergio.IO, cat table.CatalogIO, inferenceRows int) (*table.Table, error) {
 	b, err := table.MetadataBuilderFromBase(tbl.Metadata(), tbl.MetadataLocation())
 	if err != nil {
 		return nil, err
 	}
 	if err := b.SetProperties(iceberg.Properties{
 		table.ParquetShredVariantsKey:     "true",
-		table.ParquetVariantBufferSizeKey: strconv.Itoa(shredInferenceRows),
+		table.ParquetVariantBufferSizeKey: strconv.Itoa(inferenceRows),
 	}); err != nil {
 		return nil, err
 	}
@@ -216,12 +229,19 @@ func shreddingTable(tbl *table.Table, fsys icebergio.IO, cat table.CatalogIO) (*
 	return table.New(tbl.Identifier(), meta, tbl.MetadataLocation(), func(context.Context) (icebergio.IO, error) { return fsys, nil }, cat), nil
 }
 
-// hasTopLevelVariant reports whether sc has a top-level variant column
-// (iceberg-go shreds only those; a variant inside a struct, list or map is
-// written unshredded).
-func hasTopLevelVariant(sc *iceberg.Schema) bool {
+// mapsTopLevelVariant reports whether the mapping (added columns included)
+// feeds a top-level variant column of sc from a file column, as the UI's
+// loadsVariant does. iceberg-go shreds only top-level variant columns; a
+// variant inside a struct, list or map is written unshredded.
+func mapsTopLevelVariant(sc *iceberg.Schema, mapping []source.ColumnMapping) bool {
+	variants := map[string]bool{}
 	for _, f := range sc.Fields() {
 		if _, ok := f.Type.(iceberg.VariantType); ok {
+			variants[f.Name] = true
+		}
+	}
+	for _, m := range mapping {
+		if m.File != "" && variants[m.Table] {
 			return true
 		}
 	}

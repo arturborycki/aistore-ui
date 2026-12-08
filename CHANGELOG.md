@@ -82,14 +82,15 @@ All notable changes to this project are documented here. Versions follow
 - **Data loading: "Shred variant columns"** (opt-in, off by default;
   docs/DATA_LOADING.md §16; feature `variantShredding`, plan field
   `shredVariants`). The top-level variant columns of a v3 table are written
-  shredded: object fields that the sampled values share with one type are
-  also stored as typed Parquet columns, so engines can skip data by them.
-  Each data file gets its own layout, inferred by iceberg-go from its first
-  1,000 rows. Values read back the same (tested against unshredded loads
-  with iceberg-go and DuckDB 2.0), and iceberg-go writes the spec's variant
-  bounds for the typed fields. Without the option, loads now always write
-  unshredded, even if the table sets `write.parquet.shred-variants`. Not yet
-  checked with AIStor's own engine.
+  shredded: object fields found in at least 10% of a file's sampled values,
+  always with one type, are also stored as typed Parquet columns, so engines
+  can skip data by them. Each data file gets its own layout, inferred by
+  iceberg-go from its first 1,000 rows. Values read back the same (tested
+  against unshredded loads with iceberg-go and DuckDB 2.0), and iceberg-go
+  writes the spec's variant bounds for the typed fields. `load.maxPartitions`
+  still stops a partitioned load as rows arrive. Without the option, loads
+  now always write unshredded, even if the table sets
+  `write.parquet.shred-variants`. The lab AIStor accepts the files.
 - Files tab: "Show all N files" lists up to 10,000 files of a snapshot
   when there are more than the first 1,000.
 
