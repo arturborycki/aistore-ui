@@ -56,8 +56,17 @@ _Last updated: 2026-12-07._
   - The `uitest-loader` policy also has browse actions and read access to
     `aistor-semantics/uitest_import/` (AIStor answers 404 for namespaces
     without `GetNamespace`).
-  - In progress: loading `variant`/`geometry`/`geography` columns; scale
-    work (virtualized lists, paged `listAll*`).
+  - #77: loading `variant`/`geometry`/`geography` columns (checked on the
+    lab; DuckDB 2.0 reads them back; PyIceberg 0.12 cannot parse the
+    spec's unquoted `geometry(srid:4326)`).
+  - #78: large catalogs and tables: explorer pages of 200, windowed lists
+    (`@tanstack/react-virtual`), capped full listings. AIStor's page tokens
+    checked on the lab.
+  - #79: **AIStor's `PreviewTable` crashes the AIStor server on a table
+    with a geometry column** (connection closed, process restarts). The BFF
+    refuses such previews (route `Guard`, `catalog/preview_guard.go`) and
+    the Preview tab explains. Worth reporting to MinIO. Live e2e
+    (`make e2e-live-load`) now covers variant/geometry and Excel, 6/6.
 
 - **2026-12-05: v0.3.1** (#55, #56, #44, #51–#53, #58; #59 pins the TrueNAS
   YAML app).
@@ -176,13 +185,14 @@ _Last updated: 2026-12-07._
 1. **The user upgrades the TrueNAS app to 0.4.0** (they run 0.3.0 since
    2026-12-04). Then try a v3 table with the new types, the namespace
    upgrade, and "Run now" on the user's AIStor.
-2. **Data loading follow-ups:** Phases 1–3 are done (off by default).
-   Remaining: `variant`/`geometry`/`geography` (in progress), a live check
-   of those on AIStor. Watch iceberg-go for a first_row_id setter to drop
-   the reflection in `assignRowIDs`.
-3. **Next release (v0.5.0)** when the batch is complete and the user says
-   so: loading Phases 2–3, Ossie validate, branches and metadata cleanup,
-   statistics, scale work.
+2. **Data loading follow-ups:** Phases 1–3 are done, v3 types included
+   (off by default). Open: Add Parquet files refuses v3-type columns;
+   variant shredding; a BFF-side preview for geo tables (AIStor's crashes).
+   Watch iceberg-go for a first_row_id setter to drop the reflection in
+   `assignRowIDs`.
+3. **Next release (v0.5.0): the batch is complete** (#70–#79); cut it when
+   the user says so: loading Phases 2–3 with v3 types, Ossie validate,
+   branches and metadata cleanup, statistics, scale work, the preview guard.
 4. **Watch for the Renovate PR on truenas/apps** bumping
    `iceberg-catalog-ui` to 0.3.x, then refresh `deploy/truenas-catalog/`.
    Optional: our own PR adding a serving toggle to the catalog form.
