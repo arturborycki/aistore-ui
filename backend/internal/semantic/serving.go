@@ -389,6 +389,18 @@ var mcpTools = []map[string]any{
 		}},
 		"annotations": map[string]any{"readOnlyHint": true, "openWorldHint": false},
 	},
+	{
+		"name":        "validate_model",
+		"title":       "Validate a semantic model",
+		"description": "Validates an Apache Ossie semantic model document without storing it, with the checks of the AIStor catalog editor: the JSON Schema of the version it declares, then names, references, keys and metric expressions. Returns {valid, specVersion, errors, warnings}, each finding with path, pointer, code, severity and message. With spec, a valid document is also returned converted to that version (as a second text block); with report, a portability report says which expressions are portable (OSSIE_SQL_2026 sql) and which only exist in vendor dialects.",
+		"inputSchema": map[string]any{"type": "object", "required": []string{"document"}, "properties": map[string]any{
+			"document": map[string]any{"type": "string", "description": "The Ossie document, as YAML or JSON text."},
+			"format":   map[string]any{"type": "string", "enum": []string{"yaml", "json"}, "default": "yaml", "description": "The document's format (yaml also reads JSON; json is checked as strict JSON), and the format of the converted document."},
+			"spec":     map[string]any{"type": "string", "enum": SupportedVersions, "description": "Also return the document converted to this Ossie spec version, if it is valid."},
+			"report":   map[string]any{"type": "boolean", "default": false, "description": "Add a portability report: per expression its most portable form and dialects, counts, and a grade."},
+		}},
+		"annotations": map[string]any{"readOnlyHint": true, "idempotentHint": true, "openWorldHint": false},
+	},
 }
 
 // HandleMCP serves the Model Context Protocol (Streamable HTTP transport,
@@ -400,9 +412,15 @@ func (a *API) HandleMCP(serverVersion string) http.HandlerFunc {
 			apierr.Write(w, http.StatusMethodNotAllowed, "MethodNotAllowed", "this MCP endpoint only accepts POST (no server-sent event stream)")
 			return
 		}
-		raw, err := io.ReadAll(io.LimitReader(req.Body, 1<<20))
+		// Room for a model document (validate_model), escaped in JSON.
+		limit := max(1<<20, 2*a.limits().MaxBytes+4096)
+		raw, err := io.ReadAll(io.LimitReader(req.Body, int64(limit)+1))
 		if err != nil {
 			rpcReply(w, nil, nil, &rpcError{Code: -32700, Message: "parse error"})
+			return
+		}
+		if len(raw) > limit {
+			rpcReply(w, nil, nil, &rpcError{Code: -32600, Message: fmt.Sprintf("the request is larger than %d bytes", limit)})
 			return
 		}
 		if t := strings.TrimSpace(string(raw)); strings.HasPrefix(t, "[") {
@@ -434,7 +452,7 @@ func (a *API) HandleMCP(serverVersion string) http.HandlerFunc {
 				"protocolVersion": version,
 				"capabilities":    map[string]any{"tools": map[string]any{"listChanged": false}},
 				"serverInfo":      map[string]any{"name": "aistor-catalog-ossie", "title": "AIStor Catalog semantic models", "version": serverVersion},
-				"instructions":    "Semantic models describe AIStor (Apache Iceberg) tables in business terms. Use search_semantics or list_models to find a model, then get_model for datasets, joins and metric SQL. Access follows your own AIStor permissions.",
+				"instructions":    "Semantic models describe AIStor (Apache Iceberg) tables in business terms. Use search_semantics or list_models to find a model, then get_model for datasets, joins and metric SQL. validate_model checks a model document you write before you hand it on. Access follows your own AIStor permissions.",
 			}, nil)
 		case "ping":
 			rpcReply(w, r.ID, map[string]any{}, nil)
@@ -555,6 +573,48 @@ func (a *API) callTool(req *http.Request, name string, args json.RawMessage) (te
 		}
 		b, _ := json.MarshalIndent(out, "", "  ")
 		return []string{string(b)}, out, false, nil
+	case "validate_model":
+		var p struct {
+			Document string `json:"document"`
+			Format   string `json:"format"`
+			Spec     string `json:"spec"`
+			Report   bool   `json:"report"`
+		}
+		if err := json.Unmarshal(args, &p); err != nil {
+			return nil, nil, false, &rpcError{Code: -32602, Message: "invalid arguments"}
+		}
+		switch {
+		case strings.TrimSpace(p.Document) == "":
+			return []string{"document is required: the Ossie model as YAML or JSON text"}, nil, true, nil
+		case p.Format != "" && p.Format != "yaml" && p.Format != "json":
+			return []string{"format must be yaml or json"}, nil, true, nil
+		case p.Spec != "" && !Supported(p.Spec):
+			return []string{"spec must be one of " + strings.Join(SupportedVersions, ", ")}, nil, true, nil
+		}
+		if p.Format == "" {
+			p.Format = "yaml"
+		}
+		res := a.validateDocument(validation{raw: []byte(p.Document), strictJSON: p.Format == "json", spec: p.Spec, format: p.Format, report: p.Report})
+		// The first block is the result; a converted document follows as
+		// its own block, as get_model returns one.
+		shown := *res
+		var extra []string
+		if c := res.Conversion; c != nil && c.Document != nil {
+			cc := *c
+			cc.Document = nil
+			shown.Conversion = &cc
+			switch d := c.Document.(type) {
+			case string:
+				extra = append(extra, d)
+			case json.RawMessage:
+				extra = append(extra, string(d))
+			}
+		}
+		b, _ := json.MarshalIndent(shown, "", "  ")
+		var structured map[string]any
+		full, _ := json.Marshal(res)
+		_ = json.Unmarshal(full, &structured)
+		return append([]string{string(b)}, extra...), structured, false, nil
 	}
 	return nil, nil, false, &rpcError{Code: -32602, Message: "unknown tool: " + name}
 }

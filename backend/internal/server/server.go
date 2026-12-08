@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -53,7 +54,11 @@ type Server struct {
 	failLimiter rateLimiter
 	// servingIPLimiter runs before token verification on /ossie.
 	servingIPLimiter rateLimiter
-	stsCache         *stsCache
+	// validateLimiter limits public validation (/ossie/v1/validate) per
+	// address; validateSlots bounds how many run at once.
+	validateLimiter rateLimiter
+	validateSlots   chan struct{}
+	stsCache        *stsCache
 
 	// refresh serialises credential renewal per session+cluster.
 	refreshMu  sync.Mutex
@@ -83,6 +88,8 @@ func New(o Options) (*Server, error) {
 		failLimiter: newLimiterBurst(3*o.Config.Limits.LoginPerMinute, 3*max(o.Config.Limits.LoginPerMinute/4, 5)),
 		// Several agents may share an address, so allow a few subjects' worth.
 		servingIPLimiter: newLimiter(4 * o.Config.Semantic.Serving.RequestsPerMinute),
+		validateLimiter:  newLimiter(validatePerMinute(o.Config)),
+		validateSlots:    make(chan struct{}, max(2, runtime.GOMAXPROCS(0))),
 		stsCache:         newSTSCache(),
 		refreshing:       map[string]*refLock{},
 	}
@@ -99,6 +106,7 @@ func New(o Options) (*Server, error) {
 		s.failLimiter = newRedisLimiter(o.Redis, "login-fail", 3*o.Config.Limits.LoginPerMinute, o.Log)
 		s.bearerLimiter = newRedisLimiter(o.Redis, "bearer", o.Config.Semantic.Serving.RequestsPerMinute, o.Log)
 		s.servingIPLimiter = newRedisLimiter(o.Redis, "serving-ip", 4*o.Config.Semantic.Serving.RequestsPerMinute, o.Log)
+		s.validateLimiter = newRedisLimiter(o.Redis, "validate-ip", validatePerMinute(o.Config), o.Log)
 	}
 	if bad := ambiguousAdmins(o.Config); len(bad) > 0 {
 		o.Log.Warn("auth.adminUsers entries ignored: several sign-in methods are enabled, so name the method, e.g. ldap:alice or builtin:ACCESSKEY", "entries", bad)

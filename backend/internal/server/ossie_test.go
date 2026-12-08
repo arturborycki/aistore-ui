@@ -199,7 +199,7 @@ semantic: { enabled: true, bucket: models, serving: { enabled: true, requestsPer
 		t.Fatalf("notification: %d", resp.StatusCode)
 	}
 	tools := rpc(alice, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 3 {
+	if len(tools) != 4 {
 		t.Fatalf("tools: %v", tools)
 	}
 	got := rpc(alice, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_model","arguments":{"cluster":"dev","warehouse":"shop","namespace":["sales"],"model":"retail"}}}`)
@@ -369,5 +369,91 @@ func TestSTSCacheIsKeyed(t *testing.T) {
 	srv, _ := oidcServer(t)
 	if len(srv.stsCache.key) != 32 {
 		t.Fatal("the server's STS cache has no HMAC key")
+	}
+}
+
+// Validation needs no credentials and no cluster; it is limited per address
+// and answers request errors as RFC 9457 problems.
+func TestOssiePublicValidate(t *testing.T) {
+	app := httptest.NewUnstartedServer(nil)
+	cfg, err := config.Parse([]byte(`
+server: { publicUrl: "http://` + app.Listener.Addr().String() + `" }
+session: { keys: [{ id: k1, value: "0000000000000000000000000000000000000000000000000000000000000001" }] }
+auth: { builtin: { enabled: true } }
+clusters: [{ id: dev, endpoint: "http://127.0.0.1:1" }]
+semantic: { enabled: true, bucket: models, maxModelBytes: 4096, serving: { enabled: true, accessKeys: true, requestsPerMinute: 40 } }
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	kr, _ := session.NewKeyring([]session.KeyMaterial{{ID: "k1", Key: cfg.Session.Keys[0].Bytes()}})
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	srv, err := New(Options{Config: cfg, Log: log, Sessions: session.NewManager(session.NewMemoryStore(), kr, cfg.Session.IdleTimeout, cfg.Session.AbsoluteTTL), Audit: audit.NewLogger(log, audit.NewMemoryStore(10), "")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.Config.Handler = srv.Handler()
+	app.Start()
+	defer app.Close()
+
+	doc := `{"version":"0.3.0.dev0","name":"m","datasets":[{"name":"a","source":"c.n.a","fields":[{"name":"x","expression":{"sql":"x"}}]}],"relationships":[{"name":"r","from":"a","to":"b","from_columns":["x"],"to_columns":["y"]}]}`
+	post := func(body string, hdr map[string]string) (*http.Response, map[string]any) {
+		t.Helper()
+		req, _ := http.NewRequest("POST", app.URL+"/ossie/v1/validate", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/vnd.ossie+json")
+		for k, v := range hdr {
+			req.Header.Set(k, v)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp, out
+	}
+	// No credentials needed, and no cluster is called (the endpoint is unreachable).
+	resp, out := post(doc, nil)
+	if resp.StatusCode != 200 || out["valid"] != false || !strings.Contains(toJSON(out["errors"]), `"pointer":"/relationships/0/to"`) {
+		t.Fatalf("validate: %d %v", resp.StatusCode, out)
+	}
+	// Credentials are not looked at: a wrong key does not matter.
+	if resp, _ := post(doc, map[string]string{"Authorization": "Basic d3Jvbmc6d3Jvbmc="}); resp.StatusCode != 200 {
+		t.Fatalf("with credentials: %d", resp.StatusCode)
+	}
+	if resp, out := post(doc, map[string]string{"Origin": "https://evil.example"}); resp.StatusCode != 403 || resp.Header.Get("Content-Type") != "application/problem+json" {
+		t.Fatalf("foreign origin: %d %v", resp.StatusCode, out)
+	}
+	if resp, out := post(strings.Repeat(" ", 5000)+doc, nil); resp.StatusCode != 413 || out["status"] != float64(413) {
+		t.Fatalf("too large: %d %v", resp.StatusCode, out)
+	}
+	// All slots busy: 503 until one is free.
+	for range cap(srv.validateSlots) {
+		srv.validateSlots <- struct{}{}
+	}
+	if resp, out := post(doc, nil); resp.StatusCode != 503 || resp.Header.Get("Retry-After") == "" || out["code"] != "ServerBusy" {
+		t.Fatalf("busy: %d %v", resp.StatusCode, out)
+	}
+	for range cap(srv.validateSlots) {
+		<-srv.validateSlots
+	}
+	// 10 a minute per address (a quarter of 40, at least 10), burst 5: the
+	// requests above used 4 (the refused origin did not count).
+	if resp, _ := post(doc, nil); resp.StatusCode != 200 {
+		t.Fatalf("fifth validation: %d", resp.StatusCode)
+	}
+	resp, out = post(doc, nil)
+	if resp.StatusCode != 429 || resp.Header.Get("Content-Type") != "application/problem+json" || out["title"] != "Too Many Requests" || resp.Header.Get("Retry-After") == "" {
+		t.Fatalf("rate limit: %d %v", resp.StatusCode, out)
+	}
+	// The rest of /ossie still needs credentials.
+	r2, err := http.Get(app.URL + "/ossie/v1/models")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2.Body.Close()
+	if r2.StatusCode != 401 {
+		t.Fatalf("models without credentials: %d", r2.StatusCode)
 	}
 }
