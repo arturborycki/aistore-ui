@@ -8,6 +8,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/signal"
@@ -87,6 +88,22 @@ func main() {
 		})
 		mux.HandleFunc("DELETE /scale", func(w http.ResponseWriter, r *http.Request) {
 			cat.DropWarehouse(r.URL.Query().Get("wh"))
+			w.WriteHeader(http.StatusNoContent)
+		})
+		// PUT /objects/{bucket}/{key...} stores the body as an object,
+		// creating the (unversioned) bucket if needed: e2e tests seed the
+		// Parquet files that "Add Parquet files" imports.
+		mux.HandleFunc("PUT /objects/{bucket}/{key...}", func(w http.ResponseWriter, r *http.Request) {
+			body, err := io.ReadAll(io.LimitReader(r.Body, 64<<20))
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			bucket, key := r.PathValue("bucket"), r.PathValue("key")
+			if !f.Objects.HasBucket(bucket) {
+				f.Objects.CreateBucket(bucket, false)
+			}
+			f.Objects.Put(bucket, key, body)
 			w.WriteHeader(http.StatusNoContent)
 		})
 		go func() {

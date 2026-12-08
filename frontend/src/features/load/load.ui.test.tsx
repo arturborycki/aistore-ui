@@ -640,3 +640,65 @@ describe('Phase 2: create from a file', () => {
     await waitFor(() => expect(router.state.location.pathname).toBe(`${BASE}/t/orders_2026`))
   })
 })
+
+describe('Phase 3: Excel', () => {
+  // A small workbook is sent whole; the server reads it (here: mocked).
+  const xlsxFile = () => new File([new Uint8Array([0x50, 0x4b, 3, 4, ...new Array(60).fill(0)])], 'Orders Q1.xlsx', { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
+  const sheetPreview = (sheet: string) => ({
+    schema: { type: 'struct', 'schema-id': 0, fields: [{ id: 1, name: sheet === 'Orders' ? 'order_id' : 'title', type: sheet === 'Orders' ? 'long' : 'string', required: false }] },
+    columns: [sheet === 'Orders' ? 'order_id' : 'title'],
+    rows: [[sheet === 'Orders' ? '7' : 'Q1 summary']],
+    rowCount: -1,
+    warnings: [],
+    sheets: ['Summary', 'Orders'],
+    sheet,
+  })
+
+  it('detects Excel, shows the sheet choice instead of the CSV options, and loads the chosen sheet', async () => {
+    auth.me = me({ enabled: true, maxBytes: 1 << 20, formats: ['csv', 'xlsx'], features: ALL_FEATURES })
+    const sent: Record<string, unknown>[] = []
+    fetchMock.mockImplementation(async (url, init) => {
+      if (String(url).endsWith('/load/preview')) {
+        const opts = JSON.parse((init!.body as FormData).get('options') as string) as { xlsx?: { sheet?: string } }
+        sent.push(opts)
+        return json(200, sheetPreview(opts.xlsx?.sheet ?? 'Summary'))
+      }
+      return json(404, { error: { message: 'unexpected', type: 'NotFound', code: 404 } })
+    })
+    FakeXHR.respond = (x) => x.finish(200, { snapshotId: 9, rows: 1, dataFiles: 1, bytesRead: 64, bytesWritten: 900, warnings: [], created: true })
+
+    const router = renderAt(`${BASE}/new-table?source=file`, <CreateTablePage />, '/c/:cluster/wh/:wh/ns/:ns/new-table')
+    await userEvent.upload(await screen.findByLabelText('File to load'), xlsxFile())
+    expect(screen.getByLabelText('Format')).toHaveValue('xlsx')
+    expect(screen.queryByLabelText('Delimiter')).toBeNull()
+    expect(await screen.findByText('Q1 summary')).toBeVisible()
+    expect(sent[0]).toMatchObject({ format: 'xlsx', csv: {}, xlsx: {}, fileSize: 64 })
+    expect(sent[0].ranges).toBeUndefined()
+    expect(screen.getByLabelText('Table name')).toHaveValue('orders_q1')
+
+    await userEvent.selectOptions(screen.getByLabelText('Sheet'), 'Orders')
+    expect(await screen.findByText('7')).toBeVisible()
+    expect(sent[sent.length - 1]).toMatchObject({ format: 'xlsx', xlsx: { sheet: 'Orders' } })
+    await userEvent.click(screen.getByLabelText('Load error cells (#N/A, #DIV/0!…) as null'))
+    await waitFor(() => expect(sent[sent.length - 1]).toMatchObject({ xlsx: { sheet: 'Orders', errorsAsNull: true } }))
+    await waitFor(() => expect(screen.getAllByLabelText('Column name')[0]).toHaveValue('order_id'))
+
+    await userEvent.click(screen.getByRole('button', { name: 'Create and load' }))
+    await waitFor(() => expect(router.state.location.pathname).toBe(`${BASE}/t/orders_q1`))
+    expect(JSON.parse(FakeXHR.last!.body!.get('plan') as string)).toMatchObject({
+      format: 'xlsx',
+      csv: {},
+      xlsx: { sheet: 'Orders', errorsAsNull: true },
+      mapping: [{ table: 'order_id', file: 'order_id' }],
+    })
+  })
+
+  it('refuses an old .xls workbook with a reason, before anything is sent', async () => {
+    auth.me = me({ enabled: true, maxBytes: 1 << 20, formats: ['xlsx'], features: ALL_FEATURES })
+    renderAt(`${BASE}/new-table?source=file`, <CreateTablePage />, '/c/:cluster/wh/:wh/ns/:ns/new-table')
+    const xls = new File([new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, ...new Array(60).fill(0)])], 'legacy.xls')
+    await userEvent.upload(await screen.findByLabelText('File to load'), xls)
+    expect(await screen.findByText(/old \.xls workbook/)).toBeVisible()
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+})
