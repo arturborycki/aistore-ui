@@ -29,10 +29,17 @@ const (
 	maxNamespaceLevels = 10
 	maxNameLen         = 255
 	maxPropertyBytes   = 2048
-	maxTokenLen        = 4096
-	maxSearchLen       = 255
-	maxJSONDepth       = 64
+	// maxNameMappingBytes bounds the value of NameMappingProperty.
+	maxNameMappingBytes = 512 << 10
+	maxTokenLen         = 4096
+	maxSearchLen        = 255
+	maxJSONDepth        = 64
 )
+
+// NameMappingProperty is the table property holding the Iceberg name
+// mapping (schema.name-mapping.default), which readers use for data files
+// without field ids. Its value may be larger than other properties'.
+const NameMappingProperty = "schema.name-mapping.default"
 
 // ValidWarehouse checks AIStor warehouse naming (3-63 chars, lowercase, digits, hyphens).
 func ValidWarehouse(s string) error {
@@ -280,6 +287,15 @@ func anyObject(_ *Params, raw []byte) ([]byte, error) {
 
 func checkProperties(props map[string]string, table bool) error {
 	for k, v := range props {
+		if table && k == NameMappingProperty {
+			// The name mapping lists every column (with its field id and
+			// nested fields), so it outgrows the usual value limit on any
+			// table with more than a few dozen columns.
+			if len(v) > maxNameMappingBytes {
+				return invalid("property %q must be at most %d bytes", k, maxNameMappingBytes)
+			}
+			continue
+		}
 		if k == "" || len(k) > maxPropertyBytes || len(v) > maxPropertyBytes {
 			return invalid("property keys and values must be 1-%d bytes", maxPropertyBytes)
 		}

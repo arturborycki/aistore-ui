@@ -105,6 +105,9 @@ func (h *Handler) Mount(r chi.Router) {
 	r.Post("/wh/{wh}/ns/{ns}/load/preview", h.preview)
 	r.Post("/wh/{wh}/ns/{ns}/t/{table}/data", h.data)
 	r.Post("/wh/{wh}/ns/{ns}/load/create", h.createAndLoad)
+	r.Get("/wh/{wh}/ns/{ns}/t/{table}/import/list", h.importList)
+	r.Post("/wh/{wh}/ns/{ns}/t/{table}/import/check", h.importCheck)
+	r.Post("/wh/{wh}/ns/{ns}/t/{table}/import", h.importFiles)
 }
 
 // Capabilities reports the feature to the UI (/auth/me features.load).
@@ -127,12 +130,14 @@ const (
 	FeatureReplace        = "replace"
 	FeatureAddColumns     = "addColumns"
 	FeatureCreateAndLoad  = "createAndLoad"
+	// FeatureImportParquet (Phase 3): add existing Parquet files (import routes).
+	FeatureImportParquet = "importParquet"
 )
 
-// enabledFeatures lists the Phase 2 features this server supports; add a
-// feature here when its code path is enabled.
+// enabledFeatures lists the Phase 2 and 3 features this server supports;
+// add a feature here when its code path is enabled.
 func enabledFeatures() []string {
-	return []string{FeatureSkipBadRows, FeatureBucketTruncate, FeatureSortOrder, FeatureReplace, FeatureAddColumns, FeatureCreateAndLoad}
+	return []string{FeatureSkipBadRows, FeatureBucketTruncate, FeatureSortOrder, FeatureReplace, FeatureAddColumns, FeatureCreateAndLoad, FeatureImportParquet}
 }
 
 // checkMappingFormat is the source's type check of a mapping for a file
@@ -198,6 +203,10 @@ var opLabels = map[string]string{
 	"GetObject":               "reading the table's manifests",
 	"HeadObject":              "reading the table's manifests",
 	"DeleteObject":            "removing a file",
+	// Adding existing Parquet files (Phase 3).
+	"ListObjectsV2":   "listing the bucket",
+	"GetSourceObject": "reading a Parquet file to add",
+	"CopyObject":      "copying a Parquet file into the table",
 }
 
 // classify maps any error of a load to the API error the user sees.
@@ -726,6 +735,14 @@ type job struct {
 	summary map[string]string
 
 	phase2
+
+	// nameMapping (imports of files without field ids) lets the append set
+	// schema.name-mapping.default when the table lacks it.
+	nameMapping bool
+	// precommit, when set, checks the table before every commit attempt
+	// (the first and each retry), e.g. that the name mapping an import was
+	// checked against is still the table's.
+	precommit func(table.Metadata) error
 }
 
 // summaryProps are the snapshot summary properties of this load's commit.
@@ -1086,6 +1103,11 @@ func (j *job) commit(ctx context.Context, tbl *table.Table, dfs []iceberg.DataFi
 	props := j.summaryProps()
 	for attempt := 1; ; attempt++ {
 		meta := tbl.Metadata()
+		if j.precommit != nil {
+			if err := j.precommit(meta); err != nil {
+				return nil, err
+			}
+		}
 		if meta.FormatVersion() >= 3 {
 			// iceberg-go's AddDataFiles wants explicit row ids on v3: number
 			// the rows from the table's current next-row-id, again on every
