@@ -27,8 +27,8 @@ const (
 	CSV     Format = "csv"
 	Parquet Format = "parquet"
 	// NDJSON is one JSON object per line (Phase 2, §4.3). Nested objects
-	// map to struct, arrays to list, mixed types fall back to string; on v3
-	// tables a JSON value is loaded as string (variant is Phase 3).
+	// map to struct, arrays to list, mixed types fall back to string; any
+	// value also loads into a variant column (v3) when the user picks it.
 	NDJSON Format = "ndjson"
 	// XLSX is an Excel workbook (Phase 3): one worksheet, read like a CSV
 	// file whose cells keep their types (xlsx_*.go). It needs random
@@ -86,6 +86,11 @@ type Options struct {
 	// directory is at its end, so a preview of a large workbook sends the
 	// directory, the small parts, and the start of the large ones.
 	SampleRanges []ByteRange `json:"-"`
+	// TableProperties are the target table's properties (Open): a geometry
+	// or geography column whose CRS is projjson:<property> names one, and
+	// the Arrow type of the column carries its PROJJSON, as iceberg-go's
+	// writer expects.
+	TableProperties map[string]string `json:"-"`
 }
 
 // Limits bound what a file may cost before anything is allocated (§8).
@@ -211,6 +216,11 @@ const DefaultMaxSkippedRows = 1000
 type ColumnMapping struct {
 	Table string `json:"table"`
 	File  string `json:"file"`
+	// Encoding (geometry and geography columns only) is how text values
+	// hold a geometry: "wkt", "wkb" (hexadecimal WKB or EWKB) or "geojson";
+	// empty detects it per value. WKB bytes (Parquet binary columns) need
+	// none. See geo.go.
+	Encoding string `json:"encoding,omitempty"`
 }
 
 // Input is a file to read. CSV and NDJSON are read sequentially from Reader
@@ -268,11 +278,17 @@ func CheckMapping(target *iceberg.Schema, fileTypes *iceberg.Schema, mapping []C
 
 // CheckMappingFormat is CheckMapping with the rules of one input format:
 // for NDJSON, a file column of objects or arrays may also load into a
-// string table column (as JSON text), which Open supports. For CSV and
-// Parquet it is CheckMapping.
+// string table column (as JSON text), any value into a variant column and
+// text or GeoJSON objects into a geometry column, which Open supports. For
+// CSV and Excel, whose values are text whatever was inferred, any column
+// may load into a variant (as JSON) or geometry column (as WKT, hex WKB or
+// GeoJSON). For Parquet it is CheckMapping.
 func CheckMappingFormat(format Format, target *iceberg.Schema, fileTypes *iceberg.Schema, mapping []ColumnMapping, formatVersion int) []Warning {
-	if format == NDJSON {
+	switch format {
+	case NDJSON:
 		return checkMappingWith(target, fileTypes, nil, mapping, jsonConvertible)
+	case CSV, XLSX:
+		return checkMappingWith(target, fileTypes, nil, mapping, textConvertible)
 	}
 	return CheckMapping(target, fileTypes, mapping, formatVersion)
 }

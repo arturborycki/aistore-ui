@@ -1,0 +1,2 @@
+{"place_id": 4, "name": "Tromsø", "attributes": {"population": 77000, "aurora": true}, "location": {"type": "Point", "coordinates": [18.96, 69.65]}}
+{"place_id": 5, "name": "Svalbard", "attributes": ["arctic", 78.2], "location": {"type": "Polygon", "coordinates": [[[10, 76], [30, 76], [30, 81], [10, 81], [10, 76]]]}}

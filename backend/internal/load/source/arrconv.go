@@ -69,6 +69,8 @@ type arrConv struct {
 	// row maps an index into the array being converted to the batch row
 	// holding it (nil: the same; set for list elements and map entries).
 	row func(int) int
+	// enc is the geometry encoding of text values (ColumnMapping.Encoding).
+	enc string
 }
 
 func (c *arrConv) fail(i int, col, msg string) {
@@ -81,7 +83,7 @@ func (c *arrConv) fail(i int, col, msg string) {
 // child is the converter for the values of a list-like array whose
 // offsets (as built by listParts) are off.
 func (c *arrConv) child(off *memory.Buffer, n int) *arrConv {
-	return &arrConv{mem: c.mem, sink: c.sink, base: c.base, row: func(k int) int {
+	return &arrConv{mem: c.mem, sink: c.sink, base: c.base, enc: c.enc, row: func(k int) int {
 		r := rowOf(off, n, k)
 		if c.row != nil {
 			r = c.row(r)
@@ -102,6 +104,15 @@ func (c *arrConv) convert(src arrow.Array, to iceberg.Type, dt arrow.DataType, c
 	}
 	if src.DataType().ID() == arrow.NULL {
 		return array.MakeArrayOfNull(c.mem, dt, src.Len()), nil
+	}
+	if ext, ok := src.(array.ExtensionArray); ok && ext.ExtensionType().ExtensionName() == jsonExtension {
+		src = ext.Storage() // JSON text
+	}
+	switch to.(type) {
+	case iceberg.VariantType:
+		return c.toVariant(src, dt, col)
+	case iceberg.GeometryType, iceberg.GeographyType:
+		return c.toGeo(src, dt, col)
 	}
 	if arrow.TypeEqual(src.DataType(), dt) {
 		src.Retain()

@@ -39,11 +39,12 @@ function makeType(kind: string, prev?: EType): EType {
 /** Primitive type choices for a format version (decimal and fixed as one entry each). */
 const baseKinds = (fv: number) => [...new Set(primitivesFor(fv).map(baseType))]
 
-/** Type picker; `allowed` restricts choices (e.g. to legal promotions). */
+/** Type picker; `allowed` restricts choices (e.g. to legal promotions), `exclude` removes some (types the server cannot load). */
 export function TypePicker({
   value,
   onChange,
   allowed,
+  exclude,
   label,
   formatVersion,
   nested = true,
@@ -51,12 +52,13 @@ export function TypePicker({
   value: EType
   onChange: (t: EType) => void
   allowed?: string[]
+  exclude?: string[]
   label: string
   formatVersion: number
   nested?: boolean
 }) {
   const kind = kindOf(value)
-  const options = [...(allowed ?? [...baseKinds(formatVersion), ...(nested ? NESTED : [])])]
+  const options = (allowed ?? [...baseKinds(formatVersion), ...(nested ? NESTED : [])]).filter((o) => !exclude?.includes(o))
   // Keep a type the table already has selectable, even if this version lacks it.
   if (!options.includes(kind)) options.unshift(kind)
   const dec = value.kind === 'primitive' ? /^decimal\((\d+),\s*(\d+)\)$/.exec(value.name) : null
@@ -146,6 +148,7 @@ interface RowProps {
   depth: number
   evolution: boolean
   formatVersion: number
+  exclude?: string[]
   problems: Map<string, string>
   onChange: (f: DraftField) => void
   onRemove: () => void
@@ -165,7 +168,7 @@ function promotionsFor(from: string, fv: number): string[] {
   return [...kinds]
 }
 
-function FieldRow({ field: f, depth, evolution, formatVersion, problems, onChange, onRemove, onMove, first, last }: RowProps) {
+function FieldRow({ field: f, depth, evolution, formatVersion, exclude, problems, onChange, onRemove, onMove, first, last }: RowProps) {
   const isNew = !f.origin
   const origType = f.origin?.type
   const renamed = f.origin && f.origin.name !== f.name.trim()
@@ -208,12 +211,13 @@ function FieldRow({ field: f, depth, evolution, formatVersion, problems, onChang
         <td className="px-2 py-1">
           {!f.dropped && (
             <span className="flex flex-wrap items-center gap-1">
-              <TypePicker formatVersion={formatVersion} label={`Type of ${f.name || 'column'}`} value={f.type} allowed={allowed} onChange={(type) => onChange({ ...f, type })} />
+              <TypePicker formatVersion={formatVersion} exclude={exclude} label={`Type of ${f.name || 'column'}`} value={f.type} allowed={allowed} onChange={(type) => onChange({ ...f, type })} />
               {f.type.kind === 'list' && (
                 <>
                   <span className="text-[11px] text-subtle">of</span>
                   <TypePicker
                     formatVersion={formatVersion}
+                    exclude={exclude}
                     label={`Element type of ${f.name}`}
                     value={f.type.element}
                     allowed={evolution && f.origin ? [kindOf(f.type.element)] : undefined}
@@ -224,9 +228,9 @@ function FieldRow({ field: f, depth, evolution, formatVersion, problems, onChang
               {f.type.kind === 'map' && (
                 <>
                   <span className="text-[11px] text-subtle">key</span>
-                  <TypePicker formatVersion={formatVersion} label={`Key type of ${f.name}`} value={f.type.key} nested={false} allowed={evolution && f.origin ? [kindOf(f.type.key)] : undefined} onChange={(key) => f.type.kind === 'map' && onChange({ ...f, type: { ...f.type, key } })} />
+                  <TypePicker formatVersion={formatVersion} exclude={exclude} label={`Key type of ${f.name}`} value={f.type.key} nested={false} allowed={evolution && f.origin ? [kindOf(f.type.key)] : undefined} onChange={(key) => f.type.kind === 'map' && onChange({ ...f, type: { ...f.type, key } })} />
                   <span className="text-[11px] text-subtle">value</span>
-                  <TypePicker formatVersion={formatVersion} label={`Value type of ${f.name}`} value={f.type.value} allowed={evolution && f.origin ? [kindOf(f.type.value)] : undefined} onChange={(value) => f.type.kind === 'map' && onChange({ ...f, type: { ...f.type, value } })} />
+                  <TypePicker formatVersion={formatVersion} exclude={exclude} label={`Value type of ${f.name}`} value={f.type.value} allowed={evolution && f.origin ? [kindOf(f.type.value)] : undefined} onChange={(value) => f.type.kind === 'map' && onChange({ ...f, type: { ...f.type, value } })} />
                 </>
               )}
             </span>
@@ -281,6 +285,7 @@ function FieldRow({ field: f, depth, evolution, formatVersion, problems, onChang
           depth={depth + 1}
           evolution={evolution}
           formatVersion={formatVersion}
+          exclude={exclude}
           problems={problems}
           onChange={setChildren}
           addLabel={`Add field to ${f.name || 'struct'}`}
@@ -295,6 +300,7 @@ function FieldRows({
   depth,
   evolution,
   formatVersion,
+  exclude,
   problems,
   onChange,
   addLabel,
@@ -303,6 +309,7 @@ function FieldRows({
   depth: number
   evolution: boolean
   formatVersion: number
+  exclude?: string[]
   problems: Map<string, string>
   onChange: (f: DraftField[]) => void
   addLabel: string
@@ -316,6 +323,7 @@ function FieldRows({
           depth={depth}
           evolution={evolution}
           formatVersion={formatVersion}
+          exclude={exclude}
           problems={problems}
           first={i === 0}
           last={i === fields.length - 1}
@@ -353,12 +361,15 @@ export function SchemaEditor({
   problems,
   evolution = false,
   formatVersion = 2,
+  exclude,
 }: {
   fields: DraftField[]
   onChange: (f: DraftField[]) => void
   problems: SchemaProblem[]
   evolution?: boolean
   formatVersion?: number
+  /** types not offered (a type a column already has stays selectable) */
+  exclude?: string[]
 }) {
   const byUid = new Map<string, string>()
   for (const p of problems) if (!byUid.has(p.uid)) byUid.set(p.uid, p.message)
@@ -375,7 +386,7 @@ export function SchemaEditor({
           </tr>
         </thead>
         <tbody>
-          <FieldRows fields={fields} depth={0} evolution={evolution} formatVersion={formatVersion} problems={byUid} onChange={onChange} addLabel="Add column" />
+          <FieldRows fields={fields} depth={0} evolution={evolution} formatVersion={formatVersion} exclude={exclude} problems={byUid} onChange={onChange} addLabel="Add column" />
         </tbody>
       </table>
     </div>

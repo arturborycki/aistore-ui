@@ -22,6 +22,11 @@ type jconv struct {
 	text     textConv
 	isString bool
 	isBool   bool
+	// variant: any JSON value; geo: WKT or hex WKB strings and GeoJSON
+	// objects, read with enc (ColumnMapping.Encoding at the top level).
+	variant bool
+	geo     bool
+	enc     string
 	// struct
 	fields []jfield
 	byName map[string]int
@@ -72,6 +77,10 @@ func newJConv(t iceberg.Type, path string) (*jconv, error) {
 			return nil, err
 		}
 		c.key, c.val, c.valReq = kc, vc, t.ValueRequired
+	case iceberg.VariantType:
+		c.variant = true
+	case iceberg.GeometryType, iceberg.GeographyType:
+		c.geo = true
 	default:
 		conv, err := textConverter(t, nil)
 		if err != nil {
@@ -156,6 +165,36 @@ func (c *jconv) append(b array.Builder, v *jval, f rowFail) {
 				f.fail(c.val.path, "required map value is null")
 			}
 		}
+	case c.variant:
+		val, err := variantFromJSON(v.jsonText())
+		if err != nil { // a JSON null was handled above
+			f.fail(c.path, badValue(v.text(), err.Error()).Error())
+			b.AppendNull()
+			return
+		}
+		if err := appendVariant(b, val); err != nil {
+			f.fail(c.path, err.Error())
+			b.AppendNull()
+		}
+	case c.geo:
+		var w []byte
+		var err error
+		switch {
+		case v.kind == jString:
+			w, err = geoFromText(v.s, c.enc)
+		case v.kind == jObject && (c.enc == GeoAuto || c.enc == GeoGeoJSON):
+			w, err = geoFromGeoJSON(v.raw)
+		default:
+			c.mismatch(b, v, f, "a geometry (WKT or hex WKB text, or a GeoJSON object)")
+			return
+		}
+		if err == nil {
+			err = appendWKB(b, w)
+		}
+		if err != nil {
+			f.fail(c.path, badValue(v.text(), err.Error()).Error())
+			b.AppendNull()
+		}
 	case c.isString:
 		b.(*array.StringBuilder).Append(v.text())
 	case v.kind == jObject || v.kind == jArray:
@@ -207,17 +246,19 @@ func openNDJSON(ctx context.Context, opts Options, in Input, target *iceberg.Sch
 	if in.Reader == nil {
 		return nil, fmt.Errorf("NDJSON input needs a Reader")
 	}
-	outSchema, err := targetArrowSchema(target)
+	outSchema, err := targetArrowSchema(target, opts.TableProperties)
 	if err != nil {
 		return nil, err
 	}
 	// The keys are only known line by line: check the mapping itself, and
 	// leave value types to the per-value conversion (row errors).
 	srcOf := map[string]string{}
+	encOf := map[string]string{}
 	var fileFields []iceberg.NestedField
 	seen := map[string]bool{}
 	for _, m := range mapping {
 		srcOf[m.Table] = m.File
+		encOf[m.Table] = m.Encoding
 		if m.File == "" || seen[m.File] {
 			continue
 		}
@@ -241,6 +282,12 @@ func openNDJSON(ctx context.Context, opts Options, in Input, target *iceberg.Sch
 		if p.key != "" {
 			if p.conv, err = newJConv(f.Type, p.key); err != nil {
 				return nil, err
+			}
+			if p.conv.geo {
+				if !ValidGeoEncoding(encOf[f.Name]) {
+					return nil, fmt.Errorf("%w: unknown geometry encoding %q", ErrMapping, encOf[f.Name])
+				}
+				p.conv.enc = encOf[f.Name]
 			}
 			r.byKey[p.key] = append(r.byKey[p.key], i)
 		}

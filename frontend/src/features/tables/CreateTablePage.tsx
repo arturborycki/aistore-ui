@@ -16,7 +16,7 @@ import { cn } from '@/lib/cn'
 import { assignPartitionFieldIds, type SpecFieldDraft } from '@/lib/commits'
 import { formatNumber } from '@/lib/format'
 import type { SortField } from '@/lib/iceberg'
-import { canLoad, describeLoadError, hasFeature, newLoadId, type LoadFormat, type LoadPlan, type LoadResult, type PreviewResponse } from '@/lib/load'
+import { canLoad, describeLoadError, hasFeature, loadTypeProblem, newLoadId, unloadableKinds, v3LoadKind, type GeoEncoding, type LoadFormat, type LoadPlan, type LoadResult, type PreviewResponse } from '@/lib/load'
 import { decodeNamespaceParam, namespaceLabel } from '@/lib/namespace'
 import { newField, toIcebergFields, validateFields } from '@/lib/schemaModel'
 import { paths } from '@/layout/paths'
@@ -31,6 +31,7 @@ import {
   DEFAULT_SKIP,
   DEFAULT_XLSX,
   FilePicker,
+  GeoEncodingSelect,
   LoadFailurePanel,
   LoadProgress,
   LoadResultPanel,
@@ -49,7 +50,7 @@ import {
   type SkipForm,
   type XlsxForm,
 } from '@/features/load/LoadParts'
-import { createMapping, mergeInferred, type FileSchemaState } from '@/features/load/mapping'
+import { createMapping, mergeInferred, needsEncoding, v3Hint, type FileSchemaState } from '@/features/load/mapping'
 import { useLoadCapabilities, useLoadPreview, useLoadUpload } from '@/features/load/useLoad'
 import { PartitionFieldsEditor, partitionProblems, SortFieldsEditor, sourceColumns } from './LayoutEditors'
 import { SchemaEditor, type DraftField } from './SchemaEditor'
@@ -104,6 +105,8 @@ export function CreateTablePage() {
   const fromFile = fileAllowed && search.get('source') === 'file'
   const canSkip = hasFeature(caps, 'skipBadRows')
   const oneCommit = hasFeature(caps, 'createAndLoad')
+  // From a file, offer only the v3 types this server can load.
+  const exclude = fromFile ? unloadableKinds(caps) : undefined
 
   const [name, setName] = useState('')
   // From a file, the schema stays empty until the file is read.
@@ -125,6 +128,8 @@ export function CreateTablePage() {
   const [xlsx, setXlsx] = useState<XlsxForm>(DEFAULT_XLSX)
   const [fileMeta, setFileMeta] = useState<Omit<FileSchemaState, 'fields'> | null>(null)
   const [skip, setSkip] = useState<SkipForm>(DEFAULT_SKIP)
+  /** field uid → how its file column writes geometries */
+  const [encodings, setEncodings] = useState<Record<string, GeoEncoding>>({})
   const [created, setCreated] = useState<string | null>(null)
   /** a load whose result has more to show than the toast (skipped rows) */
   const [done, setDone] = useState<LoadResult | null>(null)
@@ -149,6 +154,7 @@ export function CreateTablePage() {
     setFile(f)
     setFormat(fmt)
     setFileMeta(null)
+    setEncodings({})
     applied.current = undefined
     setXlsx(DEFAULT_XLSX)
     if (f) {
@@ -189,6 +195,8 @@ export function CreateTablePage() {
       const col = fileMeta?.origin.get(f.uid)
       if (!col && f.required) fileProblems.push(`"${f.name}" is not in the file, so it must be optional`)
       if (col && f.type.kind === 'primitive' && f.type.name === 'unknown') fileProblems.push(`"${f.name}": choose a type (unknown columns cannot hold data)`)
+      const typeProblem = col && f.type.kind === 'primitive' ? loadTypeProblem(caps, f.type.name, formatVersion) : null
+      if (typeProblem) fileProblems.push(`"${f.name}": ${typeProblem}`)
     }
     const sp = canSkip ? skipProblem(skip) : null
     if (sp) fileProblems.push(sp)
@@ -232,7 +240,7 @@ export function CreateTablePage() {
     csv: fmt === 'csv' ? toCsvOptions(csv) : {},
     ...(fmt === 'xlsx' ? { xlsx: toXlsxOptions(xlsx) } : {}),
     schemaId,
-    mapping: createMapping(fields, fileMeta?.origin ?? new Map()),
+    mapping: createMapping(fields, fileMeta?.origin ?? new Map(), encodings),
     loadId: newLoadId(),
     fileSize: f.size,
     fileSchema: preview.data?.schema,
@@ -274,6 +282,15 @@ export function CreateTablePage() {
   const locked = create.isPending || !!created || upload.running
   const failure = upload.phase === 'failed' ? describeLoadError(upload.error, caps.maxBytes) : null
   const data = fromFile ? preview.data : undefined
+  // Columns read from the file into variant, geometry or geography columns.
+  const fileTypes = new Map((data?.schema?.fields ?? []).map((f) => [f.name, f.type]))
+  const v3Columns = fromFile && format && fileMeta
+    ? fields.flatMap((f) => {
+        const col = fileMeta.origin.get(f.uid)
+        const type = f.type.kind === 'primitive' ? f.type.name : undefined
+        return col && v3LoadKind(type) ? [{ field: f, col, type: type!, fileType: fileTypes.get(col) }] : []
+      })
+    : []
 
   return (
     <div className="flex flex-col gap-5">
@@ -386,7 +403,23 @@ export function CreateTablePage() {
               {fromFile && !fileMeta ? (
                 <p className="px-1 py-6 text-center text-[12.5px] text-subtle">Choose a file to infer the schema.</p>
               ) : (
-                <SchemaEditor fields={fields} onChange={setFields} problems={touched ? schemaProblems : []} formatVersion={formatVersion} />
+                <SchemaEditor fields={fields} onChange={setFields} problems={touched ? schemaProblems : []} formatVersion={formatVersion} exclude={exclude} />
+              )}
+              {format && v3Columns.length > 0 && (
+                <div className="mt-3 flex flex-col gap-2 rounded-[var(--radius-card)] border border-border p-3" role="group" aria-label="Variant and geometry columns">
+                  <h3 className="text-[11px] font-medium uppercase tracking-wide text-subtle">Variant and geometry columns</h3>
+                  {v3Columns.map(({ field: f, col, type, fileType }) => (
+                    <div key={f.uid} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px]">
+                      <span className="font-mono">
+                        {f.name || col} ← {col}
+                      </span>
+                      {v3LoadKind(type) !== 'variant' && needsEncoding(format, fileType) && (
+                        <GeoEncodingSelect label={`Geometry encoding for ${f.name || col}`} value={encodings[f.uid] ?? ''} onChange={(v) => setEncodings((e) => ({ ...e, [f.uid]: v }))} disabled={locked} />
+                      )}
+                      <span className="text-[12px] text-subtle">{v3Hint(type, format, fileType)}</span>
+                    </div>
+                  ))}
+                </div>
               )}
             </div>
           </Card>

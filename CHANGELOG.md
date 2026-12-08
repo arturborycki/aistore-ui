@@ -67,6 +67,18 @@ All notable changes to this project are documented here. Versions follow
     timestamps, formulas give their saved result. Workbooks are read
     without a spreadsheet library, and hostile files (zip bombs, false
     size claims) are refused before large allocations.
+- **Data loading: `variant`, `geometry` and `geography` columns** (Iceberg
+  v3; docs/DATA_LOADING.md §16). JSON loads into `variant`; WKT, WKB or EWKB
+  as hex, or GeoJSON load into `geometry` and `geography`. Sources are CSV,
+  Excel, NDJSON and Parquet, including Parquet
+  `VARIANT`/`GEOMETRY`/`GEOGRAPHY` columns. The mapping step and
+  create-from-file offer the geometry encoding and say how values are read;
+  the column's CRS applies and values are never reprojected. Bad values are
+  row errors with line and column, and can be skipped. The load capabilities
+  list the features `variant` and `geo`. Checked on the lab AIStor: tables,
+  manifests (geometry bounding boxes) and the files read back exactly with
+  DuckDB. PyIceberg 0.12 cannot load tables with geo columns: it expects a
+  quoted CRS, `geometry('srid:4326')`, unlike the spec.
 
 ### Changed
 - "Not found" pages add that AIStor also answers "not found" when your
@@ -82,11 +94,18 @@ All notable changes to this project are documented here. Versions follow
 - The table property `schema.name-mapping.default` may be up to 512 KiB
   (other property values stay limited to 2 KiB), so tables with many
   columns can carry a name mapping.
+- Parquet columns annotated as JSON infer as `string` instead of `binary`.
+- When a table is created from a file, the type picker offers only the v3
+  types the server can load.
 
 ### Development
 - The test catalog supports `remove-schemas` and `remove-partition-specs`.
 - The test server's v3 tables carry statistics files, partition
   statistics and encryption keys.
+- Fuzz targets `FuzzGeoText` and `FuzzWKB`; round-trip tests check values,
+  Parquet logical types and manifest bounds; e2e for variant and geometry
+  loading. geoarrow-go and go-geom are direct dependencies (they were
+  already in the module graph).
 
 ## [0.4.0] - 2026-12-07
 

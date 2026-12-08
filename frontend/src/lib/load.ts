@@ -28,7 +28,7 @@ import type { Me } from './session'
 export type LoadFormat = 'csv' | 'parquet' | 'ndjson' | 'xlsx'
 
 /** Phase 2 and 3 options a server may support (load.Capabilities.features). */
-export type LoadFeature = 'skipBadRows' | 'replace' | 'addColumns' | 'createAndLoad' | 'bucketTruncate' | 'sortOrder' | 'importParquet'
+export type LoadFeature = 'skipBadRows' | 'replace' | 'addColumns' | 'createAndLoad' | 'bucketTruncate' | 'sortOrder' | 'importParquet' | 'variant' | 'geo'
 
 /** source.CSVOptions. Empty / absent values mean the server's defaults. */
 export interface CsvOptions {
@@ -80,6 +80,49 @@ export interface LoadWarning {
 export interface ColumnMapping {
   table: string
   file: string
+  /** geometry and geography columns: how text values hold a geometry; absent = detected per value */
+  encoding?: GeoEncoding
+}
+
+/**
+ * How a file column's text holds geometries (source.Geo*): WKT, WKB (or
+ * PostGIS EWKB) as hexadecimal text, or GeoJSON geometry objects. "" detects
+ * it per value. WKB bytes (Parquet binary and GEOMETRY columns) need none.
+ */
+export type GeoEncoding = '' | 'wkt' | 'wkb' | 'geojson'
+
+export const GEO_ENCODINGS: { value: GeoEncoding; label: string }[] = [
+  { value: '', label: 'Detect' },
+  { value: 'wkt', label: 'WKT' },
+  { value: 'wkb', label: 'WKB (hex)' },
+  { value: 'geojson', label: 'GeoJSON' },
+]
+
+/** The base name of a type for the v3 load checks: variant, geometry, geography, or null for others. */
+export function v3LoadKind(t: IcebergType | undefined): 'variant' | 'geometry' | 'geography' | null {
+  if (typeof t !== 'string') return null
+  if (t === 'variant') return 'variant'
+  if (/^geometry\b/.test(t)) return 'geometry'
+  if (/^geography\b/.test(t)) return 'geography'
+  return null
+}
+
+/** The v3 type kinds this server cannot load (for type pickers of columns read from a file). */
+export function unloadableKinds(caps: LoadCapabilities): string[] {
+  return [...(hasFeature(caps, 'variant') ? [] : ['variant']), ...(hasFeature(caps, 'geo') ? [] : ['geometry', 'geography'])]
+}
+
+/**
+ * Why the server cannot load values into a column of type t, or null when
+ * it can: variant needs the "variant" feature, geometry and geography the
+ * "geo" feature, and each a format version 3 table. Other types: null.
+ */
+export function loadTypeProblem(caps: LoadCapabilities, t: IcebergType | undefined, formatVersion: number): string | null {
+  const k = v3LoadKind(t)
+  if (!k) return null
+  if (formatVersion < 3) return `${k} columns need a format version 3 table`
+  if (!hasFeature(caps, k === 'variant' ? 'variant' : 'geo')) return `This server cannot load ${k} columns`
+  return null
 }
 
 /** source.RowError. Line is 1-based in the file counting the header; Row among data rows. */

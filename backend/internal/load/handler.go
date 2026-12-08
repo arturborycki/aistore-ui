@@ -132,12 +132,17 @@ const (
 	FeatureCreateAndLoad  = "createAndLoad"
 	// FeatureImportParquet (Phase 3): add existing Parquet files (import routes).
 	FeatureImportParquet = "importParquet"
+	// FeatureVariant (Phase 3): load JSON into variant columns of v3 tables.
+	FeatureVariant = "variant"
+	// FeatureGeo (Phase 3): load WKT, WKB and GeoJSON into geometry and
+	// geography columns of v3 tables.
+	FeatureGeo = "geo"
 )
 
 // enabledFeatures lists the Phase 2 and 3 features this server supports;
 // add a feature here when its code path is enabled.
 func enabledFeatures() []string {
-	return []string{FeatureSkipBadRows, FeatureBucketTruncate, FeatureSortOrder, FeatureReplace, FeatureAddColumns, FeatureCreateAndLoad, FeatureImportParquet}
+	return []string{FeatureSkipBadRows, FeatureBucketTruncate, FeatureSortOrder, FeatureReplace, FeatureAddColumns, FeatureCreateAndLoad, FeatureImportParquet, FeatureVariant, FeatureGeo}
 }
 
 // checkMappingFormat is the source's type check of a mapping for a file
@@ -907,7 +912,8 @@ func (j *job) run(ctx context.Context, body io.Reader) (*Result, error) {
 		return nil, err
 	}
 	file := &countingReader{r: fp}
-	opts := source.Options{Format: plan.Format, CSV: plan.CSV, XLSX: plan.XLSX, FormatVersion: fv, SkipBadRows: plan.SkipBadRows, MaxSkippedRows: plan.MaxSkippedRows}
+	opts := source.Options{Format: plan.Format, CSV: plan.CSV, XLSX: plan.XLSX, FormatVersion: fv, SkipBadRows: plan.SkipBadRows, MaxSkippedRows: plan.MaxSkippedRows,
+		TableProperties: wtbl.Metadata().Properties()}
 	if plan.SkipBadRows {
 		j.param("skipBadRows", "true")
 	}

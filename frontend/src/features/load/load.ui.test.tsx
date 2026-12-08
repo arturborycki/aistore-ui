@@ -702,3 +702,122 @@ describe('Phase 3: Excel', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 })
+
+// ---------------------------------------------------------------- Phase 3: variant and geometry
+
+describe('Phase 3: variant and geometry columns', () => {
+  const placesFile = () => new File(['id,doc,wkt\n1,"{""a"":1}",POINT (1 2)\n'], 'places.csv', { type: 'text/csv' })
+  const placesPreview = {
+    schema: {
+      type: 'struct',
+      'schema-id': 0,
+      fields: [
+        { id: 1, name: 'id', type: 'long', required: false },
+        { id: 2, name: 'doc', type: 'string', required: false },
+        { id: 3, name: 'wkt', type: 'string', required: false },
+      ],
+    },
+    columns: ['id', 'doc', 'wkt'],
+    rows: [['1', '{"a":1}', 'POINT (1 2)']],
+    rowCount: -1,
+    warnings: [],
+  }
+  const appendV3 = {
+    ...placesPreview,
+    tableSchema: {
+      type: 'struct',
+      'schema-id': 2,
+      fields: [
+        { id: 1, name: 'id', type: 'long', required: true },
+        { id: 2, name: 'doc', type: 'variant', required: false },
+        { id: 3, name: 'shape', type: 'geography(srid:4326, karney)', required: false },
+      ],
+    },
+    schemaId: 2,
+    formatVersion: 3,
+    mapping: [
+      { table: 'id', file: 'id' },
+      { table: 'doc', file: 'doc' },
+      { table: 'shape', file: '' },
+    ],
+    problems: [],
+  }
+  const sentPlan = () => JSON.parse(FakeXHR.last!.body!.get('plan') as string)
+
+  function openDialog() {
+    return renderAt(`${BASE}/t/places`, <LoadDataDialog cluster="local" wh="wh" ns={['sales']} table="places" onOpenChange={() => {}} />, '/c/:cluster/wh/:wh/ns/:ns/t/:table')
+  }
+
+  it('maps a text column to a geography column with its encoding, and says how values are read', async () => {
+    auth.me = me({ enabled: true, maxBytes: 1 << 20, formats: ['csv'], features: ['variant', 'geo'] })
+    fetchMock.mockImplementation(async () => json(200, appendV3))
+    FakeXHR.respond = (x) => x.finish(200, { snapshotId: 3, rows: 1, dataFiles: 1, bytesRead: 40, bytesWritten: 900, warnings: [] })
+    openDialog()
+    await userEvent.upload(await screen.findByLabelText('File to load'), placesFile())
+    await screen.findByLabelText('File column for shape')
+    expect(screen.getByText(/Values are read as JSON/)).toBeVisible()
+    // No encoding choice until a file column feeds the geometry column.
+    expect(screen.queryByLabelText('Geometry encoding for shape')).toBeNull()
+    await userEvent.selectOptions(screen.getByLabelText('File column for shape'), 'wkt')
+    expect(screen.getByText(/CRS and edges \(srid:4326, karney\) apply/)).toBeVisible()
+    await userEvent.selectOptions(screen.getByLabelText('Geometry encoding for shape'), 'wkt')
+    await userEvent.click(screen.getByRole('button', { name: 'Load' }))
+    await waitFor(() => expect(FakeXHR.last).not.toBeNull())
+    expect(sentPlan().mapping).toEqual([
+      { table: 'id', file: 'id' },
+      { table: 'doc', file: 'doc' },
+      { table: 'shape', file: 'wkt', encoding: 'wkt' },
+    ])
+  })
+
+  it('blocks a geometry column the server cannot load', async () => {
+    auth.me = me({ enabled: true, maxBytes: 1 << 20, formats: ['csv'], features: ['variant'] })
+    fetchMock.mockImplementation(async () => json(200, { ...appendV3, mapping: [...appendV3.mapping.slice(0, 2), { table: 'shape', file: 'wkt' }] }))
+    openDialog()
+    await userEvent.upload(await screen.findByLabelText('File to load'), placesFile())
+    expect(await screen.findByText('This server cannot load geography columns')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Load' })).toBeDisabled()
+    await userEvent.selectOptions(screen.getByLabelText('File column for shape'), '')
+    expect(screen.getByRole('button', { name: 'Load' })).toBeEnabled()
+  })
+
+  async function createFromFile(features: string[]) {
+    auth.me = me({ enabled: true, maxBytes: 1 << 20, formats: ['csv'], features: ['createAndLoad', ...features] })
+    fetchMock.mockImplementation(async () => json(200, placesPreview))
+    FakeXHR.respond = (x) => x.finish(200, { snapshotId: 8, rows: 1, dataFiles: 1, bytesRead: 50, bytesWritten: 900, warnings: [], created: true })
+    const router = renderAt(`${BASE}/new-table?source=file`, <CreateTablePage />, '/c/:cluster/wh/:wh/ns/:ns/new-table')
+    await userEvent.upload(await screen.findByLabelText('File to load'), placesFile())
+    await screen.findAllByLabelText('Column name')
+    await userEvent.selectOptions(screen.getByLabelText('Iceberg format version'), '3')
+    return router
+  }
+
+  it('creates a v3 table with variant and geometry columns read from text', async () => {
+    const router = await createFromFile(['variant', 'geo'])
+    await userEvent.selectOptions(screen.getByLabelText('Type of doc'), 'variant')
+    await userEvent.selectOptions(screen.getByLabelText('Type of wkt'), 'geometry')
+    await userEvent.type(screen.getByLabelText('Type of wkt CRS'), 'srid:3857')
+    const group = screen.getByRole('group', { name: 'Variant and geometry columns' })
+    expect(within(group).getByText(/read as JSON/)).toBeVisible()
+    expect(within(group).getByText(/CRS \(srid:3857\) apply/)).toBeVisible()
+    await userEvent.selectOptions(within(group).getByLabelText('Geometry encoding for wkt'), 'wkb')
+    await userEvent.click(screen.getByRole('button', { name: 'Create and load' }))
+    await waitFor(() => expect(router.state.location.pathname).toBe(`${BASE}/t/places`))
+    const create = JSON.parse(FakeXHR.last!.body!.get('create') as string)
+    expect(create.properties['format-version']).toBe('3')
+    expect(create.schema.fields.map((f: { type: string }) => f.type)).toEqual(['long', 'variant', 'geometry(srid:3857)'])
+    expect(sentPlan().mapping).toEqual([
+      { table: 'id', file: 'id' },
+      { table: 'doc', file: 'doc' },
+      { table: 'wkt', file: 'wkt', encoding: 'wkb' },
+    ])
+  })
+
+  it('offers only the v3 types the server can load', async () => {
+    await createFromFile(['geo'])
+    const kinds = [...(screen.getByLabelText('Type of doc') as HTMLSelectElement).options].map((o) => o.value)
+    expect(kinds).toContain('geometry')
+    expect(kinds).toContain('timestamp_ns')
+    expect(kinds).not.toContain('variant')
+  })
+})

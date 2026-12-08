@@ -1,0 +1,4 @@
+place_id,name,attributes,location
+1,Oslo,"{""population"": 709000, ""tags"": [""capital"", ""port""]}",POINT (10.75 59.91)
+2,Bergen,"{""population"": 286000}",POINT (5.32 60.39)
+3,Sognefjorden,"{""depth_m"": 1308, ""names"": {""no"": ""Sognefjorden""}}","LINESTRING (5.0 61.0, 7.5 61.2)"
