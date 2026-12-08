@@ -44,7 +44,10 @@ export interface Schema extends StructType {
 export interface PartitionField {
   name: string
   transform: string
-  'source-id': number
+  /** absent on a v3 multi-argument transform, which writes `source-ids` instead */
+  'source-id'?: number
+  /** v3 multi-argument transforms: the source columns, in argument order */
+  'source-ids'?: number[]
   'field-id': number
 }
 export interface PartitionSpec {
@@ -54,7 +57,10 @@ export interface PartitionSpec {
 
 export interface SortField {
   transform: string
-  'source-id': number
+  /** absent on a v3 multi-argument transform, which writes `source-ids` instead */
+  'source-id'?: number
+  /** v3 multi-argument transforms: the source columns, in argument order */
+  'source-ids'?: number[]
   direction: 'asc' | 'desc'
   'null-order': 'nulls-first' | 'nulls-last'
 }
@@ -75,6 +81,8 @@ export interface Snapshot {
   'first-row-id'?: number
   /** v3 row lineage: upper bound of the rows assigned row ids in this snapshot */
   'added-rows'?: number
+  /** v3 encryption: id of the `encryption-keys` entry that encrypts the manifest list key metadata */
+  'key-id'?: string
 }
 
 export interface SnapshotRef {
@@ -107,7 +115,52 @@ export interface TableMetadata {
   refs?: Record<string, SnapshotRef>
   'snapshot-log'?: { 'snapshot-id': Int64; 'timestamp-ms': number }[]
   'metadata-log'?: { 'metadata-file': string; 'timestamp-ms': number }[]
-  statistics?: unknown[]
+  statistics?: StatisticsFile[]
+  'partition-statistics'?: PartitionStatisticsFile[]
+  /** v3: keys used for table encryption */
+  'encryption-keys'?: EncryptionKey[]
+}
+
+/** Blob of a Puffin statistics file, as listed in table metadata `blob-metadata`. */
+export interface BlobMetadata {
+  /** e.g. apache-datasketches-theta-v1 */
+  type: string
+  'snapshot-id': Int64
+  'sequence-number': number
+  /** field ids the statistic was computed on, in order */
+  fields: number[]
+  /** e.g. ndv for theta sketches */
+  properties?: Record<string, string>
+}
+
+/** Table metadata `statistics` entry: a Puffin file of statistics for one snapshot. */
+export interface StatisticsFile {
+  'snapshot-id': Int64
+  'statistics-path': string
+  'file-size-in-bytes': number
+  /** the whole footer, not only its payload */
+  'file-footer-size-in-bytes': number
+  /** base64 encryption key metadata; opaque */
+  'key-metadata'?: string
+  'blob-metadata': BlobMetadata[]
+}
+
+/** Table metadata `partition-statistics` entry (at most one per snapshot). */
+export interface PartitionStatisticsFile {
+  'snapshot-id': Int64
+  'statistics-path': string
+  'file-size-in-bytes': number
+}
+
+/** Table metadata `encryption-keys` entry (v3). The key metadata is encrypted and opaque. */
+export interface EncryptionKey {
+  'key-id': string
+  /** base64; encrypted key and metadata */
+  'encrypted-key-metadata'?: string
+  /** the spec's JSON example spells the field `key-metadata` */
+  'key-metadata'?: string
+  'encrypted-by-id'?: string
+  properties?: Record<string, string>
 }
 
 export interface LoadTableResult {

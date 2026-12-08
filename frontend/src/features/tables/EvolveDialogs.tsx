@@ -42,6 +42,7 @@ import {
   type TableMetadata,
 } from '@/lib/iceberg'
 import type { Int64 } from '@/lib/json'
+import { layoutEditBlocked, sourceIdsOf } from '@/lib/sources'
 import { droppedIds, fieldFromIceberg, identifierCandidates, toIcebergFields, validateFields } from '@/lib/schemaModel'
 import { CommitBar, type TableCommit } from './CommitBar'
 import { useCluster } from '@/layout/useCluster'
@@ -114,8 +115,8 @@ export function EvolveSchemaDialog({ md, id, commit, open, onOpenChange }: Base)
   const names = fieldNames(cur)
   const blocked = dropped.flatMap((fid) => {
     const why = [
-      spec?.fields.some((f) => f['source-id'] === fid) && 'the current partition spec',
-      order?.fields.some((f) => f['source-id'] === fid) && 'the current sort order',
+      spec?.fields.some((f) => sourceIdsOf(f).includes(fid)) && 'the current partition spec',
+      order?.fields.some((f) => sourceIdsOf(f).includes(fid)) && 'the current sort order',
       idents.includes(fid) && 'the row key (identifier fields)',
     ].filter(Boolean)
     return why.length ? [`${names.get(fid)} is used by ${why.join(' and ')}; change that first`] : []
@@ -256,7 +257,15 @@ export function EvolvePartitionDialog({ md, id, commit, open, onOpenChange }: Ba
   const cur = currentSchema(md)!
   const cols = useMemo(() => sourceColumns(cur), [cur])
   const spec = md['partition-specs'].find((s) => s['spec-id'] === md['default-spec-id'])
-  const initial = useMemo<SpecFieldDraft[]>(() => (spec?.fields ?? []).map((f) => ({ sourceId: f['source-id'], transform: f.transform, name: f.name, fieldId: f['field-id'] })), [spec])
+  const initial = useMemo<SpecFieldDraft[]>(
+    () =>
+      (spec?.fields ?? [])
+        .filter((f) => f['source-id'] != null || f['source-ids']?.length === 1)
+        .map((f) => ({ sourceId: f['source-id'] ?? f['source-ids']?.[0] ?? -1, transform: f.transform, name: f.name, fieldId: f['field-id'] })),
+    [spec],
+  )
+  // Multi-argument (v3) fields cannot be edited here; the dialog is then read-only.
+  const blocked = layoutEditBlocked(spec?.fields, 'partition spec')
   const [drafts, setDrafts] = useState<SpecFieldDraft[]>(initial)
   useEffect(() => {
     if (open) {
@@ -282,10 +291,10 @@ export function EvolvePartitionDialog({ md, id, commit, open, onOpenChange }: Ba
         <DialogBody>
           <PartitionFieldsEditor cols={cols} value={drafts} onChange={setDrafts} />
           {v1 && <p className="text-[12px] text-muted">This is a format v1 table: removed fields are kept as <span className="font-mono">void</span> transforms.</p>}
-          {problems.length > 0 && <InlineError error={new Error(problems[0])} />}
+          {blocked ? <InlineError error={new Error(blocked)} /> : problems.length > 0 && <InlineError error={new Error(problems[0])} />}
         </DialogBody>
         <DialogFooter className="block">
-          <CommitBar commit={commit} build={() => (problems.length || same ? null : specChange(md, id, fields))} disabled={problems.length > 0 || same} onDone={() => onOpenChange(false)} onCancel={() => onOpenChange(false)} applyLabel="Apply new spec" />
+          <CommitBar commit={commit} build={() => (blocked || problems.length || same ? null : specChange(md, id, fields))} disabled={!!blocked || problems.length > 0 || same} onDone={() => onOpenChange(false)} onCancel={() => onOpenChange(false)} applyLabel="Apply new spec" />
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -304,14 +313,15 @@ export function EvolveSortDialog({ md, id, commit, open, onOpenChange }: Base) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, order])
   const same = JSON.stringify(fields) === JSON.stringify(order?.fields ?? [])
+  const blocked = layoutEditBlocked(order?.fields, 'sort order')
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent title="Change sort order" description="Applies to data written from now on; existing files are not rewritten." wide>
         <DialogBody>
-          <SortFieldsEditor cols={cols} value={fields} onChange={setFields} />
+          {blocked ? <InlineError error={new Error(blocked)} /> : <SortFieldsEditor cols={cols} value={fields} onChange={setFields} />}
         </DialogBody>
         <DialogFooter className="block">
-          <CommitBar commit={commit} build={() => (same ? null : sortChange(md, id, fields))} disabled={same} onDone={() => onOpenChange(false)} onCancel={() => onOpenChange(false)} applyLabel="Apply sort order" />
+          <CommitBar commit={commit} build={() => (blocked || same ? null : sortChange(md, id, fields))} disabled={!!blocked || same} onDone={() => onOpenChange(false)} onCancel={() => onOpenChange(false)} applyLabel="Apply sort order" />
         </DialogFooter>
       </DialogContent>
     </Dialog>

@@ -5,6 +5,7 @@ import { ErrorState } from '@/components/ui/states'
 import { TypeChip } from '@/components/ui/type-chip'
 import { cn } from '@/lib/cn'
 import { currentSchema, flattenSchema } from '@/lib/iceberg'
+import { sourceIdsOf } from '@/lib/sources'
 import type { Namespace } from '@/lib/namespace'
 import { useTableRefs } from '@/lib/useTableRefs'
 import { paths } from '@/layout/paths'
@@ -19,7 +20,7 @@ export function InlineColumns({ cluster, wh, ns, table }: { cluster: string; wh:
   if (!schema) return null
   const idents = new Set(schema['identifier-field-ids'] ?? [])
   const spec = md['partition-specs'].find((s) => s['spec-id'] === md['default-spec-id'])
-  const parts = new Set(spec?.fields.map((f) => f['source-id']) ?? [])
+  const parts = new Set(spec?.fields.flatMap(sourceIdsOf) ?? [])
   const cols = flattenSchema(schema).filter((f) => !f.role)
   const base = paths.table(cluster, wh, ns, table, 'schema')
   return (

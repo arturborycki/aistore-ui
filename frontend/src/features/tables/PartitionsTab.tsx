@@ -3,7 +3,8 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardHeader } from '@/components/ui/layout'
 import { EmptyState } from '@/components/ui/states'
-import { fieldNames, transformLabel, type Schema, type TableMetadata } from '@/lib/iceberg'
+import { fieldNames, type Schema, type TableMetadata } from '@/lib/iceberg'
+import { fieldExpression } from '@/lib/sources'
 
 export function PartitionsTab({ md, schema, onEvolveSpec, onEvolveSort }: { md: TableMetadata; schema: Schema; onEvolveSpec?: () => void; onEvolveSort?: () => void }) {
   const names = fieldNames(schema)
@@ -42,7 +43,7 @@ export function PartitionsTab({ md, schema, onEvolveSpec, onEvolveSort }: { md: 
                       {s.fields.map((f) => (
                         <tr key={f['field-id']}>
                           <td className="py-1 font-mono">{f.name}</td>
-                          <td className="py-1 font-mono text-accent-text">{transformLabel(f.transform, col(f['source-id']))}</td>
+                          <td className="py-1 font-mono text-accent-text">{fieldExpression(f, col)}</td>
                           <td className="py-1 text-right font-mono text-subtle">{f['field-id']}</td>
                         </tr>
                       ))}
@@ -74,7 +75,7 @@ export function PartitionsTab({ md, schema, onEvolveSpec, onEvolveSort }: { md: 
                   <li key={i} className="flex items-center gap-2 text-[12.5px]">
                     <span className="w-4 text-right text-subtle tabular">{i + 1}.</span>
                     {f.direction === 'asc' ? <ArrowUp className="size-3.5 text-muted" /> : <ArrowDown className="size-3.5 text-muted" />}
-                    <span className="font-mono">{transformLabel(f.transform, col(f['source-id']))}</span>
+                    <span className="font-mono">{fieldExpression(f, col)}</span>
                     <span className="text-muted">
                       {f.direction} · {f['null-order'].replace('-', ' ')}
                     </span>

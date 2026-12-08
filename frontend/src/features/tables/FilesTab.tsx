@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { FileStack, FolderTree, ScrollText, TriangleAlert } from 'lucide-react'
+import { FileStack, FolderTree, Lock, ScrollText, TriangleAlert } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { DataTable, type Column } from '@/components/ui/data-table'
 import { Input } from '@/components/ui/input'
@@ -34,6 +34,15 @@ const contentLabel: Record<InspectFile['content'], string> = {
 
 /** Several deletion vectors share one Puffin file, so the path alone is not a key. */
 const fileKey = (x: InspectFile) => `${x.content}|${x.path}|${x.contentOffset ?? ''}|${x.referencedDataFile ?? ''}`
+
+/** Encryption key_metadata of a file or manifest: opaque bytes, shown only by size. */
+function KeyMetadataNote({ size }: { size: number }) {
+  return (
+    <span className="flex items-center gap-1 text-[11.5px] text-muted">
+      <Lock className="size-3" /> encrypted · {formatNumber(size)}-byte key metadata
+    </span>
+  )
+}
 
 /** Field id → column name across all schema versions (equality deletes may use dropped columns). */
 function allFieldNames(md: TableMetadata): Map<number, string> {
@@ -119,6 +128,7 @@ export function FilesTab({ q, md }: { q: { data?: InspectResult; error: unknown;
               matches on <span className="font-mono">{x.equalityIds.map((id) => names.get(id) ?? `field ${id}`).join(', ')}</span>
             </span>
           )}
+          {x.keyMetadataSize ? <KeyMetadataNote size={x.keyMetadataSize} /> : null}
         </div>
       ),
     },
@@ -167,9 +177,12 @@ export function FilesTab({ q, md }: { q: { data?: InspectResult; error: unknown;
       key: 'path',
       header: 'Manifest',
       cell: (m) => (
-        <Tooltip content={m.path}>
-          <span className="block max-w-[460px] truncate font-mono text-[12px]">{rel(m.path, location)}</span>
-        </Tooltip>
+        <div className="min-w-0">
+          <Tooltip content={m.path}>
+            <span className="block max-w-[460px] truncate font-mono text-[12px]">{rel(m.path, location)}</span>
+          </Tooltip>
+          {m.keyMetadataSize ? <KeyMetadataNote size={m.keyMetadataSize} /> : null}
+        </div>
       ),
     },
     { key: 'c', header: 'Content', cell: (m) => <Badge tone={m.content === 'data' ? 'neutral' : 'warning'}>{m.content}</Badge> },
@@ -218,6 +231,11 @@ export function FilesTab({ q, md }: { q: { data?: InspectResult; error: unknown;
         <p className="-mt-1 text-[12px] text-muted">
           Delete files: {deleteKinds.join(' · ')}. Live rows subtract position deletes and deletion vectors from the data records
           {s.liveRecordsUpperBound ? '; rows removed by equality deletes are only known when the data is read, so the figure is an upper bound.' : '.'}
+        </p>
+      )}
+      {(s.filesWithKeyMetadata ?? 0) > 0 && (
+        <p className="-mt-1 flex items-center gap-1.5 text-[12px] text-muted">
+          <Lock className="size-3.5" /> {formatNumber(s.filesWithKeyMetadata)} {s.filesWithKeyMetadata === 1 ? 'file carries' : 'files carry'} encryption key metadata (Iceberg v3 table encryption).
         </p>
       )}
       {(r.truncated || (small > 0 && s.dataFiles > 1) || s.filesWithoutStats > 0) && (

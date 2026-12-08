@@ -469,6 +469,23 @@ export interface InspectColumn {
   size?: number
   filesWithStats: number
   boundsTruncated?: boolean
+  /** geometry / geography: the box covering every file's bounding box (lower / upper are its corners as WKT) */
+  bbox?: InspectBBox
+  /** variant: bounds per normalized JSON path (lower / upper summarise the first few) */
+  variantBounds?: { path: string; type?: string; lower?: string; upper?: string; mixedTypes?: boolean }[]
+}
+
+export interface InspectBBox {
+  xmin: number
+  ymin: number
+  xmax: number
+  ymax: number
+  zmin?: number
+  zmax?: number
+  mmin?: number
+  mmax?: number
+  /** a geography file's box wraps around ±180°: X is shown as the whole range */
+  crossesAntimeridian?: boolean
 }
 
 export interface InspectFile {
@@ -494,6 +511,8 @@ export interface InspectFile {
   /** v3 row lineage: the file's first _row_id, inherited from its manifest when `firstRowIdInherited` */
   firstRowId?: number
   firstRowIdInherited?: boolean
+  /** length of the file's encryption key_metadata; the bytes are never sent */
+  keyMetadataSize?: number
 }
 
 export interface InspectManifest {
@@ -511,6 +530,8 @@ export interface InspectManifest {
   sequenceNumber: number
   /** v3 row lineage: first _row_id of a data manifest */
   firstRowId?: number
+  /** length of the manifest's encryption key_metadata; the bytes are never sent */
+  keyMetadataSize?: number
 }
 
 export interface InspectPartition {
@@ -551,6 +572,8 @@ export interface InspectResult {
     entriesScanned: number
     manifestsScanned: number
     filesWithoutStats: number
+    /** data and delete files carrying encryption key_metadata */
+    filesWithKeyMetadata?: number
   }
   manifests: InspectManifest[]
   files: InspectFile[]
@@ -567,6 +590,31 @@ export interface InspectResult {
  */
 export async function inspectTable(cluster: string, wh: string, ns: Namespace, table: string, opts: { snapshot?: string; files?: number } = {}) {
   return (await api.get<InspectResult>(`${t(cluster, wh, ns, table)}/inspect`, { query: { snapshot: opts.snapshot, files: opts.files } })).data
+}
+
+/** A Puffin statistics file's footer, read by the server with the caller's credentials. */
+export interface PuffinFooter {
+  blobs: {
+    type: string
+    fields: number[]
+    snapshotId: string
+    sequenceNumber: string
+    offset: number
+    length: number
+    compressionCodec?: string
+    properties?: Record<string, string>
+  }[]
+  /** e.g. created-by */
+  properties?: Record<string, string>
+  payloadSize: number
+  compressed: boolean
+  /** inconsistencies found while reading (blob outside the file, size mismatch…) */
+  problems?: string[]
+}
+
+/** Reads the footer of a statistics file registered in the table metadata. */
+export async function statisticsFooter(cluster: string, wh: string, ns: Namespace, table: string, path: string) {
+  return (await api.get<PuffinFooter>(`${t(cluster, wh, ns, table)}/statistics-footer`, { query: { path } })).data
 }
 
 export interface CatalogConfig {
