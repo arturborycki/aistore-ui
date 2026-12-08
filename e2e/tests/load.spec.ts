@@ -431,7 +431,7 @@ test.describe('load data, Phase 3: variant and geometry', () => {
     await page.getByLabel('Type of location CRS').fill('srid:4326')
     const v3 = page.getByRole('group', { name: 'Variant and geometry columns' })
     await expect(v3.getByText(/read as JSON/)).toBeVisible()
-    await expect(v3.getByText(/CRS \(srid:4326\) apply/)).toBeVisible()
+    await expect(v3.getByText(/CRS \(srid:4326\) applies/)).toBeVisible()
     await v3.getByLabel('Geometry encoding for location').selectOption('wkt')
 
     await page.getByLabel('Table name').fill(PLACES)
