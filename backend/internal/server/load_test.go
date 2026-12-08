@@ -61,7 +61,7 @@ func TestLoadRoutesWired(t *testing.T) {
 	alice.login("alice", "alice-pw")
 	_, me = alice.do("GET", "/auth/me", "")
 	l := me["features"].(map[string]any)["load"].(map[string]any)
-	if l["enabled"] != true || l["maxBytes"].(float64) != 2097152 || len(l["formats"].([]any)) != 2 {
+	if l["enabled"] != true || l["maxBytes"].(float64) != 2097152 || len(l["formats"].([]any)) != 3 || len(l["features"].([]any)) == 0 {
 		t.Fatalf("features.load: %v", l)
 	}
 	if resp, out := alice.do("POST", "/api/c/dev/wh/shop/ns/sales/tables", `{"name":"orders","schema":{"type":"struct","fields":[{"id":1,"name":"id","type":"long","required":false}]}}`); resp.StatusCode != 200 {

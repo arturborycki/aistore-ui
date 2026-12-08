@@ -176,15 +176,6 @@ func TestPartitionedIdentityAndMonth(t *testing.T) {
 	}
 }
 
-func TestUnsupportedPartitionTransform(t *testing.T) {
-	e := newEnv(t)
-	e.createTable("bucketed", 2, testSchema(), []map[string]any{{"source-id": 1, "field-id": 1000, "name": "id_bucket", "transform": "bucket[4]"}})
-	r := e.load("alice", "bucketed", planFor(0, source.CSV), []byte(csvRows(0, 10, 1)))
-	if r.status != 422 || !strings.Contains(r.errBody.Error.Message, "bucket") {
-		t.Fatalf("bucket partitions: %s", r)
-	}
-}
-
 // parquetFile writes n rows with random 64-character names (incompressible
 // enough that the file needs a multipart upload).
 func parquetFile(t *testing.T, n int) []byte {
