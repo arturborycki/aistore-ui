@@ -16,7 +16,7 @@ import { cn } from '@/lib/cn'
 import { assignPartitionFieldIds, type SpecFieldDraft } from '@/lib/commits'
 import { formatNumber } from '@/lib/format'
 import type { SortField } from '@/lib/iceberg'
-import { canLoad, describeLoadError, newLoadId, type LoadFormat, type PreviewResponse } from '@/lib/load'
+import { canLoad, describeLoadError, hasFeature, newLoadId, type LoadFormat, type LoadPlan, type LoadResult, type PreviewResponse } from '@/lib/load'
 import { decodeNamespaceParam, namespaceLabel } from '@/lib/namespace'
 import { newField, toIcebergFields, validateFields } from '@/lib/schemaModel'
 import { paths } from '@/layout/paths'
@@ -24,7 +24,27 @@ import { useCluster } from '@/layout/useCluster'
 import { validateDrafts } from '@/features/namespaces/PropertiesEditor'
 import { invalidateCluster } from '@/features/warehouses/WarehouseDialogs'
 import { LoadDataDialog } from '@/features/load/LoadDataDialog'
-import { CsvOptionsPanel, csvFormFor, DEFAULT_CSV, FilePicker, LoadFailurePanel, LoadProgress, Notice, resultSummary, SampleRows, toCsvOptions, WarningList, type CsvForm } from '@/features/load/LoadParts'
+import {
+  CsvOptionsPanel,
+  csvFormFor,
+  DEFAULT_CSV,
+  DEFAULT_SKIP,
+  FilePicker,
+  LoadFailurePanel,
+  LoadProgress,
+  LoadResultPanel,
+  Notice,
+  resultHasReport,
+  resultSummary,
+  SampleRows,
+  SkipBadRowsOption,
+  skipPlan,
+  skipProblem,
+  toCsvOptions,
+  WarningList,
+  type CsvForm,
+  type SkipForm,
+} from '@/features/load/LoadParts'
 import { createMapping, mergeInferred, type FileSchemaState } from '@/features/load/mapping'
 import { useLoadCapabilities, useLoadPreview, useLoadUpload } from '@/features/load/useLoad'
 import { PartitionFieldsEditor, partitionProblems, SortFieldsEditor, sourceColumns } from './LayoutEditors'
@@ -59,8 +79,12 @@ export function tableNameFor(fileName: string): string {
  * again by the server.
  *
  * From a file (DATA_LOADING §3.1, ?source=file): the schema is prefilled from
- * the file's inferred schema; "Create and load" creates the table, then
- * streams the file into it. A failed load keeps the (empty) table.
+ * the file's inferred schema. "Create and load" sends the CreateTable
+ * request and the file to the create-and-load route, which creates the table
+ * and loads the rows in one commit, so a failed load creates nothing
+ * (feature "createAndLoad"). On a server without it, the table is created
+ * first and the file streamed into it; a failed load then keeps the (empty)
+ * table and offers "Load again".
  */
 export function CreateTablePage() {
   const cluster = useCluster()
@@ -74,6 +98,8 @@ export function CreateTablePage() {
   const caps = useLoadCapabilities()
   const fileAllowed = canLoad(caps)
   const fromFile = fileAllowed && search.get('source') === 'file'
+  const canSkip = hasFeature(caps, 'skipBadRows')
+  const oneCommit = hasFeature(caps, 'createAndLoad')
 
   const [name, setName] = useState('')
   // From a file, the schema stays empty until the file is read.
@@ -93,7 +119,10 @@ export function CreateTablePage() {
   const [format, setFormat] = useState<LoadFormat | null>(null)
   const [csv, setCsv] = useState<CsvForm>(DEFAULT_CSV)
   const [fileMeta, setFileMeta] = useState<Omit<FileSchemaState, 'fields'> | null>(null)
+  const [skip, setSkip] = useState<SkipForm>(DEFAULT_SKIP)
   const [created, setCreated] = useState<string | null>(null)
+  /** a load whose result has more to show than the toast (skipped rows) */
+  const [done, setDone] = useState<LoadResult | null>(null)
   const [reloading, setReloading] = useState(false)
   const [dialogRunning, setDialogRunning] = useState(false)
   const preview = useLoadPreview({ cluster, wh, ns, file: fromFile ? file : null, format, csv: toCsvOptions(csv), formatVersion })
@@ -155,6 +184,8 @@ export function CreateTablePage() {
       if (!col && f.required) fileProblems.push(`"${f.name}" is not in the file, so it must be optional`)
       if (col && f.type.kind === 'primitive' && f.type.name === 'unknown') fileProblems.push(`"${f.name}": choose a type (unknown columns cannot hold data)`)
     }
+    const sp = canSkip ? skipProblem(skip) : null
+    if (sp) fileProblems.push(sp)
   }
   const problems = [...(nameError ? [nameError] : []), ...(name ? [] : ['Table name is required']), ...fileProblems, ...schemaProblems.map((p) => p.message), ...specProblems, ...(propProblem ? [propProblem] : [])]
 
@@ -190,8 +221,37 @@ export function CreateTablePage() {
     navigate(paths.table(cluster, wh, ns, table, 'preview'), { replace: true })
   }
 
+  const planFor = (fmt: LoadFormat, f: File, schemaId: number): LoadPlan => ({
+    format: fmt,
+    csv: fmt === 'csv' ? toCsvOptions(csv) : {},
+    schemaId,
+    mapping: createMapping(fields, fileMeta?.origin ?? new Map()),
+    loadId: newLoadId(),
+    fileSize: f.size,
+    fileSchema: preview.data?.schema,
+    ...(canSkip ? skipPlan(skip) : {}),
+  })
+
+  const loaded = (table: string, result: LoadResult) => {
+    invalidateCluster(qc, cluster)
+    toast.success('Table created and loaded', `${namespaceLabel(ns)}.${table}: ${resultSummary(result)}`)
+    // Skipped rows stay on this page until the user opens the table.
+    if (resultHasReport(result)) setDone(result)
+    else openLoaded(table)
+  }
+
   const createAndLoad = async () => {
     if (!file || !format) return
+    if (oneCommit) {
+      // One commit: the server creates the table with its first snapshot, or nothing.
+      const table = name
+      const r = await upload.start({ cluster, wh, ns, create: body, file, plan: planFor(format, file, 0) })
+      if (r.result) {
+        setCreated(table)
+        loaded(table, r.result)
+      }
+      return
+    }
     let res
     try {
       res = await create.mutateAsync()
@@ -200,30 +260,11 @@ export function CreateTablePage() {
     }
     invalidateCluster(qc, cluster)
     setCreated(name)
-    const r = await upload.start({
-      cluster,
-      wh,
-      ns,
-      table: name,
-      file,
-      plan: {
-        format,
-        csv: format === 'csv' ? toCsvOptions(csv) : {},
-        schemaId: res.metadata['current-schema-id'],
-        mapping: createMapping(fields, fileMeta?.origin ?? new Map()),
-        loadId: newLoadId(),
-        fileSize: file.size,
-        fileSchema: preview.data?.schema,
-      },
-    })
-    if (r.result) {
-      invalidateCluster(qc, cluster)
-      toast.success('Table created and loaded', `${namespaceLabel(ns)}.${name}: ${resultSummary(r.result)}`)
-      openLoaded(name)
-    }
+    const r = await upload.start({ cluster, wh, ns, table: name, file, plan: planFor(format, file, res.metadata['current-schema-id']) })
+    if (r.result) loaded(name, r.result)
   }
 
-  const locked = create.isPending || !!created
+  const locked = create.isPending || !!created || upload.running
   const failure = upload.phase === 'failed' ? describeLoadError(upload.error, caps.maxBytes) : null
   const data = fromFile ? preview.data : undefined
 
@@ -273,10 +314,11 @@ export function CreateTablePage() {
         <fieldset className="m-0 flex min-w-0 flex-col gap-5 border-0 p-0" disabled={locked}>
           {fromFile && (
             <Card>
-              <CardHeader title="File" description="The schema below is inferred from a sample: the first 4 MiB of a CSV file, or the footer of a Parquet file." />
+              <CardHeader title="File" description="The schema below is inferred from a sample: the first 4 MiB of a CSV or NDJSON file, or the footer of a Parquet file." />
               <div className="flex flex-col gap-4 p-4">
                 <FilePicker caps={caps} file={file} format={format} onFile={chooseFile} onFormat={setFormat} disabled={locked} />
                 {file && format === 'csv' && <CsvOptionsPanel value={csv} onChange={setCsv} disabled={locked} />}
+                {file && canSkip && <SkipBadRowsOption value={skip} onChange={setSkip} disabled={locked} />}
                 {file && format && preview.isError && (
                   <Notice tone="danger">
                     <span className="font-medium">{describeLoadError(preview.error, caps.maxBytes).title}: </span>
@@ -397,7 +439,28 @@ export function CreateTablePage() {
           </ul>
         )}
         <InlineError error={create.error} />
-        {created && upload.running && <LoadProgress state={upload} onCancel={upload.cancel} />}
+        {upload.running && <LoadProgress state={upload} onCancel={upload.cancel} />}
+        {!created && failure && (
+          // The create-and-load route commits the table with its rows, or nothing.
+          <LoadFailurePanel
+            failure={{
+              ...failure,
+              title: failure.cancelled ? 'Load cancelled' : failure.title,
+              message: `Nothing was created: the table is created only together with its rows. ${failure.cancelled ? '' : failure.message}`.trim(),
+            }}
+          />
+        )}
+        {created && done && (
+          <LoadResultPanel
+            result={done}
+            title={`Table ${created} created and loaded`}
+            actions={
+              <Button size="sm" variant="primary" onClick={() => openLoaded(created)}>
+                Open table
+              </Button>
+            }
+          />
+        )}
         {created && failure && (
           <LoadFailurePanel
             failure={{
@@ -418,12 +481,12 @@ export function CreateTablePage() {
         )}
         {!created && (
           <div className="flex items-center justify-end gap-2">
-            <Button variant="ghost" onClick={() => navigate(-1)}>
+            <Button variant="ghost" onClick={() => navigate(-1)} disabled={upload.running}>
               Cancel
             </Button>
             <Button
               variant="primary"
-              loading={create.isPending}
+              loading={create.isPending || upload.running}
               onClick={() => {
                 setTouched(true)
                 if (problems.length > 0) return

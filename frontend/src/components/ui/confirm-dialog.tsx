@@ -6,6 +6,25 @@ import { Field, Input } from './input'
 import { InlineError } from './states'
 
 /**
+ * The "Type <name> to confirm" input of a destructive action. The caller
+ * enables its (red) action only while `value === confirmText`.
+ */
+export function TypeToConfirmField({ confirmText, value, onChange, autoFocus, hint }: { confirmText: string; value: string; onChange: (v: string) => void; autoFocus?: boolean; hint?: ReactNode }) {
+  return (
+    <Field
+      label={
+        <>
+          Type <span className="font-mono font-semibold">{confirmText}</span> to confirm
+        </>
+      }
+      hint={hint}
+    >
+      {(p) => <Input {...p} autoComplete="off" spellCheck={false} value={value} onChange={(e) => onChange(e.target.value)} className="font-mono" autoFocus={autoFocus} />}
+    </Field>
+  )
+}
+
+/**
  * Destructive confirmation: states the consequence and requires typing the
  * resource name before the (red) action button is enabled.
  */
@@ -52,15 +71,7 @@ export function TypeToConfirmDialog({
               <div className="min-w-0">{consequence}</div>
             </div>
             {children}
-            <Field
-              label={
-                <>
-                  Type <span className="font-mono font-semibold">{confirmText}</span> to confirm
-                </>
-              }
-            >
-              {(p) => <Input {...p} autoComplete="off" spellCheck={false} value={typed} onChange={(e) => setTyped(e.target.value)} className="font-mono" autoFocus />}
-            </Field>
+            <TypeToConfirmField confirmText={confirmText} value={typed} onChange={setTyped} autoFocus />
             <InlineError error={error} />
           </DialogBody>
           <DialogFooter>

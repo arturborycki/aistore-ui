@@ -2,11 +2,11 @@
  * State logic of the two load flows, kept free of React so it can be tested:
  * the schema of a new table prefilled from the inferred file schema (and the
  * mapping back to file columns after the user renamed or removed some), and
- * the mapping step of an append.
+ * the mapping step of an append, and the new columns an append may add.
  */
 import type { IcebergType, NestedField, Schema } from '@/lib/iceberg'
-import type { ColumnMapping, LoadFormat, LoadWarning } from '@/lib/load'
-import { newUid, typeText, type EField, type EType } from '@/lib/schemaModel'
+import type { AddColumn, ColumnMapping, ExtraColumn, LoadFormat, LoadWarning } from '@/lib/load'
+import { baseType, minFormatVersion, newUid, typeText, validPrimitive, type EField, type EType } from '@/lib/schemaModel'
 
 // ---------------------------------------------------------------- create from a file
 
@@ -200,4 +200,80 @@ export function mappingView(args: {
   const general = problems.filter((p) => !p.column || !tableNames.has(p.column))
   const blocking = general.some((p) => p.blocking) || rows.some((r) => r.notes.some((n) => n.blocking))
   return { rows, ignored, general, blocking }
+}
+
+// ---------------------------------------------------------------- add new columns (Phase 2, "addColumns")
+
+/** The user's choice for one file column the table does not have. */
+export interface AddColumnChoice {
+  add: boolean
+  name: string
+  /** the chosen primitive type; null for a nested type, which is added as inferred */
+  type: string | null
+}
+
+/** File column → choice. */
+export type AddColumnChoices = Record<string, AddColumnChoice>
+
+/** Not added, named like the file column, typed as inferred. */
+export function initialAddChoice(extra: ExtraColumn): AddColumnChoice {
+  return { add: false, name: extra.file, type: typeof extra.type === 'string' ? extra.type : null }
+}
+
+/** The choice for each extra column; columns the user has not touched get the defaults. */
+export function addChoicesFor(extras: ExtraColumn[], edited: AddColumnChoices): AddColumnChoices {
+  const out: AddColumnChoices = {}
+  for (const x of extras) out[x.file] = edited[x.file] ?? initialAddChoice(x)
+  return out
+}
+
+/** A plain identifier, which every engine accepts without quoting. */
+export const COLUMN_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/
+
+/**
+ * Problems of the columns to add, by file column: a name that is empty, not
+ * an identifier, already a table column (case-insensitively, as engines
+ * resolve names) or given twice, and a type the table's format version does
+ * not have. Unchecked columns are not checked.
+ */
+export function addColumnProblems(args: { extras: ExtraColumn[]; choices: AddColumnChoices; tableFields: NestedField[]; formatVersion: number }): Map<string, string> {
+  const { extras, choices, tableFields, formatVersion } = args
+  const out = new Map<string, string>()
+  const existing = new Set(tableFields.map((f) => f.name.toLowerCase()))
+  const names = new Map<string, number>()
+  const checked = extras.filter((x) => choices[x.file]?.add)
+  for (const x of checked) {
+    const k = choices[x.file].name.trim().toLowerCase()
+    names.set(k, (names.get(k) ?? 0) + 1)
+  }
+  for (const x of checked) {
+    const c = choices[x.file]
+    const name = c.name.trim()
+    let problem: string | null = null
+    if (!name) problem = 'Enter a column name'
+    else if (!COLUMN_NAME_RE.test(name)) problem = 'Use letters, digits and underscores, not starting with a digit'
+    else if (existing.has(name.toLowerCase())) problem = `The table already has a column named ${name}`
+    else if ((names.get(name.toLowerCase()) ?? 0) > 1) problem = `Two new columns are named ${name}`
+    else if (c.type != null) problem = addTypeProblem(c.type, formatVersion)
+    if (problem) out.set(x.file, problem)
+  }
+  return out
+}
+
+function addTypeProblem(t: string, formatVersion: number): string | null {
+  const e = validPrimitive(t)
+  if (e) return e
+  if (minFormatVersion(t) > formatVersion) return `${baseType(t)} needs Iceberg format v3 (this table is v${formatVersion})`
+  if (baseType(t) === 'unknown') return 'Choose a type: a column of type unknown cannot hold data'
+  return null
+}
+
+/** The plan's addColumns: the checked columns, nested types as inferred. */
+export function toAddColumns(extras: ExtraColumn[], choices: AddColumnChoices): AddColumn[] {
+  return extras
+    .filter((x) => choices[x.file]?.add)
+    .map((x) => {
+      const c = choices[x.file]
+      return { file: x.file, name: c.name.trim(), type: c.type ?? x.type }
+    })
 }

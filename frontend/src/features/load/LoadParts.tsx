@@ -1,12 +1,12 @@
 import { useId, useRef, useState, type ReactNode } from 'react'
-import { CircleAlert, FileUp, TriangleAlert, X } from 'lucide-react'
+import { CircleAlert, CircleCheck, FileUp, TriangleAlert, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input, Label } from '@/components/ui/input'
 import { Checkbox } from '@/components/ui/switch'
 import { TagInput } from '@/components/ui/tag-input'
 import { cn } from '@/lib/cn'
 import { formatBytes, formatNumber } from '@/lib/format'
-import { acceptFor, formatOfName, type CsvOptions, type LoadCapabilities, type LoadFailure, type LoadFormat, type LoadResult, type LoadWarning } from '@/lib/load'
+import { acceptFor, formatLabel, formatOfName, type CsvOptions, type LoadCapabilities, type LoadFailure, type LoadFormat, type LoadPlan, type LoadResult, type LoadWarning, type PreviewCell, type RowError } from '@/lib/load'
 import type { UploadState } from './useLoad'
 
 const selectCls = 'h-8 rounded-[var(--radius-control)] border border-border-control bg-bg px-2 text-[13px] disabled:opacity-60'
@@ -66,7 +66,7 @@ export function FilePicker({
       >
         <FileUp className="size-6 text-subtle" aria-hidden />
         <p className="text-[12.5px] text-muted">
-          Drop a {caps.formats.map((f) => (f === 'csv' ? 'CSV (or .csv.gz)' : 'Parquet')).join(' or ')} file here, or
+          Drop {dropText(caps.formats)} file here, or
         </p>
         <Button size="sm" variant="outline" onClick={() => input.current?.click()} disabled={disabled}>
           Choose file…
@@ -99,7 +99,7 @@ export function FilePicker({
             <select id={formatId} className={cn(selectCls, 'h-7 text-[12px]')} value={format ?? ''} disabled={disabled} onChange={(e) => onFormat(e.target.value as LoadFormat)}>
               {caps.formats.map((f) => (
                 <option key={f} value={f}>
-                  {f === 'csv' ? 'CSV' : 'Parquet'}
+                  {f === 'ndjson' ? 'NDJSON (JSON lines)' : formatLabel(f)}
                 </option>
               ))}
             </select>
@@ -110,9 +110,16 @@ export function FilePicker({
         </div>
       )}
       {tooLarge && <Notice tone="danger">This file is larger than the server accepts ({formatBytes(caps.maxBytes)}).</Notice>}
-      {unsupported && <Notice tone="danger">Loading {format} files is turned off on this server.</Notice>}
+      {unsupported && <Notice tone="danger">Loading {formatLabel(format)} files is turned off on this server.</Notice>}
     </div>
   )
+}
+
+/** "a CSV (or .csv.gz), Parquet or NDJSON (.ndjson, .jsonl)" */
+function dropText(formats: string[]): string {
+  const names = formats.map((f) => (f === 'csv' ? 'CSV (or .csv.gz)' : f === 'ndjson' ? 'NDJSON (.ndjson, .jsonl, or gzipped)' : formatLabel(f)))
+  const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} or ${names[names.length - 1]}` : (names[0] ?? '')
+  return `a ${list}`
 }
 
 // ---------------------------------------------------------------- CSV options
@@ -214,6 +221,67 @@ function CheckRow({ id, checked, onChange, label }: { id: string; checked: boole
   )
 }
 
+// ---------------------------------------------------------------- skip bad rows
+
+/** The "skip rows with bad values" option as the form edits it. */
+export interface SkipForm {
+  skip: boolean
+  /** most rows to skip, as typed */
+  max: string
+}
+
+export const DEFAULT_SKIP: SkipForm = { skip: false, max: '1000' }
+
+/** Why the option cannot be sent as it is, or null. */
+export function skipProblem(f: SkipForm): string | null {
+  if (!f.skip) return null
+  const t = f.max.trim()
+  const n = Number(t)
+  return /^\d+$/.test(t) && Number.isSafeInteger(n) && n >= 1 ? null : 'Enter how many rows may be skipped: a whole number, 1 or more'
+}
+
+/** The plan fields of the option (none while it is off). */
+export function skipPlan(f: SkipForm): Pick<LoadPlan, 'skipBadRows' | 'maxSkippedRows'> {
+  return f.skip ? { skipBadRows: true, maxSkippedRows: Number(f.max.trim()) } : {}
+}
+
+/**
+ * "Skip rows with bad values (up to N)" (feature "skipBadRows"). Off by
+ * default: a bad value fails the whole load (DATA_LOADING §12.4).
+ */
+export function SkipBadRowsOption({ value, onChange, disabled }: { value: SkipForm; onChange: (v: SkipForm) => void; disabled?: boolean }) {
+  const id = useId()
+  const problem = skipProblem(value)
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
+        <Checkbox id={`${id}-c`} checked={value.skip} disabled={disabled} onCheckedChange={(v) => onChange({ ...value, skip: v })} />
+        <label htmlFor={`${id}-c`}>Skip rows with bad values</label>
+        <span className="flex items-center gap-1.5 text-muted">
+          (up to
+          <Input
+            type="number"
+            inputMode="numeric"
+            min={1}
+            step={1}
+            aria-label="Most rows to skip"
+            aria-invalid={!!problem}
+            aria-describedby={`${id}-h`}
+            value={value.max}
+            disabled={disabled || !value.skip}
+            onChange={(e) => onChange({ ...value, max: e.target.value })}
+            className="h-7 w-24 font-mono text-[12px]"
+          />
+          rows)
+        </span>
+      </div>
+      <p id={`${id}-h`} className={cn('text-[11.5px]', problem ? 'text-danger' : 'text-subtle')}>
+        {problem ?? 'Rows with a value that does not convert are left out and listed after the load; one more than this fails it. A damaged file still fails.'}
+      </p>
+    </div>
+  )
+}
+
 // ---------------------------------------------------------------- notes
 
 export function Notice({ tone, children, className }: { tone: 'warning' | 'danger' | 'info'; children: ReactNode; className?: string }) {
@@ -257,8 +325,14 @@ export function WarningList({ items, label }: { items: LoadWarning[] | null | un
   )
 }
 
-/** The sample rows the preview returned (CSV: as written; nulls marked). */
-export function SampleRows({ columns, rows, caption }: { columns: string[]; rows: (string | null)[][]; caption: string }) {
+/** A preview cell as text: strings as written, other values (nested NDJSON values) as JSON. */
+export function cellText(v: PreviewCell | undefined): string | null {
+  if (v == null) return null
+  return typeof v === 'string' ? v : JSON.stringify(v)
+}
+
+/** The sample rows the preview returned (CSV: as written; NDJSON: nested values as JSON text; nulls marked). */
+export function SampleRows({ columns, rows, caption }: { columns: string[]; rows: PreviewCell[][]; caption: string }) {
   if (!rows.length) return null
   return (
     <div className="max-h-80 overflow-auto rounded-[var(--radius-card)] border border-border">
@@ -277,7 +351,7 @@ export function SampleRows({ columns, rows, caption }: { columns: string[]; rows
           {rows.map((r, i) => (
             <tr key={i} className="border-b border-border last:border-0">
               {columns.map((_, j) => {
-                const v = r[j]
+                const v = cellText(r[j])
                 return (
                   <td key={j} className="max-w-64 truncate whitespace-nowrap px-2.5 py-1.5 font-mono" title={v ?? 'null'}>
                     {v == null ? <span className="text-subtle italic">null</span> : v}
@@ -343,36 +417,102 @@ export function LoadFailurePanel({ failure, actions }: { failure: LoadFailure; a
           <p className="mt-0.5 break-words text-[12.5px]">{failure.message}</p>
         </div>
       </div>
-      {failure.rowErrors.length > 0 && (
-        <div className="max-h-64 overflow-auto rounded-[var(--radius-control)] border border-border bg-bg">
-          <table className="w-full border-collapse text-[12px]">
-            <caption className="sr-only">Rejected rows</caption>
-            <thead className="sticky top-0 bg-bg-subtle">
-              <tr className="border-b border-border text-left text-muted">
-                <th scope="col" className="h-7 px-2.5 font-medium">Line</th>
-                <th scope="col" className="px-2.5 font-medium">Row</th>
-                <th scope="col" className="px-2.5 font-medium">Column</th>
-                <th scope="col" className="px-2.5 font-medium">Problem</th>
-              </tr>
-            </thead>
-            <tbody>
-              {failure.rowErrors.map((e, i) => (
-                <tr key={i} className="border-b border-border last:border-0 align-top">
-                  <td className="px-2.5 py-1.5 tabular">{e.line ?? '—'}</td>
-                  <td className="px-2.5 py-1.5 tabular">{e.row ?? '—'}</td>
-                  <td className="px-2.5 py-1.5 font-mono">{e.column ?? '—'}</td>
-                  <td className="px-2.5 py-1.5 break-words">{e.message}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+      {failure.rowErrors.length > 0 && <RowErrorTable errors={failure.rowErrors} caption="Rejected rows" />}
       {actions && <div className="flex flex-wrap items-center justify-end gap-2">{actions}</div>}
     </div>
   )
 }
 
+/** Rows with their line, row, column and problem: rejected rows, or rows left out by "skip bad rows". */
+export function RowErrorTable({ errors, caption }: { errors: RowError[]; caption: string }) {
+  return (
+    <div className="max-h-64 overflow-auto rounded-[var(--radius-control)] border border-border bg-bg">
+      <table className="w-full border-collapse text-[12px]">
+        <caption className="sr-only">{caption}</caption>
+        <thead className="sticky top-0 bg-bg-subtle">
+          <tr className="border-b border-border text-left text-muted">
+            <th scope="col" className="h-7 px-2.5 font-medium">Line</th>
+            <th scope="col" className="px-2.5 font-medium">Row</th>
+            <th scope="col" className="px-2.5 font-medium">Column</th>
+            <th scope="col" className="px-2.5 font-medium">Problem</th>
+          </tr>
+        </thead>
+        <tbody>
+          {errors.map((e, i) => (
+            <tr key={i} className="border-b border-border last:border-0 align-top">
+              <td className="px-2.5 py-1.5 tabular">{e.line ?? '—'}</td>
+              <td className="px-2.5 py-1.5 tabular">{e.row ?? '—'}</td>
+              <td className="px-2.5 py-1.5 font-mono">{e.column ?? '—'}</td>
+              <td className="px-2.5 py-1.5 break-words">{e.message}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+const count = (n: number, one: string, many = `${one}s`) => `${formatNumber(n)} ${n === 1 ? one : many}`
+
+/** One line for a toast: rows, files and snapshot, then what the Phase 2 options did. */
 export function resultSummary(r: LoadResult): string {
-  return `${formatNumber(r.rows)} rows · ${formatNumber(r.dataFiles)} data file${r.dataFiles === 1 ? '' : 's'} · snapshot ${String(r.snapshotId)}`
+  const parts = [count(r.rows, 'row'), count(r.dataFiles, 'data file'), `snapshot ${String(r.snapshotId)}`]
+  if (r.replaced) parts.push(`${count(r.removedRows ?? 0, 'row')} removed`)
+  if (r.skippedRows) parts.push(`${count(r.skippedRows, 'row')} skipped`)
+  if (r.addedColumns?.length) parts.push(`${r.addedColumns.length === 1 ? 'column' : 'columns'} ${r.addedColumns.join(', ')} added`)
+  return parts.join(' · ')
+}
+
+/** Whether a result has more to show than its toast: skipped rows, a replace, added columns. */
+export function resultHasReport(r: LoadResult): boolean {
+  return !!r.skippedRows || !!r.replaced || !!r.addedColumns?.length
+}
+
+/**
+ * A successful load and what the Phase 2 options did: the rows a replace
+ * removed, the columns added, and the rows skipped with a sample of why.
+ */
+export function LoadResultPanel({ result, title, actions }: { result: LoadResult; title: string; actions?: ReactNode }) {
+  const skipped = result.skippedRows ?? 0
+  const sample = result.skipped ?? []
+  const added = result.addedColumns ?? []
+  return (
+    <section aria-label={title} className="flex flex-col gap-3 rounded-[var(--radius-card)] border border-success/40 bg-success-subtle/40 p-4">
+      <div role="status" className="flex items-start gap-2">
+        <CircleCheck className="mt-0.5 size-4 shrink-0 text-success" aria-hidden />
+        <div className="min-w-0 text-[12.5px]">
+          <p className="text-[13px] font-semibold">{title}</p>
+          <p className="mt-0.5 tabular text-muted">{resultSummary(result)}</p>
+        </div>
+      </div>
+      <ul className="flex flex-col gap-1 text-[12.5px]">
+        {result.replaced && (
+          <li>
+            Replaced the table contents in one snapshot: removed {count(result.removedRows ?? 0, 'row')} ({count(result.removedFiles ?? 0, 'data file')}) and added {count(result.rows, 'row')}. Older snapshots keep the removed rows until
+            they are expired.
+          </li>
+        )}
+        {added.length > 0 && (
+          <li>
+            Added {added.length === 1 ? 'column' : 'columns'}{' '}
+            {added.map((c, i) => (
+              <span key={c}>
+                {i > 0 && ', '}
+                <span className="font-mono">{c}</span>
+              </span>
+            ))}{' '}
+            to the table.
+          </li>
+        )}
+        {skipped > 0 && (
+          <li className="font-medium text-warning">
+            {count(skipped, 'row')} skipped
+            {sample.length > 0 && sample.length < skipped && <span className="font-normal text-muted"> (the first {formatNumber(sample.length)} are listed)</span>}
+          </li>
+        )}
+      </ul>
+      {skipped > 0 && sample.length > 0 && <RowErrorTable errors={sample} caption="Skipped rows" />}
+      {actions && <div className="flex flex-wrap items-center justify-end gap-2">{actions}</div>}
+    </section>
+  )
 }

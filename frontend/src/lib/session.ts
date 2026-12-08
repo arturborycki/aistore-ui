@@ -32,7 +32,7 @@ export interface Me {
   features?: {
     semantic?: { enabled: boolean; bucket?: string; serving?: boolean }
     /** loading files into tables (absent on servers without it: off) */
-    load?: { enabled: boolean; maxBytes?: number; formats?: string[] }
+    load?: { enabled: boolean; maxBytes?: number; formats?: string[]; features?: string[] }
   }
   version: string
 }
