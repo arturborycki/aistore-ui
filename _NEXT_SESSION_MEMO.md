@@ -86,7 +86,15 @@ _Last updated: 2026-12-08._
   - **docs/AISTOR_ISSUES.md** has three AIStor preview bugs written up to
     file with MinIO: §1 the geometry crash (**file privately via SUBNET**;
     the user files it), §2 lower-case `parquet` in manifests refused,
-    §3 an empty array in a shredded variant shown as null.
+    §3 an empty array in a variant shown as null (shredded or not).
+  - #89: the lab smoke test of main found two **arrow-go v18.9.0 bugs**
+    (written up in AISTOR_ISSUES.md for apache/arrow-go; not filed yet):
+    shredding writes an empty array as two list entries, so later rows'
+    lists land in the wrong rows (data corruption), and variant
+    `MarshalJSON` writes `[]` as null. Shredded loads now refuse values
+    holding an empty array (`load/shredguard.go`; the canary test
+    `TestArrowGoShredsEmptyArraysWrongly` fails when arrow-go is fixed,
+    then drop the guard); the preview uses `source.VariantJSON`.
 
 - **2026-12-05: v0.3.1** (#55, #56, #44, #51–#53, #58; #59 pins the TrueNAS
   YAML app).
@@ -207,9 +215,10 @@ _Last updated: 2026-12-08._
    upgrade, and "Run now" on the user's AIStor.
 2. **Data loading follow-ups:** nothing open from the plan. Watch
    iceberg-go for a first_row_id setter to drop the reflection in
-   `assignRowIDs`. When AIStor fixes the bugs in docs/AISTOR_ISSUES.md,
+   `assignRowIDs`. Watch arrow-go for the shredding fix (canary test). When
+   AIStor fixes the bugs in docs/AISTOR_ISSUES.md,
    narrow the preview guard (`catalog/preview_guard.go`).
-3. **Next release (v0.5.0): the batch is complete** (#70–#88); cut it when
+3. **Next release (v0.5.0): the batch is complete** (#70–#89); cut it when
    the user says so: loading Phases 2–3 with v3 types and shredding, Ossie
    validate, branches and metadata cleanup, statistics, scale work, local
    previews.

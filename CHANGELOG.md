@@ -94,6 +94,9 @@ All notable changes to this project are documented here. Versions follow
   still stops a partitioned load as rows arrive. Without the option, loads
   now always write unshredded, even if the table sets
   `write.parquet.shred-variants`. The lab AIStor accepts the files.
+  Values that hold an empty array cannot be shredded yet: arrow-go 18.9
+  writes shredded empty arrays wrongly (the lists of later rows move to
+  the wrong rows), so such a load is refused and nothing is committed.
   The load result says, per column, which fields were stored as typed
   columns (read back from the written files' footers), or that the column
   was not shredded and why; the snapshot summary records
@@ -166,7 +169,9 @@ All notable changes to this project are documented here. Versions follow
   Iceberg field ids are matched by column name when the table has no name
   mapping.
 - Tables with `variant` columns are previewed by the UI server as well:
-  AIStor's preview shows an empty array in a shredded variant as null.
+  AIStor's preview shows an empty array in a variant value as null. The
+  UI server shows it as `[]` (arrow-go's JSON encoding of variants writes
+  null too, so the server uses its own).
 - docs/AISTOR_ISSUES.md: three AIStor preview bugs, written up to file
   with MinIO.
 

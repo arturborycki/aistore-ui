@@ -89,7 +89,7 @@ func checkedVariant(s *extensions.VariantArray, i int) (v variant.Value, err err
 	if v, err = s.Value(i); err != nil {
 		return variant.Value{}, err
 	}
-	if _, err := v.MarshalJSON(); err != nil {
+	if _, err := VariantJSON(v); err != nil { // not arrow-go's MarshalJSON: it refuses NaN and ±Inf
 		return variant.Value{}, err
 	}
 	return v, nil

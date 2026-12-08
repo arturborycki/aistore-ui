@@ -21,9 +21,9 @@ import (
 // preview: the UI server reads the rows itself (Deps.LocalRead, the load
 // package), or refuses when it has no local reader.
 //
-// Variant columns preview without harm, but AIStor shows parts of shredded
-// variant values wrongly (an empty array in a shredded field comes back as
-// null; seen on the lab cluster 2026-12-08 with files the loader shreds).
+// Variant columns preview without harm, but AIStor shows an empty array in a
+// variant value as null, shredded or not (seen on the lab cluster
+// 2026-12-08; arrow-go's variant JSON encoder does the same).
 // Tables with variant columns are read locally too; without a local reader
 // they still go to AIStor.
 //
