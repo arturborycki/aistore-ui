@@ -34,6 +34,31 @@ _Last updated: 2026-12-07._
 
 ## Done in the last sessions
 
+- **2026-12-07, after v0.4.0 (Unreleased, batching toward v0.5.0).** The
+  user wants larger releases: keep merging, don't release per feature.
+  - #70: `make e2e-live-load`, a browser run of loading against the lab
+    cluster as the limited user `uitest-loader` (3/3).
+  - #71: **Data loading Phase 2**: NDJSON, `bucket`/`truncate`
+    partitions, sort order, skip bad rows, new columns in the same commit,
+    replace contents (one overwrite snapshot), create-and-load in one staged
+    commit. Checked on the lab cluster (DATA_LOADING.md §15).
+  - #72: Ossie `POST /ossie/v1/validate`, MCP `validate_model`, portability
+    report.
+  - #73: branches (move, fast-forward), rollback only to ancestors, metadata
+    cleanup (`remove-schemas`, `remove-partition-specs`), snapshot log, view
+    revert.
+  - #74: statistics files (Puffin) panel and footer endpoint, v3 geo and
+    variant bounds, `source-ids`, read-only encryption keys.
+  - #75: **Data loading Phase 3**: add existing Parquet files (server-side
+    copy, name mapping) and Excel (.xlsx). Checked on the lab cluster
+    (DATA_LOADING.md §16). AIStor accepts a cross-bucket `CopyObject` into a
+    table bucket.
+  - The `uitest-loader` policy also has browse actions and read access to
+    `aistor-semantics/uitest_import/` (AIStor answers 404 for namespaces
+    without `GetNamespace`).
+  - In progress: loading `variant`/`geometry`/`geography` columns; scale
+    work (virtualized lists, paged `listAll*`).
+
 - **2026-12-05: v0.3.1** (#55, #56, #44, #51–#53, #58; #59 pins the TrueNAS
   YAML app).
   - #55: column types follow the format version (v3: `timestamp_ns`,
@@ -151,20 +176,21 @@ _Last updated: 2026-12-07._
 1. **The user upgrades the TrueNAS app to 0.4.0** (they run 0.3.0 since
    2026-12-04). Then try a v3 table with the new types, the namespace
    upgrade, and "Run now" on the user's AIStor.
-2. **Data loading follow-ups:** released in 0.4.0 (off by default); a
-   Phase 1 browser walk on the lab cluster (e2e-live-write); then Phase 2
-   (NDJSON, bucket/truncate partitions, new columns, skip bad rows,
-   replace contents). Watch iceberg-go for a first_row_id setter to drop
+2. **Data loading follow-ups:** Phases 1–3 are done (off by default).
+   Remaining: `variant`/`geometry`/`geography` (in progress), a live check
+   of those on AIStor. Watch iceberg-go for a first_row_id setter to drop
    the reflection in `assignRowIDs`.
-3. **Watch for the Renovate PR on truenas/apps** bumping
+3. **Next release (v0.5.0)** when the batch is complete and the user says
+   so: loading Phases 2–3, Ossie validate, branches and metadata cleanup,
+   statistics, scale work.
+4. **Watch for the Renovate PR on truenas/apps** bumping
    `iceberg-catalog-ui` to 0.3.x, then refresh `deploy/truenas-catalog/`.
    Optional: our own PR adding a serving toggle to the catalog form.
-4. **TypeScript 7:** Dependabot ignores the major version. typescript-eslint
+5. **TypeScript 7:** Dependabot ignores the major version. typescript-eslint
    8.72.1 still supports TypeScript below 6.1 only. When that changes,
    comment `@dependabot unignore typescript` and upgrade both.
-5. Ideas not started:
-   - a staged-create UI;
-   - an OIDC section in the catalog app's form.
+6. Idea not started: an OIDC section in the catalog app's form. (Staged
+   create shipped as create-and-load in #71.)
 
 ## Blockers and open questions
 
