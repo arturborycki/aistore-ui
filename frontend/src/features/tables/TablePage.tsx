@@ -54,8 +54,9 @@ import { AccessPanel } from '@/features/warehouses/AccessPanel'
 import { PropertiesEditor } from '@/features/namespaces/PropertiesEditor'
 import { CommitBar, useTableCommit } from './CommitBar'
 import { DropTableDialog, RenameDialog } from './EntityDialogs'
-import { EvolvePartitionDialog, EvolveSchemaDialog, EvolveSortDialog, ExpireSnapshotsDialog, RefDialog, RemoveRefDialog, RollbackDialog, UpgradeFormatDialog } from './EvolveDialogs'
+import { EvolvePartitionDialog, EvolveSchemaDialog, EvolveSortDialog, ExpireSnapshotsDialog, FastForwardDialog, MoveBranchDialog, RefDialog, RemoveRefDialog, RollbackDialog, UpgradeFormatDialog } from './EvolveDialogs'
 import { MaintenanceHealthBadge, MaintenanceTab, useMaintenanceStatus } from './MaintenanceTab'
+import { MetadataCleanup } from './MetadataCleanup'
 import { MetadataTab } from './MetadataTab'
 import { PartitionsTab } from './PartitionsTab'
 import { PreviewTab } from './PreviewTab'
@@ -201,7 +202,8 @@ export function TablePage() {
   const loadable = canLoad(useLoadCapabilities())
   type DialogState =
     | { kind: 'schema' | 'spec' | 'sort' | 'upgrade' }
-    | { kind: 'rollback'; snapshot: Int64 }
+    | { kind: 'rollback' | 'move-branch'; snapshot: Int64 }
+    | { kind: 'fast-forward'; branch: string }
     | { kind: 'ref'; snapshot?: Int64; name?: string }
     | { kind: 'remove-ref'; name: string }
     | { kind: 'expire'; snapshots: Int64[] }
@@ -442,6 +444,8 @@ export function TablePage() {
             md={md}
             actions={{
               onRollback: (snapshot) => setDialog({ kind: 'rollback', snapshot }),
+              onMoveBranch: (snapshot) => setDialog({ kind: 'move-branch', snapshot }),
+              onFastForward: (branch) => setDialog({ kind: 'fast-forward', branch }),
               onCreateRef: (snapshot) => setDialog({ kind: 'ref', snapshot }),
               onEditRef: (name) => setDialog({ kind: 'ref', name }),
               onRemoveRef: (name) => setDialog({ kind: 'remove-ref', name }),
@@ -456,7 +460,10 @@ export function TablePage() {
           </TabsContent>
         )}
         <TabsContent value="maintenance">
-          <MaintenanceTab cluster={cluster} wh={wh} ns={ns} table={table} md={md} onExpire={(snapshots) => setDialog({ kind: 'expire', snapshots })} />
+          <div className="flex flex-col gap-5">
+            <MaintenanceTab cluster={cluster} wh={wh} ns={ns} table={table} md={md} onExpire={(snapshots) => setDialog({ kind: 'expire', snapshots })} />
+            <MetadataCleanup cluster={cluster} wh={wh} ns={ns} table={table} md={md} id={identifier} commit={commit} />
+          </div>
         </TabsContent>
         <TabsContent value="properties">
           <Card>
@@ -484,7 +491,7 @@ export function TablePage() {
             <StatisticsPanel md={md} where={{ cluster, wh, ns, table }} id={identifier} commit={commit} />
             <EncryptionKeysCard md={md} />
           </div>
-          <MetadataTab name={table} metadata={md} location={q.data['metadata-location']} log={md['metadata-log']} />
+          <MetadataTab name={table} metadata={md} location={q.data['metadata-location']} log={md['metadata-log']} snapshotLog={md['snapshot-log']} snapshots={md.snapshots} currentSnapshot={md['current-snapshot-id']} />
         </TabsContent>
         <TabsContent value="access">
           <AccessPanel warehouse={wh} resource={{ kind: 'table', uuid: md['table-uuid'] }} />
@@ -504,6 +511,10 @@ export function TablePage() {
             return <UpgradeFormatDialog {...base} open />
           case 'rollback':
             return <RollbackDialog {...base} open snapshotId={dialog.snapshot} />
+          case 'move-branch':
+            return <MoveBranchDialog {...base} open snapshotId={dialog.snapshot} />
+          case 'fast-forward':
+            return <FastForwardDialog {...base} open branch={dialog.branch} />
           case 'ref':
             return <RefDialog {...base} open snapshotId={dialog.snapshot} editName={dialog.name} />
           case 'remove-ref':

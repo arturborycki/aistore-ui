@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useParams, useSearchParams } from 'react-router'
-import { Code, Ellipsis, FileJson, FilePen, History, Info, KeyRound, ListTree, Pencil, SlidersHorizontal, Trash2 } from 'lucide-react'
+import { Code, Ellipsis, FileJson, FilePen, History, Info, KeyRound, ListTree, Pencil, SlidersHorizontal, Trash2, Undo2 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { CopyButton, CopyText } from '@/components/ui/copy-button'
@@ -15,10 +15,9 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { commitView, loadView, resourceArn } from '@/lib/catalog'
 import { useToast } from '@/components/ui/toast'
 import { PropertiesEditor } from '@/features/namespaces/PropertiesEditor'
-import { EditViewDialog } from './ViewEditors'
+import { EditViewDialog, RevertViewDialog, SqlDiff } from './ViewEditors'
 import type { LoadViewResult } from '@/lib/iceberg'
 import { cn } from '@/lib/cn'
-import { diffLines } from '@/lib/diff'
 import { formatDateTime, formatRelative } from '@/lib/format'
 import { currentViewVersion, type ViewMetadata, type ViewVersion } from '@/lib/iceberg'
 import { decodeNamespaceParam, namespaceLabel } from '@/lib/namespace'
@@ -53,13 +52,13 @@ function DialectSql({ version }: { version: ViewVersion }) {
   )
 }
 
-function VersionsTab({ md }: { md: ViewMetadata }) {
+function VersionsTab({ md, onRevert }: { md: ViewMetadata; onRevert?: (versionId: number) => void }) {
   const versions = [...md.versions].sort((a, b) => b['version-id'] - a['version-id'])
   const [selected, setSelected] = useState(md['current-version-id'])
   const v = versions.find((x) => x['version-id'] === selected) ?? versions[0]
   const prev = versions.find((x) => x['version-id'] < v['version-id'])
   const sqlOf = (x?: ViewVersion) => x?.representations.find((r) => r.type === 'sql')?.sql ?? ''
-  const diff = useMemo(() => (prev ? diffLines(sqlOf(prev), sqlOf(v)) : []), [prev, v])
+  const isCurrent = v['version-id'] === md['current-version-id']
   return (
     <div className="grid gap-4 lg:grid-cols-[280px_minmax(0,1fr)]">
       <Card>
@@ -86,20 +85,20 @@ function VersionsTab({ md }: { md: ViewMetadata }) {
         </ol>
       </Card>
       <Card>
-        <CardHeader title={prev ? `Changes from v${prev['version-id']} to v${v['version-id']}` : `Version ${v['version-id']} (initial)`} description={formatDateTime(v['timestamp-ms'])} />
+        <CardHeader
+          title={prev ? `Changes from v${prev['version-id']} to v${v['version-id']}` : `Version ${v['version-id']} (initial)`}
+          description={formatDateTime(v['timestamp-ms'])}
+          actions={
+            onRevert &&
+            !isCurrent && (
+              <Button size="sm" variant="outline" onClick={() => onRevert(v['version-id'])}>
+                <Undo2 /> Make v{v['version-id']} current…
+              </Button>
+            )
+          }
+        />
         {prev ? (
-          <pre className="overflow-auto py-2 font-mono text-[12.5px] leading-6">
-            {diff.map((d, i) => (
-              <div key={i} className={cn('flex', d.kind === 'add' && 'bg-success-subtle', d.kind === 'del' && 'bg-danger-subtle')}>
-                <span className="w-10 shrink-0 select-none pr-2 text-right text-subtle">{d.a ?? ''}</span>
-                <span className="w-10 shrink-0 select-none pr-2 text-right text-subtle">{d.b ?? ''}</span>
-                <span className={cn('w-5 shrink-0 select-none text-center', d.kind === 'add' ? 'text-success' : d.kind === 'del' ? 'text-danger' : 'text-subtle')}>
-                  {d.kind === 'add' ? '+' : d.kind === 'del' ? '−' : ' '}
-                </span>
-                <code className="whitespace-pre pr-4">{d.text}</code>
-              </div>
-            ))}
-          </pre>
+          <SqlDiff before={sqlOf(prev)} after={sqlOf(v)} />
         ) : (
           <SqlView sql={sqlOf(v)} />
         )}
@@ -120,6 +119,7 @@ export function ViewPage() {
   const [renaming, setRenaming] = useState(false)
   const [dropping, setDropping] = useState(false)
   const [editing, setEditing] = useState(false)
+  const [reverting, setReverting] = useState<number | null>(null)
   const qc = useQueryClient()
   const toast = useToast()
   const key = qk.view(cluster, wh, ns, view)
@@ -193,7 +193,7 @@ export function ViewPage() {
           </Card>
         </TabsContent>
         <TabsContent value="versions">
-          <VersionsTab md={md} />
+          <VersionsTab md={md} onRevert={setReverting} />
         </TabsContent>
         <TabsContent value="schema">
           <SchemaTree schemas={md.schemas} currentId={schemaId} />
@@ -231,6 +231,7 @@ export function ViewPage() {
         </TabsContent>
       </Tabs>
       <EditViewDialog cluster={cluster} wh={wh} ns={ns} view={view} md={md} open={editing} onOpenChange={setEditing} />
+      {reverting != null && <RevertViewDialog cluster={cluster} wh={wh} ns={ns} view={view} md={md} versionId={reverting} open onOpenChange={(v) => !v && setReverting(null)} />}
       <RenameDialog kind="view" cluster={cluster} wh={wh} ns={ns} name={view} open={renaming} onOpenChange={setRenaming} onRenamed={(nns, n) => navigate(paths.view(cluster, wh, nns, n), { replace: true })} />
       <DropViewDialog cluster={cluster} wh={wh} ns={ns} name={view} open={dropping} onOpenChange={setDropping} onDropped={() => navigate(`${paths.namespace(cluster, wh, ns)}?tab=views`, { replace: true })} />
     </div>
