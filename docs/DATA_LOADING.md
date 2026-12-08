@@ -1,6 +1,6 @@
 # Loading data into tables — Design
 
-Status: **Phases 1 and 2 implemented** (2026-12-07; off by default, `load.enabled`), Phase 3 proposed. Written 2026-12-04 against UI v0.3.0. Where the implementation differs from this design, §14 and §15 say so. · Scope: create a table from a file, and append a file's rows to an existing table, from the browser, as the signed-in user.
+Status: **Phases 1–3 implemented** (2026-12-07; off by default, `load.enabled`) except loading `variant`, `geometry` and `geography` columns (§16). Written 2026-12-04 against UI v0.3.0. Where the implementation differs from this design, §14–§16 say so. · Scope: create a table from a file, and append a file's rows to an existing table, from the browser, as the signed-in user.
 
 Facts marked **[verify]** come from documentation or memory, not from a test against AIStor, and must be confirmed in the Phase 0 spike (§11). The spike resolved those for Phase 1 (§13); the remaining ones concern Phase 2–3 types.
 
@@ -292,7 +292,7 @@ Configuration (`load.*`, all also `AISTOR_UI_LOAD_*`):
 | **0. Spike** (2–3 days) | iceberg-go writer pieces with our `io` and commit adapter vs arrow-go + own manifests; binary size and memory per load; on the lab cluster, one append each to a v2 and a v3 table, checking object-write permissions and v3 `first-row-id` handling; check AIStor's `append` update | A written choice of library, measured numbers, and the [verify] items in this document resolved |
 | **1. MVP** | CSV (+gzip) and Parquet (rewritten); append; create-from-file (create, then append); preview and mapping UI; unpartitioned, identity and time-transform partitions; limits, audit, `load.enabled` flag; ≤ 512 MiB | e2e green; reading back with Spark/PyIceberg works |
 | **2.** ✅ | NDJSON; `bucket`/`truncate` partitions; sort order; add new file columns to the table in the same commit; skip-bad-rows mode with a report; replace table contents (type-the-name confirmation); staged create (create and load in one commit) | Done 2026-12-07 (§15) |
-| **3.** | Add existing Parquet files (copy + commit); v3 `variant`, `geometry`, `geography`; Excel (`.xlsx`, first sheet) | |
+| **3.** | Add existing Parquet files (copy + commit); v3 `variant`, `geometry`, `geography`; Excel (`.xlsx`, first sheet) | Parquet import and Excel done 2026-12-07 (§3.3, §4.5, §16); `variant`/`geometry`/`geography` not yet |
 
 ---
 
@@ -385,6 +385,16 @@ All Phase 2 items, each listed in `Capabilities.Features` so the UI shows only w
 **Checked on the lab cluster** (as the limited user of §8 plus browse permissions, through the UI server's API): create-and-load of a 20 000-row CSV into a v3 table partitioned by month (AIStor accepts the staged-create commit, including `assign-uuid` and `set-location`); an append that adds a `channel` column and skips 2 bad rows (one commit, schema 1); replace (one `overwrite` snapshot removing 20 098 rows in 11 files and adding 3; `next-row-id` 20 101); create-and-load onto an existing table refused with 409; NDJSON create-and-load into a v3 table with `bucket[4]` + `truncate[2]` partitions and a sort order (4 999 rows, 1 non-JSON line skipped, 16 files, every file sorted and marked `sort_order_id` 1). Read back with PyIceberg. Tables dropped afterwards.
 
 **Bug found during integration:** the NDJSON reader numbered its mapping-check schema 1..n while keeping the table's nested types, so a struct column's child ids could collide and the request panicked (create-and-load of NDJSON with a struct column). Fixed with a regression test.
+
+## 16. Phase 3 implementation (2026-12-07)
+
+- **Add existing Parquet files** (§3.3, feature `importParquet`): routes `GET …/t/{table}/import/list`, `POST …/import/check`, `POST …/import`. Footers are read with the user's credentials and checked strictly (types an Iceberg writer produces, plus the spec's promotions; INT96, millisecond or local/UTC mismatches, unsigned ints, 2-level lists and extra columns are refused). Files are matched by field id, or by name through the table's name mapping, which the commit sets (`schema.name-mapping.default`, now allowed up to 512 KiB by the BFF's validation) when a file has no ids. Each file must fall in one partition. Files are copied server-side (`CopyObject`, conditional on the checked ETag) to `<data>/import/<load-id>/` and committed in one append with snapshot summary `aistor-ui.import=parquet`. Up to 100 files, each at most 5 GiB. Sources are never changed.
+- **Excel** (§4.5): read with the standard library only (no spreadsheet library at run time; +188 KiB binary); hostile workbooks refused before large allocations; staged like Parquet; previews of large workbooks from byte ranges (≤16 MiB).
+- **Not yet: `variant`, `geometry`, `geography` columns.** Feasible with the libraries already shipped: arrow-go v18 writes the Parquet VARIANT and GEOMETRY/GEOGRAPHY logical types, and iceberg-go v0.8.0 maps the Iceberg types to them and computes geo bounds. Still to build: JSON → variant and WKT/WKB/GeoJSON → WKB conversion in `source`, inference and UI choices, and a check that AIStor accepts and serves such tables.
+
+**Checked on the lab cluster** as the limited user (load policy, browse permissions, and read access to one source prefix): a v3 table created from a Parquet file; listing a source folder in another bucket; the check refusing a file with millisecond timestamps; two files copied in (5 000 rows), matched by name, with the name mapping set. **AIStor accepts a cross-bucket `CopyObject` into the table bucket** with `s3:GetObject` on the source and the table-data write permission. An Excel workbook's second sheet loaded with an error cell as null. PyIceberg read both tables back exactly (name-mapped files included; amount total equal to the sources). Tables and source objects removed afterwards.
+
+**Permissions for importing:** `s3:ListBucket` (prefix) and `s3:GetObject` on the source, plus the load set of §8.
 
 ---
 
