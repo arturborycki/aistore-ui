@@ -1,24 +1,30 @@
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { useQuery } from '@tanstack/react-query'
 import { Link, useParams } from 'react-router'
 import { ChevronRight, Columns3, KeyRound, LoaderCircle, LockKeyhole, RefreshCw, Search, TriangleAlert } from 'lucide-react'
-import { listAllNamespaces, listAllTables, listAllViews, listAllWarehouses } from '@/lib/catalog'
+import { listNamespacesPage, listTablesPage, listViewsPage, listWarehousesPage } from '@/lib/catalog'
 import { currentSchema, typeLabel, type IcebergType, type NestedField } from '@/lib/iceberg'
 import { ApiError } from '@/lib/api'
 import { cn } from '@/lib/cn'
 import { decodeNamespaceParam, encodeNamespace, sameNamespace, type Namespace } from '@/lib/namespace'
+import { useTokenList } from '@/lib/paged'
 import { getPref, setPref } from '@/lib/prefs'
+import { useDebounced } from '@/lib/useStatsList'
 import { useTableRefs } from '@/lib/useTableRefs'
 import { EntityIcon } from '@/components/ui/entity-icon'
 import { Tooltip } from '@/components/ui/tooltip'
 import { paths } from './paths'
 
 const INDENT = 14
-/** Rows rendered per level before a "Show more" row (large catalogs). */
+/**
+ * Rows rendered per level before a "Show more" row (large catalogs), and
+ * entries read per request: levels are listed one page at a time.
+ */
 export const TREE_PAGE = 200
 
+/** Cached as InfiniteData<TokenPage<…>> (see lib/paged). */
 export const treeKeys = {
   warehouses: (cluster: string) => ['tree', cluster, 'warehouses'] as const,
+  warehouseSearch: (cluster: string, search: string) => ['tree', cluster, 'warehouse-search', search] as const,
   namespaces: (cluster: string, wh: string, parent: Namespace) => ['tree', cluster, 'ns', wh, parent.join('\u001f')] as const,
   tables: (cluster: string, wh: string, ns: Namespace) => ['tree', cluster, 'tables', wh, ns.join('\u001f')] as const,
   views: (cluster: string, wh: string, ns: Namespace) => ['tree', cluster, 'views', wh, ns.join('\u001f')] as const,
@@ -36,18 +42,68 @@ function nestedFields(t: IcebergType): NestedField[] | null {
   return null
 }
 
-/** Renders `items` TREE_PAGE at a time, followed by a "Show more" tree item. */
-function Capped<T>({ items, depth, moreId, children }: { items: T[]; depth: number; moreId: string; children: (item: T) => ReactNode }) {
+/** A level listed page by page (see useTokenList). */
+interface More {
+  hasMore: boolean
+  loadMore: () => Promise<unknown>
+  loadingMore: boolean
+  /** the last page request failed: wait for the user instead of retrying */
+  failed: boolean
+}
+
+/**
+ * Renders `items` TREE_PAGE at a time, followed by a "Show more" tree item.
+ * With `more`, the level is listed page by page: showing more reads the next
+ * page when the loaded items run out.
+ */
+function Capped<T>({
+  items,
+  depth,
+  moreId,
+  more,
+  fill = true,
+  children,
+}: {
+  items: T[]
+  depth: number
+  moreId: string
+  more?: More
+  /** read pages until `items` fills the window (off while a local filter narrows them) */
+  fill?: boolean
+  children: (item: T) => ReactNode
+}) {
   const [limit, setLimit] = useState(TREE_PAGE)
+  const hasMore = !!more?.hasMore
+  // Fill the window: read pages until `limit` items are loaded or the listing ends.
+  const short = fill && items.length < limit && hasMore && !more!.loadingMore && !more!.failed
+  useEffect(() => {
+    if (short) void more!.loadMore()
+  }, [short, more])
+  const hidden = Math.max(0, items.length - limit)
   return (
     <>
       {(items.length > limit ? items.slice(0, limit) : items).map(children)}
-      {items.length > limit && <MoreRow id={moreId} depth={depth} remaining={items.length - limit} onMore={() => setLimit((l) => l + TREE_PAGE)} />}
+      {(hidden > 0 || hasMore) && (
+        <MoreRow
+          id={moreId}
+          depth={depth}
+          remaining={hidden}
+          more={hasMore}
+          loading={!!more?.loadingMore}
+          failed={!!more?.failed}
+          // The effect above reads the next page when the loaded items run out;
+          // after a failed read, showing more tries it again.
+          onMore={() => {
+            if (more?.failed) void more.loadMore()
+            else setLimit((l) => l + TREE_PAGE)
+          }}
+        />
+      )}
     </>
   )
 }
 
-function MoreRow({ id, depth, remaining, onMore }: { id: string; depth: number; remaining: number; onMore: () => void }) {
+function MoreRow({ id, depth, remaining, more, loading, failed, onMore }: { id: string; depth: number; remaining: number; more: boolean; loading: boolean; failed: boolean; onMore: () => void }) {
   const focusId = useContext(FocusCtx)
   return (
     <div
@@ -56,15 +112,37 @@ function MoreRow({ id, depth, remaining, onMore }: { id: string; depth: number; 
       data-more=""
       aria-level={depth + 1}
       aria-selected={false}
+      aria-busy={loading || undefined}
       tabIndex={focusId === id ? 0 : -1}
-      onClick={onMore}
+      onClick={loading ? undefined : onMore}
       className="flex h-7 cursor-pointer items-center rounded-[5px] pr-1 text-[12.5px] text-accent-text hover:bg-surface focus-visible:outline-offset-[-2px]"
       style={{ paddingLeft: depth * INDENT + 24 }}
     >
-      Show {Math.min(remaining, TREE_PAGE).toLocaleString()} more
-      <span className="ml-1.5 text-subtle">({remaining.toLocaleString()} not shown)</span>
+      {loading ? (
+        <>
+          <LoaderCircle className="mr-1.5 size-3 animate-spin" /> Loading…
+        </>
+      ) : more ? (
+        <>
+          Show more
+          {failed ? (
+            <span className="ml-1.5 text-subtle">(failed to load, try again)</span>
+          ) : (
+            remaining > 0 && <span className="ml-1.5 text-subtle">({remaining.toLocaleString()}+ not shown)</span>
+          )}
+        </>
+      ) : (
+        <>
+          Show {Math.min(remaining, TREE_PAGE).toLocaleString()} more
+          <span className="ml-1.5 text-subtle">({remaining.toLocaleString()} not shown)</span>
+        </>
+      )}
     </div>
   )
+}
+
+function moreOf(list: { hasMore: boolean; loadMore: () => Promise<unknown>; loadingMore: boolean; query: { isFetchNextPageError: boolean } }): More {
+  return { hasMore: list.hasMore, loadMore: list.loadMore, loadingMore: list.loadingMore, failed: list.query.isFetchNextPageError }
 }
 
 /** Columns of an expanded table (current schema only: snapshots=refs). */
@@ -80,32 +158,36 @@ function ColumnNodes({ cluster, wh, ns, table, depth, expanded, toggle }: { clus
   const schema = currentSchema(q.data.metadata)
   const idents = new Set(schema?.['identifier-field-ids'] ?? [])
   const base = paths.table(cluster, wh, ns, table, 'schema')
-  const render = (fields: NestedField[], d: number, prefix: string): ReactNode =>
-    fields.map((f) => {
-      const kids = nestedFields(f.type)
-      const id = `c:${wh}/${encodeNamespace(ns)}/${table}/${prefix}${f.id}`
-      const open = expanded.has(id)
-      return (
-        <Row
-          key={f.id}
-          id={id}
-          depth={d}
-          to={`${base}&col=${f.id}`}
-          active={false}
-          expandable={!!kids}
-          open={open}
-          onToggle={() => toggle(id)}
-          icon={idents.has(f.id) ? <KeyRound className="size-3.5 shrink-0 text-accent-text" aria-label="Row key" /> : <Columns3 className="size-3.5 shrink-0 text-subtle" aria-hidden />}
-          label={f.name}
-          trailing={typeLabel(f.type)}
-          strong={f.required}
-          dense
-        >
-          {kids && render(kids, d + 1, `${prefix}${f.id}.`)}
-        </Row>
-      )
-    })
-  return <>{render(schema?.fields ?? [], depth, '')}</>
+  const field = (f: NestedField, d: number, prefix: string): ReactNode => {
+    const kids = nestedFields(f.type)
+    const id = `c:${wh}/${encodeNamespace(ns)}/${table}/${prefix}${f.id}`
+    const open = expanded.has(id)
+    return (
+      <Row
+        key={f.id}
+        id={id}
+        depth={d}
+        to={`${base}&col=${f.id}`}
+        active={false}
+        expandable={!!kids}
+        open={open}
+        onToggle={() => toggle(id)}
+        icon={idents.has(f.id) ? <KeyRound className="size-3.5 shrink-0 text-accent-text" aria-label="Row key" /> : <Columns3 className="size-3.5 shrink-0 text-subtle" aria-hidden />}
+        label={f.name}
+        trailing={typeLabel(f.type)}
+        strong={f.required}
+        dense
+      >
+        {kids && kids.map((k) => field(k, d + 1, `${prefix}${f.id}.`))}
+      </Row>
+    )
+  }
+  // Wide tables: top-level columns TREE_PAGE at a time.
+  return (
+    <Capped items={schema?.fields ?? []} depth={depth} moreId={`more:cols:${wh}/${encodeNamespace(ns)}/${table}`}>
+      {(f) => field(f, depth, '')}
+    </Capped>
+  )
 }
 
 /** Tables and views of an expanded namespace (leaf rows). */
@@ -113,16 +195,21 @@ function LeafNodes({ cluster, wh, ns, depth, expanded, toggle }: { cluster: stri
   const params = useParams()
   const activeNs = decodeNamespaceParam(params.ns)
   const here = params.wh === wh && sameNamespace(activeNs, ns)
-  const tables = useQuery({ queryKey: treeKeys.tables(cluster, wh, ns), queryFn: () => listAllTables(cluster, wh, ns), staleTime: 30_000 })
-  const views = useQuery({ queryKey: treeKeys.views(cluster, wh, ns), queryFn: () => listAllViews(cluster, wh, ns), staleTime: 30_000 })
+  // Tables first, then views (each read TREE_PAGE at a time); views show once every table is listed.
+  const tables = useTokenList(treeKeys.tables(cluster, wh, ns), (pageToken) => listTablesPage(cluster, wh, ns, { pageToken, pageSize: TREE_PAGE }), { staleTime: 30_000 })
+  const views = useTokenList(treeKeys.views(cluster, wh, ns), (pageToken) => listViewsPage(cluster, wh, ns, { pageToken, pageSize: TREE_PAGE }), { staleTime: 30_000 })
+  const tablesDone = !tables.hasMore && !tables.query.isPending
   const leaves = useMemo(
-    () => [...(tables.data ?? []).map((t) => ({ kind: 'table' as const, name: t.name })), ...(views.data ?? []).map((v) => ({ kind: 'view' as const, name: v.name }))],
-    [tables.data, views.data],
+    () => [...tables.items.map((t) => ({ kind: 'table' as const, name: t.name })), ...(tablesDone ? views.items.map((v) => ({ kind: 'view' as const, name: v.name })) : [])],
+    [tables.items, views.items, tablesDone],
   )
+  const tablesMore = moreOf(tables)
+  const viewsMore = moreOf(views)
+  const more: More = tables.hasMore ? tablesMore : viewsMore
   return (
     <>
-      {tables.isError && <div style={{ paddingLeft: depth * INDENT + 24 }}>{nodeError(tables.error)}</div>}
-      <Capped items={leaves} depth={depth} moreId={`more:leaves:${wh}/${encodeNamespace(ns)}`}>
+      {tables.query.isError && !tables.items.length && <div style={{ paddingLeft: depth * INDENT + 24 }}>{nodeError(tables.query.error)}</div>}
+      <Capped items={leaves} depth={depth} moreId={`more:leaves:${wh}/${encodeNamespace(ns)}`} more={more}>
         {({ kind, name }) => {
           const id = `${kind === 'table' ? 't' : 'v'}:${wh}/${encodeNamespace(ns)}/${name}`
           const open = kind === 'table' && expanded.has(id)
@@ -289,14 +376,18 @@ function NamespaceNodes({
 }) {
   const params = useParams()
   const leafActive = !!(params.table || params.view)
-  const q = useQuery({
-    queryKey: treeKeys.namespaces(cluster, wh, parent),
-    queryFn: () => listAllNamespaces(cluster, wh, parent),
-    staleTime: 30_000,
-  })
-  const items = useMemo(() => [...(q.data ?? [])].sort((a, b) => a[a.length - 1].localeCompare(b[b.length - 1])), [q.data])
+  const list = useTokenList(
+    treeKeys.namespaces(cluster, wh, parent),
+    async (pageToken) => {
+      const p = await listNamespacesPage(cluster, wh, parent, { pageToken, pageSize: TREE_PAGE })
+      return { ...p, items: p.items.sort((a, b) => a[a.length - 1].localeCompare(b[b.length - 1])) }
+    },
+    { staleTime: 30_000 },
+  )
+  const { items, query: q } = list
+  const more = moreOf(list)
   if (q.isPending) return null
-  if (q.isError) return <div style={{ paddingLeft: depth * INDENT + 24 }}>{nodeError(q.error)}</div>
+  if (q.isError && !items.length) return <div style={{ paddingLeft: depth * INDENT + 24 }}>{nodeError(q.error)}</div>
   if (items.length === 0 && parent.length === 0) {
     return (
       <div className="flex h-6 items-center text-[12px] text-subtle" style={{ paddingLeft: depth * INDENT + 24 }}>
@@ -305,7 +396,7 @@ function NamespaceNodes({
     )
   }
   return (
-    <Capped items={items} depth={depth} moreId={`more:ns:${wh}/${encodeNamespace(parent)}`}>
+    <Capped items={items} depth={depth} moreId={`more:ns:${wh}/${encodeNamespace(parent)}`} more={more}>
       {(ns) => {
         const id = `${wh}/${encodeNamespace(ns)}`
         const open = expanded.has(id)
@@ -346,7 +437,17 @@ export function ExplorerTree({ cluster }: { cluster: string }) {
   const [filter, setFilter] = useState('')
   const [focusId, setFocusId] = useState<string | null>(null)
   const treeRef = useRef<HTMLDivElement>(null)
-  const q = useQuery({ queryKey: treeKeys.warehouses(cluster), queryFn: () => listAllWarehouses(cluster), staleTime: 30_000 })
+  const all = useTokenList(treeKeys.warehouses(cluster), (pageToken) => listWarehousesPage(cluster, { pageToken, pageSize: TREE_PAGE }), { staleTime: 30_000 })
+  // While more warehouses exist than the loaded pages, the filter asks the server (AIStor's name search).
+  const term = useDebounced(filter.trim().toLowerCase(), 250)
+  const searching = !!term && (all.hasMore || all.query.isFetchNextPageError)
+  const found = useTokenList(treeKeys.warehouseSearch(cluster, term), (pageToken) => listWarehousesPage(cluster, { pageToken, pageSize: TREE_PAGE, search: term }), {
+    enabled: searching,
+    staleTime: 30_000,
+  })
+  const list = searching ? found : all
+  const q = list.query
+  const more = moreOf(list)
 
   // Reveal the current route in the tree (expand its warehouse and ancestors).
   const nsKey = activeNs.join('\u001f')
@@ -360,8 +461,10 @@ export function ExplorerTree({ cluster }: { cluster: string }) {
 
   const warehouses = useMemo(() => {
     const f = filter.trim().toLowerCase()
-    return (q.data ?? []).filter((w) => !f || w.toLowerCase().includes(f)).sort()
-  }, [q.data, filter])
+    const out = list.items.filter((w) => !f || w.toLowerCase().includes(f))
+    // A single page sorts as a whole; across pages, the catalog's order is kept.
+    return list.query.data?.pages.length === 1 ? out.sort() : out
+  }, [list.items, list.query.data, filter])
 
   // Keep exactly one tab stop: if the roving item is gone (collapsed, filtered
   // out, not loaded yet), fall back to the selected item or the first one.
@@ -417,8 +520,15 @@ export function ExplorerTree({ cluster }: { cluster: string }) {
         if (target.tagName === 'A') return // the focused link opens itself
         if (item.dataset.more != null) {
           item.click()
-          // Move to the first newly shown row, which takes the "Show more" row's place.
-          window.setTimeout(() => focus(treeItems(root)[i]))
+          // Move to the first newly shown row, which takes the "Show more" row's
+          // place once shown (after the next page arrives when one is read).
+          let tries = 0
+          const next = () => {
+            const el = treeItems(root)[i]
+            if (el && el.dataset.more == null) focus(el)
+            else if (tries++ < 200) window.setTimeout(next, 50)
+          }
+          window.setTimeout(next)
         } else item.querySelector<HTMLElement>('a')?.click()
         break
       default:
@@ -434,11 +544,11 @@ export function ExplorerTree({ cluster }: { cluster: string }) {
         <Tooltip content="Refresh">
           <button
             type="button"
-            onClick={() => q.refetch()}
+            onClick={() => all.query.refetch()}
             className="rounded p-1 text-subtle hover:bg-surface hover:text-fg"
             aria-label="Refresh explorer"
           >
-            <RefreshCw className={cn('size-3.5', q.isFetching && 'animate-spin')} />
+            <RefreshCw className={cn('size-3.5', all.query.isFetching && 'animate-spin')} />
           </button>
         </Tooltip>
       </div>
@@ -472,11 +582,11 @@ export function ExplorerTree({ cluster }: { cluster: string }) {
                 <div className="h-3 w-24 animate-pulse rounded bg-surface" />
               </div>
             ))}
-          {q.isError && <div className="px-2">{nodeError(q.error)}</div>}
-          {q.isSuccess && warehouses.length === 0 && (
+          {q.isError && !list.items.length && <div className="px-2">{nodeError(q.error)}</div>}
+          {q.isSuccess && warehouses.length === 0 && !list.hasMore && (
             <p className="px-2 py-2 text-[12px] text-subtle">{filter ? 'No matching warehouses' : 'No warehouses you can access'}</p>
           )}
-          <Capped items={warehouses} depth={0} moreId="more:warehouses">
+          <Capped key={searching ? `search:${term}` : 'all'} items={warehouses} depth={0} moreId="more:warehouses" more={more} fill={searching || !filter.trim()}>
             {(wh) => {
               const open = expanded.has(wh)
               return (

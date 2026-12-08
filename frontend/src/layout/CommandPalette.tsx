@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Command } from 'cmdk'
 import * as D from '@radix-ui/react-dialog'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query'
 import { useNavigate } from 'react-router'
 import { Activity, CircleAlert, LaptopMinimal, LayoutDashboard, LoaderCircle, LogOut, Monitor, Moon, Search, Sun, Warehouse } from 'lucide-react'
 import { useAuth } from '@/auth/AuthContext'
 import { EntityIcon } from '@/components/ui/entity-icon'
 import { Kbd } from '@/components/ui/kbd'
-import { searchCatalog, type SearchHit } from '@/lib/catalog'
+import { searchCatalog, type SearchHit, type TokenPage } from '@/lib/catalog'
+import type { TableIdentifier } from '@/lib/iceberg'
+import { flattenPages } from '@/lib/paged'
 import { rankMatches } from '@/lib/rank'
 import { ossie } from '@/lib/ossie'
 import { useSemanticEnabled } from '@/features/semantic/ModelsTab'
@@ -76,14 +78,14 @@ export function CommandPalette({ cluster, open, onOpenChange }: { cluster: strin
   const local = useMemo(() => {
     const out: LocalEntry[] = []
     if (!open) return out
-    for (const wh of qc.getQueryData<string[]>(['tree', cluster, 'warehouses']) ?? []) out.push({ kind: 'warehouse', wh, ns: [], name: wh })
-    for (const [key, data] of qc.getQueriesData<Namespace[]>({ queryKey: ['tree', cluster, 'ns'] })) {
+    for (const wh of flattenPages(qc.getQueryData<InfiniteData<TokenPage<string>>>(['tree', cluster, 'warehouses']))) out.push({ kind: 'warehouse', wh, ns: [], name: wh })
+    for (const [key, data] of qc.getQueriesData<InfiniteData<TokenPage<Namespace>>>({ queryKey: ['tree', cluster, 'ns'] })) {
       const wh = key[3] as string
-      for (const ns of data ?? []) out.push({ kind: 'namespace', wh, ns, name: ns[ns.length - 1] })
+      for (const ns of flattenPages(data)) out.push({ kind: 'namespace', wh, ns, name: ns[ns.length - 1] })
     }
     for (const kind of ['tables', 'views'] as const) {
-      for (const [key, data] of qc.getQueriesData<{ name: string; namespace: string[] }[]>({ queryKey: ['tree', cluster, kind] })) {
-        for (const id of data ?? []) out.push({ kind: kind === 'tables' ? 'table' : 'view', wh: key[3] as string, ns: id.namespace, name: id.name })
+      for (const [key, data] of qc.getQueriesData<InfiniteData<TokenPage<TableIdentifier>>>({ queryKey: ['tree', cluster, kind] })) {
+        for (const id of flattenPages(data)) out.push({ kind: kind === 'tables' ? 'table' : 'view', wh: key[3] as string, ns: id.namespace, name: id.name })
       }
     }
     return out

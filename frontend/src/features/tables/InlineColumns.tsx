@@ -10,6 +10,9 @@ import type { Namespace } from '@/lib/namespace'
 import { useTableRefs } from '@/lib/useTableRefs'
 import { paths } from '@/layout/paths'
 
+/** Fields listed inline; wider tables link to the Schema tab for the rest. */
+const INLINE_MAX = 100
+
 /** A table's columns shown inline (e.g. under a row of a table list). */
 export function InlineColumns({ cluster, wh, ns, table }: { cluster: string; wh: string; ns: Namespace; table: string }) {
   const q = useTableRefs(cluster, wh, ns, table)
@@ -21,7 +24,8 @@ export function InlineColumns({ cluster, wh, ns, table }: { cluster: string; wh:
   const idents = new Set(schema['identifier-field-ids'] ?? [])
   const spec = md['partition-specs'].find((s) => s['spec-id'] === md['default-spec-id'])
   const parts = new Set(spec?.fields.flatMap(sourceIdsOf) ?? [])
-  const cols = flattenSchema(schema).filter((f) => !f.role)
+  const all = flattenSchema(schema).filter((f) => !f.role)
+  const cols = all.length > INLINE_MAX ? all.slice(0, INLINE_MAX) : all
   const base = paths.table(cluster, wh, ns, table, 'schema')
   return (
     <div className="overflow-x-auto rounded-[var(--radius-control)] border border-border bg-bg">
@@ -59,6 +63,14 @@ export function InlineColumns({ cluster, wh, ns, table }: { cluster: string; wh:
           ))}
         </tbody>
       </table>
+      {cols.length < all.length && (
+        <p className="border-t border-border px-2 py-1.5 text-[12px] text-muted">
+          Showing {cols.length} of {all.length.toLocaleString()} fields.{' '}
+          <Link to={base} className="text-accent-text hover:underline">
+            All fields on the Schema tab
+          </Link>
+        </p>
+      )}
     </div>
   )
 }

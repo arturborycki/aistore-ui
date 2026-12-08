@@ -72,19 +72,55 @@ export async function listWarehouses(cluster: string, p: ListParams): Promise<St
   return { items: r.data?.warehouses ?? [], stats: r.data?.stats ?? {}, ...pageMeta(r.headers) }
 }
 
-/** Token-paginated plain listing (used by the explorer tree). */
-export async function listAllWarehouses(cluster: string, search?: string): Promise<string[]> {
-  const out: string[] = []
-  let pageToken: string | undefined
-  for (let i = 0; i < 50; i++) {
-    const r = await api.get<{ warehouses?: string[]; 'next-page-token'?: string | null }>(`${c(cluster)}/warehouses`, {
-      query: { pageSize: 1000, pageToken, search },
-    })
-    out.push(...(r.data?.warehouses ?? []))
-    pageToken = r.data?.['next-page-token'] ?? undefined
-    if (!pageToken) break
-  }
-  return out
+// ---------------------------------------------------------------- token pages
+
+/** One page of a plain (token-paginated) catalog listing. */
+export interface TokenPage<T> {
+  items: T[]
+  /** token of the next page; absent on the last page */
+  next?: string
+}
+
+export interface PageParams {
+  pageToken?: string
+  pageSize?: number
+}
+
+/** The items of several listing pages, and whether more were left unread. */
+export interface Collected<T> {
+  items: T[]
+  truncated: boolean
+}
+
+/**
+ * Most entries a "list everything" helper reads (10 pages of 1 000). Callers
+ * that need every entry say so when a listing was cut at this cap.
+ */
+export const LIST_ALL_MAX = 10_000
+
+/** Most tables a picker offers (it says so when a namespace has more). */
+export const PICKER_MAX = 1000
+
+/** Reads pages until the listing ends or `max` items were read. */
+export async function collectPages<T>(page: (pageToken?: string) => Promise<TokenPage<T>>, max = LIST_ALL_MAX): Promise<Collected<T>> {
+  const items: T[] = []
+  let token: string | undefined
+  do {
+    const p = await page(token)
+    items.push(...p.items)
+    token = p.next
+  } while (token && items.length < max)
+  return { items: items.length > max ? items.slice(0, max) : items, truncated: !!token || items.length > max }
+}
+
+async function tokenPage<K extends string, T>(path: string, key: K, query: Query): Promise<TokenPage<T>> {
+  const r = await api.get<{ [k in K]?: T[] } & { 'next-page-token'?: string | null }>(path, { query })
+  return { items: r.data?.[key] ?? [], next: r.data?.['next-page-token'] || undefined }
+}
+
+/** A page of warehouse names (the explorer tree pages through these). */
+export function listWarehousesPage(cluster: string, p: PageParams & { search?: string } = {}): Promise<TokenPage<string>> {
+  return tokenPage(`${c(cluster)}/warehouses`, 'warehouses', { pageSize: p.pageSize ?? 1000, pageToken: p.pageToken, search: p.search?.trim() || undefined })
 }
 
 export interface Warehouse {
@@ -128,18 +164,14 @@ export async function listNamespaces(cluster: string, wh: string, p: NamespaceLi
   return { items: r.data?.namespaces ?? [], stats: r.data?.stats ?? {}, ...pageMeta(r.headers) }
 }
 
-export async function listAllNamespaces(cluster: string, wh: string, parent?: Namespace): Promise<Namespace[]> {
-  const out: Namespace[] = []
-  let pageToken: string | undefined
-  for (let i = 0; i < 50; i++) {
-    const r = await api.get<{ namespaces?: Namespace[]; 'next-page-token'?: string | null }>(`${w(cluster, wh)}/namespaces`, {
-      query: { pageSize: 1000, pageToken, parent: parent?.length ? parent.join('\u001f') : undefined },
-    })
-    out.push(...(r.data?.namespaces ?? []))
-    pageToken = r.data?.['next-page-token'] ?? undefined
-    if (!pageToken) break
-  }
-  return out
+/** A page of the namespaces directly under `parent` (the top level when empty). */
+export function listNamespacesPage(cluster: string, wh: string, parent: Namespace | undefined, p: PageParams = {}): Promise<TokenPage<Namespace>> {
+  return tokenPage(`${w(cluster, wh)}/namespaces`, 'namespaces', { pageSize: p.pageSize ?? 1000, pageToken: p.pageToken, parent: parent?.length ? parent.join('\u001f') : undefined })
+}
+
+/** Namespaces directly under `parent`, up to `max`. */
+export function listAllNamespaces(cluster: string, wh: string, parent?: Namespace, max = LIST_ALL_MAX): Promise<Collected<Namespace>> {
+  return collectPages((pageToken) => listNamespacesPage(cluster, wh, parent, { pageToken, pageSize: Math.min(1000, max + 1) }), max)
 }
 
 export interface NamespaceWalk {
@@ -199,7 +231,7 @@ export function collectNamespaces(
 }
 
 /** All namespaces of a warehouse for pickers (bounded; see collectNamespaces). */
-export const allNamespaces = (cluster: string, wh: string, limit = 500) => collectNamespaces((parent) => listAllNamespaces(cluster, wh, parent), { limit })
+export const allNamespaces = (cluster: string, wh: string, limit = 500) => collectNamespaces(async (parent) => (await listAllNamespaces(cluster, wh, parent, limit)).items, { limit })
 
 /** Stats are keyed by entry name; accept the forms a server may use. */
 export function namespaceStats(stats: Record<string, EntryStats>, ns: Namespace): EntryStats | undefined {
@@ -263,20 +295,31 @@ export async function listTables(cluster: string, wh: string, ns: Namespace, p: 
   return { items: r.data?.identifiers ?? [], stats: r.data?.stats ?? {}, ...pageMeta(r.headers) }
 }
 
-async function listAllIdentifiers(path: string): Promise<TableIdentifier[]> {
-  const out: TableIdentifier[] = []
-  let pageToken: string | undefined
-  for (let i = 0; i < 50; i++) {
-    const r = await api.get<{ identifiers?: TableIdentifier[]; 'next-page-token'?: string | null }>(path, { query: { pageSize: 1000, pageToken } })
-    out.push(...(r.data?.identifiers ?? []))
-    pageToken = r.data?.['next-page-token'] ?? undefined
-    if (!pageToken) break
-  }
-  return out.sort((a, b) => a.name.localeCompare(b.name))
+const byName = (a: TableIdentifier, b: TableIdentifier) => a.name.localeCompare(b.name)
+
+function identifiersPage(path: string, p: PageParams): Promise<TokenPage<TableIdentifier>> {
+  return tokenPage(path, 'identifiers', { pageSize: p.pageSize ?? 1000, pageToken: p.pageToken })
 }
 
-export const listAllTables = (cluster: string, wh: string, ns: Namespace) => listAllIdentifiers(`${n(cluster, wh, ns)}/tables`)
-export const listAllViews = (cluster: string, wh: string, ns: Namespace) => listAllIdentifiers(`${n(cluster, wh, ns)}/views`)
+/** A page of a namespace's table identifiers, sorted by name within the page. */
+export async function listTablesPage(cluster: string, wh: string, ns: Namespace, p: PageParams = {}): Promise<TokenPage<TableIdentifier>> {
+  const r = await identifiersPage(`${n(cluster, wh, ns)}/tables`, p)
+  return { ...r, items: r.items.sort(byName) }
+}
+
+/** A page of a namespace's view identifiers, sorted by name within the page. */
+export async function listViewsPage(cluster: string, wh: string, ns: Namespace, p: PageParams = {}): Promise<TokenPage<TableIdentifier>> {
+  const r = await identifiersPage(`${n(cluster, wh, ns)}/views`, p)
+  return { ...r, items: r.items.sort(byName) }
+}
+
+async function collectIdentifiers(page: (p: PageParams) => Promise<TokenPage<TableIdentifier>>, max: number): Promise<Collected<TableIdentifier>> {
+  const r = await collectPages((pageToken) => page({ pageToken, pageSize: Math.min(1000, max + 1) }), max)
+  return { ...r, items: r.items.sort(byName) }
+}
+
+/** Tables of a namespace up to `max`, for checks and pickers that need them all (say so when `truncated`). */
+export const listAllTables = (cluster: string, wh: string, ns: Namespace, max = LIST_ALL_MAX) => collectIdentifiers((p) => listTablesPage(cluster, wh, ns, p), max)
 
 /**
  * Loads a table's metadata. `refs` asks the catalog for only the snapshots a

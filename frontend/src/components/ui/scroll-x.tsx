@@ -25,14 +25,19 @@ export function useScrollEdges(ref: RefObject<HTMLElement | null>) {
   return edges
 }
 
-/** A horizontal scroller that shows a shadow at each edge that hides content. */
-export function ScrollX({ children, className }: { children: ReactNode; className?: string }) {
-  const ref = useRef<HTMLDivElement>(null)
+/**
+ * A horizontal scroller that shows a shadow at each edge that hides content.
+ * `scrollRef` / `scrollClassName` reach the scrolling element (e.g. to also
+ * scroll vertically).
+ */
+export function ScrollX({ children, className, scrollRef, scrollClassName }: { children: ReactNode; className?: string; scrollRef?: RefObject<HTMLDivElement | null>; scrollClassName?: string }) {
+  const own = useRef<HTMLDivElement>(null)
+  const ref = scrollRef ?? own
   const { start, end } = useScrollEdges(ref)
   const shade = 'pointer-events-none absolute inset-y-0 z-[2] w-8 from-black/15 to-transparent dark:from-black/60'
   return (
     <div className={cn('relative overflow-hidden', className)}>
-      <div ref={ref} className="overflow-x-auto">
+      <div ref={ref} className={cn('overflow-x-auto', scrollClassName)}>
         {children}
       </div>
       {start && <div aria-hidden className={cn(shade, 'left-0 bg-linear-to-r')} />}

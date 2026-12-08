@@ -11,7 +11,7 @@ import { EmptyState, InlineError } from '@/components/ui/states'
 import { Checkbox } from '@/components/ui/switch'
 import { TagInput } from '@/components/ui/tag-input'
 import { Tooltip } from '@/components/ui/tooltip'
-import { listAllTables } from '@/lib/catalog'
+import { listAllTables, PICKER_MAX } from '@/lib/catalog'
 import { cn } from '@/lib/cn'
 import type { Namespace } from '@/lib/namespace'
 import { useAllNamespaces } from '@/lib/useAllNamespaces'
@@ -336,7 +336,7 @@ function AddTablesDialog({ cluster, wh, ns, model, open, onOpenChange, onAdd }: 
   const [picked, setPicked] = useState<string[]>([])
   const nss = useAllNamespaces(cluster, wh, { enabled: open, include: ns })
   const current = pickNs.split('\u001f')
-  const tables = useQuery({ queryKey: ['semantic-tables', cluster, wh, pickNs], queryFn: () => listAllTables(cluster, wh, current), enabled: open })
+  const tables = useQuery({ queryKey: ['semantic-tables', cluster, wh, pickNs], queryFn: () => listAllTables(cluster, wh, current, PICKER_MAX), enabled: open })
   const linked = new Set(model.datasets.map((d) => datasetExt(d)).filter(Boolean).map((x) => `${x!.namespace.join('\u001f')}/${x!.table}`))
   const gen = useMutation({
     mutationFn: () =>
@@ -380,7 +380,7 @@ function AddTablesDialog({ cluster, wh, ns, model, open, onOpenChange, onAdd }: 
           <div className="grid max-h-60 grid-cols-2 gap-1 overflow-y-auto">
             {tables.isPending && <p className="text-[12.5px] text-muted">Loading tables…</p>}
             {tables.isError && <InlineError error={tables.error} />}
-            {tables.data?.map((t) => {
+            {tables.data?.items.map((t) => {
               const already = linked.has(`${pickNs}/${t.name}`)
               return (
                 <label key={t.name} className={cn('flex items-center gap-2 rounded px-1.5 py-1', already ? 'opacity-50' : 'cursor-pointer hover:bg-surface')}>
@@ -391,6 +391,7 @@ function AddTablesDialog({ cluster, wh, ns, model, open, onOpenChange, onAdd }: 
               )
             })}
           </div>
+          {tables.data?.truncated && <p className="text-[12px] text-muted">Showing the first {PICKER_MAX.toLocaleString()} tables of this namespace.</p>}
           <InlineError error={gen.error} />
         </DialogBody>
         <DialogFooter>

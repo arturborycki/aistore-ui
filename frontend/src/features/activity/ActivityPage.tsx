@@ -11,7 +11,7 @@ import { EmptyState, ErrorState } from '@/components/ui/states'
 import { Tooltip } from '@/components/ui/tooltip'
 import { cn } from '@/lib/cn'
 import { formatDateTime, formatNumber, formatRelative, humanize } from '@/lib/format'
-import { activityCsv, activityKey, listActivity, listAllActivity, mergeActivityPages, type ActivityFilter, type AuditRecord } from '@/lib/session'
+import { ACTIVITY_EXPORT_MAX, activityCsv, activityKey, listActivity, listAllActivity, mergeActivityPages, type ActivityFilter, type AuditRecord } from '@/lib/session'
 import { qk } from '@/lib/queryKeys'
 import { useToast } from '@/components/ui/toast'
 
@@ -117,14 +117,14 @@ export function ActivityPage() {
   const exportCsv = async () => {
     setExporting(true)
     try {
-      const all = await listAllActivity(filter)
+      const { records: all, truncated } = await listAllActivity(filter)
       const url = URL.createObjectURL(new Blob([activityCsv(all)], { type: 'text/csv;charset=utf-8' }))
       const a = document.createElement('a')
       a.href = url
       a.download = `activity-${scope}-${new Date().toISOString().replace(/[:.]/g, '-')}.csv`
       a.click()
       window.setTimeout(() => URL.revokeObjectURL(url), 1000)
-      toast.success(`Exported ${all.length} record${all.length === 1 ? '' : 's'}`)
+      toast.success(`Exported ${all.length} record${all.length === 1 ? '' : 's'}`, truncated ? `The newest ${ACTIVITY_EXPORT_MAX.toLocaleString()}; narrow the filter for older ones.` : undefined)
     } catch (e) {
       toast.error('Export failed', e instanceof Error ? e.message : undefined)
     } finally {

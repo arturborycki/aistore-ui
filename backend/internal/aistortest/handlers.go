@@ -194,11 +194,21 @@ func (c *Catalog) handleViews(w http.ResponseWriter, r *http.Request, wh *whStat
 			writeJSON(w, 200, map[string]any{"metadata": v.metadata, "metadata-location": v.metaLoc, "config": map[string]any{}})
 			return
 		}
-		ids := []any{}
+		names := make([]string, 0, len(ns.views))
 		for n := range ns.views {
+			names = append(names, n)
+		}
+		// Token pages in name order, like the table listing.
+		page, next := parseList(r.URL.Query()).apply(w, names, func(string) stats { return stats{} })
+		ids := make([]any, 0, len(page))
+		for _, n := range page {
 			ids = append(ids, map[string]any{"namespace": ns.levels, "name": n})
 		}
-		writeJSON(w, 200, map[string]any{"identifiers": ids})
+		resp := map[string]any{"identifiers": ids}
+		if next != "" {
+			resp["next-page-token"] = next
+		}
+		writeJSON(w, 200, resp)
 		return
 	}
 	v, ok := ns.views[rest[0]]

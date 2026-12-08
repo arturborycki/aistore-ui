@@ -4,7 +4,8 @@ import userEvent from '@testing-library/user-event'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import type { InspectResult } from '@/lib/catalog'
 import type { TableMetadata } from '@/lib/iceberg'
-import { FilesTab } from './FilesTab'
+import { dataRows, fakeLayout, scrollTo } from '@/test/layout'
+import { FILES_FIRST, FilesTab } from './FilesTab'
 
 const loc = 's3://wh/ns/t'
 const md = {
@@ -93,5 +94,38 @@ describe('FilesTab', () => {
     // Each vector is its own row although both share the Puffin file.
     expect(errors.mock.calls.flat().join(' ')).not.toMatch(/same key/)
     errors.mockRestore()
+  })
+
+  it('windows thousands of files and offers the rest of a truncated list', async () => {
+    const restore = fakeLayout()
+    try {
+      const file = (i: number) => ({ path: `${loc}/data/f${String(i).padStart(5, '0')}.parquet`, content: 'data' as const, format: 'parquet', specId: 0, records: 10, size: 1 << 26, status: 'added' as const })
+      const many: InspectResult = {
+        ...result,
+        summary: { ...result.summary, dataFiles: 5000, deletionVectors: 0, equalityDeleteFiles: 0, puffinFiles: 0 },
+        files: Array.from({ length: FILES_FIRST }, (_, i) => file(i)),
+        partitions: Array.from({ length: 1500 }, (_, i) => ({ specId: 0, values: [{ name: 'day', value: String(i) }], records: 1, files: 1, size: 1, deleteFiles: 0 })),
+        filesTruncated: true,
+      }
+      const onShowAllFiles = vi.fn()
+      const { container } = render(
+        <TooltipProvider>
+          <FilesTab q={{ data: many, error: null, isPending: false, refetch: () => undefined }} md={md} onShowAllFiles={onShowAllFiles} />
+        </TooltipProvider>,
+      )
+      // Partitions: 1 500 rows, a window of them in the DOM.
+      expect(screen.getByRole('table', { name: 'Partitions' })).toHaveAttribute('aria-rowcount', '1501')
+      expect(dataRows(container).length).toBeLessThan(60)
+      await userEvent.click(screen.getByRole('button', { name: /^Files/ }))
+      expect(screen.getByRole('table', { name: 'Files' })).toHaveAttribute('aria-rowcount', String(FILES_FIRST + 1))
+      expect(dataRows(container).length).toBeLessThan(60)
+      scrollTo(container.querySelector<HTMLElement>('[data-virtual]')!, FILES_FIRST * 37)
+      expect(await screen.findByText('data/f00999.parquet')).toBeInTheDocument()
+      expect(screen.getByText(/Showing the first 1,000 files of 5,000/)).toBeInTheDocument()
+      await userEvent.click(screen.getByRole('button', { name: 'Show all 5,000 files' }))
+      expect(onShowAllFiles).toHaveBeenCalledOnce()
+    } finally {
+      restore()
+    }
   })
 })

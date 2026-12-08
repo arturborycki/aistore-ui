@@ -1,8 +1,9 @@
-import { Fragment, useState, type ReactNode } from 'react'
+import { Fragment, useRef, useState, type ReactNode } from 'react'
 import { ArrowDown, ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight } from 'lucide-react'
 import { cn } from '@/lib/cn'
 import { Button } from './button'
 import { Skeleton } from './skeleton'
+import { SpacerRow, useRowWindow, VIRTUAL_MIN } from './virtual-rows'
 
 export interface Column<T> {
   key: string
@@ -31,6 +32,8 @@ export function DataTable<T>({
   empty,
   rowActions,
   expandable,
+  virtualize,
+  label,
 }: {
   columns: Column<T>[]
   rows: T[]
@@ -44,14 +47,29 @@ export function DataTable<T>({
   rowActions?: (row: T) => ReactNode
   /** content shown under a row when it is expanded (adds a toggle column) */
   expandable?: { label: (row: T) => string; render: (row: T) => ReactNode }
+  /**
+   * Render only the rows in view, in a scroll box with a sticky header.
+   * Default: when there are more than VIRTUAL_MIN rows (never with `expandable`).
+   */
+  virtualize?: boolean
+  /** accessible name of the table */
+  label?: string
 }) {
   const [open, setOpen] = useState<Set<string>>(new Set())
   const span = columns.length + (rowActions ? 1 : 0)
+  const virtual = !loading && !expandable && (virtualize ?? rows.length > VIRTUAL_MIN)
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const win = useRowWindow(scrollRef, { count: rows.length, enabled: virtual, estimate: 37 })
+  const shown = virtual ? win.items.map((it) => ({ row: rows[it.index], index: it.index })) : rows.map((row, index) => ({ row, index }))
   return (
-    <div className="overflow-x-auto rounded-[var(--radius-card)] border border-border">
-      <table className="w-full border-collapse text-[13px]">
+    <div
+      ref={scrollRef}
+      data-virtual={virtual ? '' : undefined}
+      className={cn('rounded-[var(--radius-card)] border border-border', virtual ? 'max-h-[70vh] overflow-auto overscroll-contain' : 'overflow-x-auto')}
+    >
+      <table className="w-full border-collapse text-[13px]" aria-label={label} aria-rowcount={virtual ? rows.length + 1 : undefined}>
         <thead className="sticky top-0 z-[1] bg-bg-subtle">
-          <tr className="border-b border-border">
+          <tr className="border-b border-border" aria-rowindex={virtual ? 1 : undefined}>
             {columns.map((c) => {
               const active = sort && c.sortKey && sort.key === c.sortKey
               const ariaSort = active ? (sort!.order === 'asc' ? 'ascending' : 'descending') : c.sortKey ? 'none' : undefined
@@ -99,13 +117,17 @@ export function DataTable<T>({
                 {rowActions && <td />}
               </tr>
             ))}
+          {virtual && <SpacerRow height={win.padTop} colSpan={span} />}
           {!loading &&
-            rows.map((r) => {
+            shown.map(({ row: r, index }) => {
               const k = rowKey(r)
               const isOpen = open.has(k)
               return (
               <Fragment key={k}>
               <tr
+                ref={virtual ? win.measure : undefined}
+                data-index={virtual ? index : undefined}
+                aria-rowindex={virtual ? index + 2 : undefined}
                 onClick={
                   onRowClick
                     ? (e) => {
@@ -162,6 +184,7 @@ export function DataTable<T>({
               </Fragment>
               )
             })}
+          {virtual && <SpacerRow height={win.padBottom} colSpan={span} />}
         </tbody>
       </table>
       {!loading && rows.length === 0 && empty}

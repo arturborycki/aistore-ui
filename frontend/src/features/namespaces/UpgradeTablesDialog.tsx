@@ -8,7 +8,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { ErrorState } from '@/components/ui/states'
 import { Checkbox } from '@/components/ui/switch'
 import { useToast } from '@/components/ui/toast'
-import { commitTableChange, listAllTables, loadTable } from '@/lib/catalog'
+import { commitTableChange, LIST_ALL_MAX, listAllTables, loadTable } from '@/lib/catalog'
 import { POSITION_DELETES_IN_V3, preflightSummary, upgradeFormatChange, upgradePreflight, V3_COMPATIBILITY_NOTE } from '@/lib/commits'
 import { mapLimit } from '@/lib/limit'
 import { namespaceLabel, type Namespace } from '@/lib/namespace'
@@ -40,9 +40,10 @@ export function UpgradeTablesDialog({ cluster, wh, ns, open, onOpenChange }: { c
     enabled: open,
     staleTime: 0,
     gcTime: 0,
-    queryFn: async (): Promise<Row[]> => {
-      const ids = await listAllTables(cluster, wh, ns)
-      return mapLimit(ids, 6, async (id): Promise<Row> => {
+    queryFn: async (): Promise<{ rows: Row[]; truncated: boolean }> => {
+      // Every table must be checked: list them all, up to LIST_ALL_MAX (said below when cut).
+      const { items: ids, truncated } = await listAllTables(cluster, wh, ns)
+      const rows = await mapLimit(ids, 6, async (id): Promise<Row> => {
         try {
           // 'refs' keeps the branch heads, whose summaries the preflight reads.
           const r = await loadTable(cluster, wh, ns, id.name, 'refs')
@@ -51,14 +52,15 @@ export function UpgradeTablesDialog({ cluster, wh, ns, open, onOpenChange }: { c
           return { name: id.name, error: message(e) }
         }
       })
+      return { rows, truncated }
     },
   })
-  const rows = useMemo(() => scan.data ?? [], [scan.data])
+  const rows = useMemo(() => scan.data?.rows ?? [], [scan.data])
   const upgradable = rows.filter((r) => r.version != null && r.version < TARGET)
   const withDeletes = upgradable.filter((r) => r.deletes).length
 
   useEffect(() => {
-    if (open && scan.data) setSelected(new Set(scan.data.filter((r) => r.version != null && r.version < TARGET).map((r) => r.name)))
+    if (open && scan.data) setSelected(new Set(scan.data.rows.filter((r) => r.version != null && r.version < TARGET).map((r) => r.name)))
   }, [open, scan.data])
   useEffect(() => {
     if (!open) {
@@ -125,6 +127,7 @@ export function UpgradeTablesDialog({ cluster, wh, ns, open, onOpenChange }: { c
               <div className="flex items-center gap-3 text-[12.5px] text-muted">
                 <span>
                   {rows.length} table{rows.length === 1 ? '' : 's'}; {upgradable.length} below v{TARGET}. Tables in child namespaces are not included.
+                  {scan.data?.truncated && ` Only the first ${LIST_ALL_MAX.toLocaleString()} tables of this namespace are listed.`}
                 </span>
                 {upgradable.length > 0 && !running && !done && (
                   <span className="ml-auto flex gap-2">

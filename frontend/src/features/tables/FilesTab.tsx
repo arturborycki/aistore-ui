@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
-import { FileStack, FolderTree, Lock, ScrollText, TriangleAlert } from 'lucide-react'
+import { FileStack, FolderTree, LoaderCircle, Lock, ScrollText, TriangleAlert } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { DataTable, type Column } from '@/components/ui/data-table'
 import { Input } from '@/components/ui/input'
 import { StatCard } from '@/components/ui/layout'
@@ -13,6 +14,9 @@ import { formatBytes, formatCompact, formatNumber } from '@/lib/format'
 import { fieldNames, type TableMetadata } from '@/lib/iceberg'
 
 const SMALL_FILE = 32 * 1024 * 1024
+/** Files listed at first, and the most the server returns on request. */
+export const FILES_FIRST = 1000
+export const FILES_MAX = 10_000
 
 function rel(path: string, location: string) {
   const base = location.replace(/\/+$/, '') + '/'
@@ -55,7 +59,18 @@ function allFieldNames(md: TableMetadata): Map<number, string> {
  * Iceberg "metadata tables" for a snapshot: partitions, data and delete files,
  * and manifests, read from the table's manifest files.
  */
-export function FilesTab({ q, md }: { q: { data?: InspectResult; error: unknown; isPending: boolean; refetch: () => void }; md: TableMetadata }) {
+export function FilesTab({
+  q,
+  md,
+  onShowAllFiles,
+  loadingFiles,
+}: {
+  q: { data?: InspectResult; error: unknown; isPending: boolean; refetch: () => void }
+  md: TableMetadata
+  /** asks the server for up to FILES_MAX files (when more exist than listed) */
+  onShowAllFiles?: () => void
+  loadingFiles?: boolean
+}) {
   const location = md.location
   const [view, setView] = useState<View>('partitions')
   const [filter, setFilter] = useState('')
@@ -277,15 +292,28 @@ export function FilesTab({ q, md }: { q: { data?: InspectResult; error: unknown;
         <Input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filter by path or partition" aria-label="Filter files" className="ml-auto w-72" />
       </div>
 
-      {view === 'partitions' && <DataTable columns={partCols} rows={partitions} rowKey={(p) => `${p.specId}|${partLabel(p.values)}`} empty={<EmptyState title="No partitions match" className="m-3 border-0" />} />}
+      {view === 'partitions' && <DataTable label="Partitions" columns={partCols} rows={partitions} rowKey={(p) => `${p.specId}|${partLabel(p.values)}`} empty={<EmptyState title="No partitions match" className="m-3 border-0" />} />}
       {view === 'files' && (
         <>
-          <DataTable columns={fileCols} rows={files} rowKey={fileKey} empty={<EmptyState title="No files match" className="m-3 border-0" />} />
+          <DataTable label="Files" columns={fileCols} rows={files} rowKey={fileKey} empty={<EmptyState title="No files match" className="m-3 border-0" />} />
           {v3 && <p className="text-[12px] text-muted">* first row ID inherited from the manifest&apos;s first_row_id (row lineage). Files written before the upgrade to v3 have none until a later commit assigns them.</p>}
-          {r.filesTruncated && <p className="text-[12px] text-muted">Showing the first {formatNumber(r.files.length)} files of {formatNumber(s.dataFiles + deletes)}.</p>}
+          {r.filesTruncated && (
+            <div className="flex flex-wrap items-center gap-2 text-[12px] text-muted">
+              <span aria-live="polite">
+                Showing the first {formatNumber(r.files.length)} files of {formatNumber(s.dataFiles + deletes)}
+                {f ? '; the filter applies to these.' : '.'}
+              </span>
+              {onShowAllFiles && (
+                <Button size="sm" variant="outline" disabled={loadingFiles} onClick={onShowAllFiles}>
+                  {loadingFiles && <LoaderCircle className="animate-spin" />}
+                  {s.dataFiles + deletes <= FILES_MAX ? `Show all ${formatNumber(s.dataFiles + deletes)} files` : `Show the first ${formatNumber(FILES_MAX)} files`}
+                </Button>
+              )}
+            </div>
+          )}
         </>
       )}
-      {view === 'manifests' && <DataTable columns={manCols} rows={manifests} rowKey={(m) => m.path} empty={<EmptyState title="No manifests match" className="m-3 border-0" />} />}
+      {view === 'manifests' && <DataTable label="Manifests" columns={manCols} rows={manifests} rowKey={(m) => m.path} empty={<EmptyState title="No manifests match" className="m-3 border-0" />} />}
       <p className="text-[12px] text-subtle">
         Snapshot <span className="font-mono">{r.snapshotId}</span> · read from its manifest list with your credentials.
       </p>
