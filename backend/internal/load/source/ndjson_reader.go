@@ -223,7 +223,7 @@ func openNDJSON(ctx context.Context, opts Options, in Input, target *iceberg.Sch
 		}
 		seen[m.File] = true
 		if f, ok := target.FindFieldByName(m.Table); ok {
-			fileFields = append(fileFields, iceberg.NestedField{ID: len(fileFields) + 1, Name: m.File, Type: f.Type})
+			fileFields = append(fileFields, iceberg.NestedField{ID: f.ID, Name: m.File, Type: f.Type}) // the table's ids: nested types keep theirs, so none collide
 		}
 	}
 	if err := blocking(checkMapping(target, iceberg.NewSchema(0, fileFields...), nil, mapping)); err != nil {

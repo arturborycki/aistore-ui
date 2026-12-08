@@ -21,8 +21,8 @@ async function toast(page: Page, text: string | RegExp) {
   await expect(page.locator('[role=status], [role=alert]').filter({ hasText: text }).first()).toBeVisible()
 }
 
-async function dropTable(page: Page, table = TABLE) {
-  await login(page, 'alice', 'alice-password')
+async function dropTable(page: Page, table = TABLE, signedIn = false) {
+  if (!signedIn) await login(page, 'alice', 'alice-password')
   await page.goto(`${MARKETING}/t/${table}`)
   const actions = page.getByRole('button', { name: 'Table actions' })
   const exists = await actions.waitFor({ state: 'visible', timeout: 10_000 }).then(() => true, () => false)
@@ -132,10 +132,8 @@ test.describe('load data', () => {
 
 // ---------------------------------------------------------------- Phase 2
 //
-// TODO(load phase 2): un-skip once the Phase 2 backend lands, i.e. the dev
-// server reports features.load.formats with "ndjson" and features.load.features
-// with "createAndLoad", "skipBadRows", "addColumns" and "replace" (and the test
-// server implements POST …/load/create, Plan.mode/skipBadRows/addColumns).
+// Needs the dev server's features.load to list "ndjson" and the Phase 2
+// features (deploy/dev/config.local.yaml turns loading on).
 
 const EVENTS = 'e2e_load_events'
 const ORDERS2 = 'e2e_load2_orders'
@@ -149,19 +147,19 @@ async function openLoadDialog(page: Page, table: string) {
 }
 
 test.describe('load data, Phase 2', () => {
-  test.skip('create a table from an NDJSON file in one commit', async ({ page }) => {
+  test('create a table from an NDJSON file in one commit', async ({ page }) => {
     const check = watchConsole(page)
     await login(page, 'alice', 'alice-password')
     await page.goto(`${MARKETING}/new-table?source=file`)
     await page.getByLabel('File to load').setInputFiles(fixture('events.ndjson'))
 
     // .ndjson is detected; CSV options are not shown; nested values are JSON text.
-    await expect(page.getByLabel('Format')).toHaveValue('ndjson')
+    await expect(page.getByLabel('Format', { exact: true })).toHaveValue('ndjson')
     await expect(page.getByLabel('Delimiter')).toHaveCount(0)
-    await expect(page.getByLabel('Column name')).toHaveCount(5)
-    await expect(page.getByLabel('Type of event_id')).toHaveValue('long')
-    await expect(page.getByLabel('Type of user')).toHaveValue('struct')
-    await expect(page.getByLabel('Type of tags')).toHaveValue('list')
+    await expect(page.getByLabel('Column name')).toHaveCount(7) // 5 top-level + user.id, user.country
+    await expect(page.getByLabel('Type of event_id', { exact: true })).toHaveValue('long')
+    await expect(page.getByLabel('Type of user', { exact: true })).toHaveValue('struct')
+    await expect(page.getByLabel('Type of tags', { exact: true })).toHaveValue('list')
     await expect(page.getByRole('table', { name: 'Sample rows of the file' }).getByText(/"country":\s*"NO"/).first()).toBeVisible()
 
     await page.getByLabel('Table name').fill(EVENTS)
@@ -175,7 +173,7 @@ test.describe('load data, Phase 2', () => {
     check()
   })
 
-  test.skip('skip rows with bad values and list them', async ({ page }) => {
+  test('skip rows with bad values and list them', async ({ page }) => {
     const check = watchConsole(page)
     await login(page, 'alice', 'alice-password')
     // A table to append to (3 rows).
@@ -207,7 +205,7 @@ test.describe('load data, Phase 2', () => {
     check()
   })
 
-  test.skip('add a new file column to the table in the same commit', async ({ page }) => {
+  test('add a new file column to the table in the same commit', async ({ page }) => {
     const check = watchConsole(page)
     await login(page, 'alice', 'alice-password')
     const dialog = await openLoadDialog(page, ORDERS2)
@@ -233,7 +231,7 @@ test.describe('load data, Phase 2', () => {
     check()
   })
 
-  test.skip('replace the contents after typing the table name', async ({ page }) => {
+  test('replace the contents after typing the table name', async ({ page }) => {
     const check = watchConsole(page)
     await login(page, 'alice', 'alice-password')
     const dialog = await openLoadDialog(page, ORDERS2)
@@ -256,8 +254,9 @@ test.describe('load data, Phase 2', () => {
     check()
   })
 
-  test.skip('clean up', async ({ page }) => {
-    for (const t of phase2Left) await dropTable(page, t)
+  test('clean up', async ({ page }) => {
+    await login(page, 'alice', 'alice-password')
+    for (const t of phase2Left) await dropTable(page, t, true)
     phase2Left = []
   })
 
@@ -265,7 +264,8 @@ test.describe('load data, Phase 2', () => {
     if (!phase2Left.length) return
     const page = await browser.newPage()
     try {
-      for (const t of phase2Left) await dropTable(page, t)
+      await login(page, 'alice', 'alice-password')
+      for (const t of phase2Left) await dropTable(page, t, true)
     } finally {
       await page.close()
     }
