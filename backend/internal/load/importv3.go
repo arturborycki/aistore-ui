@@ -25,7 +25,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -111,8 +113,10 @@ func describeWithRepetition(n schema.Node) string {
 // CRS for OGC:CRS84, its default; "srid:<id>" and other identifiers are
 // written as they are; a "projjson:<property>" CRS is written as the
 // PROJJSON document of that table property. Both spellings of the default
-// (none, or "OGC:CRS84") mean the same CRS.
-func geoFits(pn *schema.PrimitiveNode, t iceberg.Type, props iceberg.Properties) string {
+// (none, or "OGC:CRS84") mean the same CRS. A file CRS "projjson:<key>"
+// is resolved through kv, the file's key-value metadata, and its document
+// must be the table column's.
+func geoFits(pn *schema.PrimitiveNode, t iceberg.Type, props iceberg.Properties, kv metadata.KeyValueMetadata) string {
 	var tableCRS, tableAlg string
 	geography := false
 	switch tt := t.(type) {
@@ -149,7 +153,20 @@ func geoFits(pn *schema.PrimitiveNode, t iceberg.Type, props iceberg.Properties)
 	if err != nil {
 		return fmt.Sprintf("is a %s column whose CRS cannot be resolved (%v)", t, err)
 	}
-	if !sameCRS(fileCRS, want) && !sameCRS(fileCRS, tableCRS) {
+	if key, ok := projjsonKey(fileCRS); ok {
+		// Parquet (LogicalTypes.md, GEOMETRY): "projjson:<key>" names the
+		// file's key-value metadata entry that holds the PROJJSON document.
+		// That document, not the name, must be the table column's.
+		doc := kv.FindValue(key)
+		switch {
+		case doc == nil:
+			return fmt.Sprintf("has CRS %s in the file, which refers to the file's key-value metadata entry %q, but the file has no such entry, so readers cannot resolve its CRS",
+				shorten(fileCRS, 80), key)
+		case !sameCRS(*doc, want):
+			return fmt.Sprintf("has CRS %s in the file, whose PROJJSON document (key-value metadata %q) is not the table column's: %s has %s; readers would place the values in the wrong coordinate system",
+				shorten(fileCRS, 80), key, t, crsText(want))
+		}
+	} else if !sameCRS(fileCRS, want) && !sameCRS(fileCRS, tableCRS) {
 		return fmt.Sprintf("has %s in the file, but the table column is %s, whose files have %s; readers would place the values in the wrong coordinate system",
 			crsText(fileCRS), t, crsText(want))
 	}
@@ -198,6 +215,16 @@ func canonCRS(s string) string {
 
 func sameCRS(a, b string) bool { return canonCRS(a) == canonCRS(b) }
 
+// projjsonKey returns the key of a "projjson:<key>" CRS (the scheme in any
+// case, as iceberg-go reads it).
+func projjsonKey(crs string) (string, bool) {
+	crs = strings.TrimSpace(crs)
+	if len(crs) > len("projjson:") && strings.EqualFold(crs[:len("projjson:")], "projjson:") {
+		return crs[len("projjson:"):], true
+	}
+	return "", false
+}
+
 // crsText names a Parquet CRS for messages.
 func crsText(s string) string {
 	if strings.TrimSpace(s) == "" {
@@ -245,11 +272,17 @@ func notVariant(n schema.Node) string {
 	return msg
 }
 
-// checkVariant checks a VARIANT group against the Variant encoding
-// (VariantEncoding.md: required binary metadata, binary value) and, when it
-// is shredded, VariantShredding.md: value is then optional, and typed_value
-// is optional and shredded as checkTypedValue says. p is the column's path
-// for messages. It reports whether the group is sound.
+// checkVariant checks a VARIANT group against the Variant encoding and,
+// when it is shredded, VariantShredding.md. VariantEncoding.md, "Variant in
+// Parquet": "The `metadata` field is `required`"; "The `value` field must
+// be annotated as `required` for unshredded Variant values, or `optional`
+// if parts of the value are shredded as typed Parquet columns".
+// VariantShredding.md: "The `value` field may be omitted when shredding
+// elements as a specific type. However, at least one of the two fields
+// must be present." So an optional value without typed_value, and a
+// required one with it, are refused; typed_value is checked as
+// checkTypedValue says. p is the column's path for messages. It reports
+// whether the group is sound.
 func (c *schemaCheck) checkVariant(g *schema.GroupNode, p string) bool {
 	before := len(c.problems)
 	fields, ok := c.variantFields(g, p, "metadata", "value", "typed_value")
@@ -268,10 +301,10 @@ func (c *schemaCheck) checkVariant(g *schema.GroupNode, p string) bool {
 		c.bad(p, "is a variant group with neither value nor typed_value; it needs at least one")
 	case value != nil && !isPlainBinary(value):
 		c.bad(joinPath(p, "value"), "is %s in the file; a variant's value must be a BYTE_ARRAY without annotation", describeNode(value))
-	case value != nil && value.RepetitionType() == parquet.Repetitions.Repeated:
-		c.bad(joinPath(p, "value"), "is repeated; a variant's value must be required or optional")
+	case value != nil && typed == nil && value.RepetitionType() != parquet.Repetitions.Required:
+		c.bad(joinPath(p, "value"), "is %s, but an unshredded variant's value (no typed_value) must be required (VariantEncoding.md)", repetition(value))
 	case value != nil && typed != nil && value.RepetitionType() != parquet.Repetitions.Optional:
-		c.bad(joinPath(p, "value"), "is required, but a shredded variant's value must be optional (VariantShredding.md)")
+		c.bad(joinPath(p, "value"), "is %s, but a shredded variant's value must be optional (VariantEncoding.md, VariantShredding.md)", repetition(value))
 	}
 	if typed != nil {
 		c.checkTypedValue(typed, joinPath(p, "typed_value"))
@@ -435,11 +468,15 @@ func shreddedPrimitive(pn *schema.PrimitiveNode) bool {
 //     shredded file's typed_value statistics; bounds are optional, and
 //     those of a file the BFF did not write are not relied on.
 //
-// Bounds iceberg-go computed for these columns, if any, are dropped. spec
-// is the partition spec the data file was built with.
-func v3Metrics(df iceberg.DataFile, fm *metadata.FileMetaData, cols []v3Column, spec iceberg.PartitionSpec) (iceberg.DataFile, error) {
+// Bounds iceberg-go computed for these columns, if any, are dropped. The
+// table's metrics modes apply, as columnMetrics resolves them: none keeps
+// nothing for the column (and drops what iceberg-go set), counts keeps
+// counts and sizes without bounds. sc and props are the table's schema and
+// properties; spec is the partition spec the data file was built with.
+func v3Metrics(df iceberg.DataFile, fm *metadata.FileMetaData, cols []v3Column, sc *iceberg.Schema, spec iceberg.PartitionSpec, props iceberg.Properties) (iceberg.DataFile, error) {
 	lower, upper := cloneMap(df.LowerBoundValues()), cloneMap(df.UpperBoundValues())
 	nulls, values, sizes := cloneMap(df.NullValueCounts()), cloneMap(df.ValueCounts()), cloneMap(df.ColumnSizes())
+	nans := cloneMap(df.NaNValueCounts())
 	leaf := func(path parquet.ColumnPath) int {
 		for i := range fm.Schema.NumColumns() {
 			if slices.Equal(fm.Schema.Column(i).ColumnPath(), path) {
@@ -451,6 +488,16 @@ func v3Metrics(df iceberg.DataFile, fm *metadata.FileMetaData, cols []v3Column, 
 	for _, col := range cols {
 		delete(lower, col.id)
 		delete(upper, col.id)
+		mode, err := columnMetrics(sc, props, col.id, col.kind == v3Variant)
+		if err != nil {
+			return nil, err
+		}
+		if mode == metricsNone {
+			for _, m := range []map[int]int64{nulls, values, sizes, nans} {
+				delete(m, col.id)
+			}
+			continue
+		}
 		switch col.kind {
 		case v3Geometry, v3Geography:
 			i := leaf(col.path)
@@ -460,7 +507,7 @@ func v3Metrics(df iceberg.DataFile, fm *metadata.FileMetaData, cols []v3Column, 
 			if n, ok := chunkNulls(fm, i); ok {
 				nulls[col.id] = n
 			}
-			if col.kind == v3Geometry {
+			if col.kind == v3Geometry && mode == metricsBounds {
 				if lo, hi, ok := geoBounds(fm, i); ok {
 					lower[col.id], upper[col.id] = lo, hi
 				}
@@ -500,7 +547,7 @@ func v3Metrics(df iceberg.DataFile, fm *metadata.FileMetaData, cols []v3Column, 
 	if err != nil {
 		return nil, err
 	}
-	b.ColumnSizes(sizes).ValueCounts(values).NullValueCounts(nulls).NaNValueCounts(df.NaNValueCounts()).SplitOffsets(df.SplitOffsets())
+	b.ColumnSizes(sizes).ValueCounts(values).NullValueCounts(nulls).NaNValueCounts(nans).SplitOffsets(df.SplitOffsets())
 	if len(lower) > 0 {
 		b.LowerBoundValues(lower)
 	}
@@ -517,6 +564,67 @@ func v3Metrics(df iceberg.DataFile, fm *metadata.FileMetaData, cols []v3Column, 
 		b.EqualityFieldIDs(ids)
 	}
 	return b.Build(), nil
+}
+
+// What a column's metrics mode allows in its data file entry.
+type metricsMode int
+
+const (
+	metricsNone   metricsMode = iota // nothing
+	metricsCounts                    // value and null counts, sizes
+	metricsBounds                    // counts and bounds (truncate(N), full)
+)
+
+// truncateMode is the metrics mode truncate(N) (Iceberg's
+// write.metadata.metrics.* syntax).
+var truncateMode = regexp.MustCompile(`^truncate\((\d+)\)$`)
+
+// columnMetrics resolves the metrics mode of the table column id the way
+// iceberg-go's statistics plan does when it builds a data file (table
+// computeStatsPlan, iceberg-go v0.8.0): write.metadata.metrics.column.<full
+// column name>, else write.metadata.metrics.default (truncate(16) when
+// unset); none, counts, full or truncate(N) with N > 0, any case. For a
+// geometry or geography column truncate(N) means full, and a column nested
+// in a struct, list or map (or a top-level one whose name has a dot) gets
+// counts at most. A variant column takes its mode as it is. An invalid
+// mode is an error, as it is to iceberg-go.
+func columnMetrics(sc *iceberg.Schema, props iceberg.Properties, id int, isVariant bool) (metricsMode, error) {
+	name, ok := sc.FindColumnName(id)
+	if !ok {
+		return metricsNone, fmt.Errorf("field id %d is not in the table schema", id)
+	}
+	raw, ok := props[table.MetricsModeColumnConfPrefix+"."+name]
+	if !ok {
+		raw = props.Get(table.DefaultWriteMetricsModeKey, table.DefaultWriteMetricsModeDefault)
+	}
+	var mode metricsMode
+	switch m := strings.ToLower(strings.TrimSpace(raw)); {
+	case m == "none":
+		mode = metricsNone
+	case m == "counts":
+		mode = metricsCounts
+	case m == "full":
+		mode = metricsBounds
+	case truncateMode.MatchString(m):
+		if n, err := strconv.Atoi(truncateMode.FindStringSubmatch(m)[1]); err != nil || n <= 0 {
+			return metricsNone, fmt.Errorf("the table's metrics mode %q for column %q is not valid", raw, name)
+		}
+		mode = metricsBounds
+	default:
+		return metricsNone, fmt.Errorf("the table's metrics mode %q for column %q is not valid", raw, name)
+	}
+	if mode == metricsBounds && !isVariant {
+		nested := true
+		for _, f := range sc.Fields() {
+			if f.ID == id {
+				nested = strings.Contains(f.Name, ".")
+			}
+		}
+		if nested {
+			mode = metricsCounts
+		}
+	}
+	return mode, nil
 }
 
 func cloneMap[V any](m map[int]V) map[int]V {

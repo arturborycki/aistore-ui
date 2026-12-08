@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/apache/arrow-go/v18/parquet"
+	"github.com/apache/arrow-go/v18/parquet/metadata"
 	"github.com/apache/arrow-go/v18/parquet/schema"
 	"github.com/apache/iceberg-go"
 
@@ -38,8 +39,9 @@ const (
 type schemaCheck struct {
 	byID     bool
 	table    *iceberg.Schema
-	props    iceberg.Properties // the table's, for projjson CRS references
-	used     map[int]string     // table field id -> file column path
+	props    iceberg.Properties        // the table's, for projjson CRS references
+	kv       metadata.KeyValueMetadata // the file's, for projjson CRS references
+	used     map[int]string            // table field id -> file column path
 	problems []source.Warning
 	warnings []source.Warning
 	// v3 lists the file's variant, geometry and geography columns that fit
@@ -60,11 +62,12 @@ func (c *schemaCheck) warn(path, format string, a ...any) {
 // when the file has them (every field), else by name through nm, the
 // table's name mapping (its schema.name-mapping.default, or one derived
 // from the current schema), exactly as readers will resolve them. A file
-// with ids on some fields only is refused. props are the table's
-// properties (a geometry CRS may refer to one); v3 lists the file's
-// variant, geometry and geography columns when it fits.
-func checkImportSchema(fs *schema.Schema, table *iceberg.Schema, nm iceberg.NameMapping, props iceberg.Properties) (matchedBy string, problems, warnings []source.Warning, v3 []v3Column) {
-	c := &schemaCheck{table: table, props: props, used: map[int]string{}}
+// with ids on some fields only is refused. kv is the file's key-value
+// metadata and props are the table's properties (a geometry CRS may refer
+// to either); v3 lists the file's variant, geometry and geography columns
+// when it fits.
+func checkImportSchema(fs *schema.Schema, kv metadata.KeyValueMetadata, table *iceberg.Schema, nm iceberg.NameMapping, props iceberg.Properties) (matchedBy string, problems, warnings []source.Warning, v3 []v3Column) {
+	c := &schemaCheck{table: table, props: props, kv: kv, used: map[int]string{}}
 	root := fs.Root()
 	nodes := children(root)
 	with, total := 0, 0
@@ -300,7 +303,7 @@ func (c *schemaCheck) compare(n schema.Node, tf iceberg.NestedField, p string, n
 			c.bad(p, "is %s in the file, but the table column is %s", describeNode(n), tf.Type)
 			return
 		}
-		if msg := geoFits(pn, tf.Type, c.props); msg != "" {
+		if msg := geoFits(pn, tf.Type, c.props, c.kv); msg != "" {
 			c.bad(p, "%s", msg)
 			return
 		}

@@ -459,7 +459,7 @@ func (h *Handler) inspect(ctx context.Context, o *objectIO, it *importTarget, bu
 		return in
 	}
 	in.check.Rows = fmeta.NumRows
-	matchedBy, problems, warnings, v3cols := checkImportSchema(fmeta.Schema, it.sc, it.nm, it.meta.Properties())
+	matchedBy, problems, warnings, v3cols := checkImportSchema(fmeta.Schema, fmeta.KeyValueMetadata(), it.sc, it.nm, it.meta.Properties())
 	in.check.MatchedBy, in.byName = matchedBy, matchedBy == matchByName
 	in.check.Problems = append(in.check.Problems, problems...)
 	in.check.Warnings = append(in.check.Warnings, warnings...)
@@ -483,7 +483,7 @@ func (h *Handler) inspect(ctx context.Context, o *objectIO, it *importTarget, bu
 		return in
 	}
 	if len(v3cols) > 0 {
-		if df, err = v3Metrics(df, fmeta, v3cols, it.spec); err != nil {
+		if df, err = v3Metrics(df, fmeta, v3cols, it.sc, it.spec, it.meta.Properties()); err != nil {
 			in.bad("the file's statistics cannot be read: %s", cleanMsg(err))
 			return in
 		}

@@ -343,3 +343,76 @@ func TestImportGeoPartitionedCRS(t *testing.T) {
 		t.Errorf("b: %v", at.Schema())
 	}
 }
+
+// TestImportV3MetricsModes: the table's metrics modes
+// (write.metadata.metrics.default and .column.<name>) apply to the metrics
+// the import adds: none keeps nothing for the column, counts keeps counts
+// without bounds, truncate(N) (full for geometry) keeps the bounds.
+func TestImportV3MetricsModes(t *testing.T) {
+	e := newEnv(t)
+	data := v3ImportFile(t, true, extensions.NewDefaultVariantType(), 10,
+		v3Row{1, `{"a": 1}`, "POINT (1 2)", "POINT (1 1)"},
+		v3Row{2, "", "", ""},
+		v3Row{3, `2`, "POINT (5 -3)", ""})
+	e.putLanding("modes/f.parquet", data)
+	type want struct {
+		counts, bounds bool // per column: counts (null, value) and bounds present
+	}
+	cases := []struct {
+		name  string
+		props map[string]string
+		want  map[int]want // field id -> what the entry has
+	}{
+		{"default counts, route none", map[string]string{
+			"write.metadata.metrics.default":      "counts",
+			"write.metadata.metrics.column.route": "none",
+		}, map[int]want{1: {true, false}, 2: {true, false}, 3: {true, false}, 4: {false, false}}},
+		{"default none, shape truncate", map[string]string{
+			"write.metadata.metrics.default":      "none",
+			"write.metadata.metrics.column.shape": "truncate(8)",
+			"write.metadata.metrics.column.doc":   "Full",
+		}, map[int]want{1: {false, false}, 2: {true, false}, 3: {true, true}, 4: {false, false}}},
+	}
+	for i, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			name := fmt.Sprintf("modes%d", i)
+			props := map[string]string{"format-version": "3"}
+			for k, v := range c.props {
+				props[k] = v
+			}
+			body := map[string]any{"name": name, "schema": v3Types(t), "properties": props}
+			if status, out := e.catalogDo(http.MethodPost, body, "shop", "namespaces", "sales", "tables"); status != 200 {
+				t.Fatalf("create: %d %v", status, out)
+			}
+			ch := e.importCheck("alice", name, "modes/f.parquet")
+			if !ch.OK {
+				t.Fatalf("check: %s", problemsOf(ch.Files[0]))
+			}
+			if r := e.importRun("alice", name, ch.SchemaID, uuid.NewString(), "modes/f.parquet"); r.status != 200 {
+				t.Fatalf("import: %s", r)
+			}
+			files := e.files(name)
+			if len(files) != 1 {
+				t.Fatalf("files: %d", len(files))
+			}
+			df := files[0]
+			for id, w := range c.want {
+				_, hasNulls := df.NullValueCounts()[id]
+				_, hasValues := df.ValueCounts()[id]
+				_, hasSize := df.ColumnSizes()[id]
+				_, hasLo := df.LowerBoundValues()[id]
+				_, hasHi := df.UpperBoundValues()[id]
+				if hasNulls != w.counts || hasValues != w.counts || hasSize != w.counts || hasLo != w.bounds || hasHi != w.bounds {
+					t.Errorf("field %d: nulls %v values %v size %v bounds %v/%v, want counts %v bounds %v",
+						id, hasNulls, hasValues, hasSize, hasLo, hasHi, w.counts, w.bounds)
+				}
+			}
+			if w := c.want[3]; w.counts && df.NullValueCounts()[3] != 1 {
+				t.Errorf("shape nulls: %v", df.NullValueCounts())
+			}
+			if w := c.want[3]; w.bounds && (!bytes.Equal(df.LowerBoundValues()[3], le64(1, -3)) || !bytes.Equal(df.UpperBoundValues()[3], le64(5, 2))) {
+				t.Errorf("shape bounds %x .. %x", df.LowerBoundValues()[3], df.UpperBoundValues()[3])
+			}
+		})
+	}
+}
