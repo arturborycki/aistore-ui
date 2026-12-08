@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import type { Schema } from '@/lib/iceberg'
+import type { IcebergType, Schema } from '@/lib/iceberg'
 import { typeText } from '@/lib/schemaModel'
-import { loadTypeProblem, unloadableKinds, v3LoadKind, type LoadCapabilities } from '@/lib/load'
+import { loadTypeProblem, unloadableKinds, v3LoadKind, type LoadCapabilities, type LoadFormat } from '@/lib/load'
 import { addChoicesFor, addColumnProblems, createMapping, initialMapping, mappingView, mergeInferred, needsEncoding, schemaFromInferred, toAddColumns, toPlanMapping, v3Hint } from './mapping'
 
 const schema = (fields: [string, string, boolean?][], id = 0): Schema => ({
@@ -249,9 +249,28 @@ describe('variant, geometry and geography columns (Phase 3)', () => {
     expect(v3Hint('variant', 'csv')).toMatch(/read as JSON/)
     expect(v3Hint('variant', 'ndjson')).toMatch(/Each JSON value/)
     expect(v3Hint('variant', 'parquet', 'variant')).toMatch(/copied/)
-    expect(v3Hint('geometry(srid:3857)', 'csv')).toMatch(/CRS \(srid:3857\) apply/)
-    expect(v3Hint('geography(srid:4326, karney)', 'xlsx')).toMatch(/CRS and edges \(srid:4326, karney\)/)
+    expect(v3Hint('geometry(srid:3857)', 'csv')).toMatch(/^Text is read as WKT, hexadecimal WKB or GeoJSON.*The column's CRS \(srid:3857\) applies;/)
+    expect(v3Hint('geography(srid:4326, karney)', 'xlsx')).toMatch(/CRS and edges \(srid:4326, karney\) apply;/)
+    // NDJSON objects are GeoJSON; text is WKT or WKB.
+    expect(v3Hint('geometry', 'ndjson', { type: 'struct', fields: [] })).toMatch(/^Objects are read as GeoJSON geometries\. A row whose object is not a geometry fails the load\. Stored as WKB/)
+    expect(v3Hint('geometry', 'ndjson', 'string')).toMatch(/^Text is read as WKT or hexadecimal WKB;/)
     expect(v3Hint('geometry', 'parquet', 'geometry')).toMatch(/WKB values are checked and copied.*OGC:CRS84/)
+    // Every source the server sends a hint note for (source/mapping.go
+    // readAs): the row hint, which replaces it, keeps its failure rule.
+    const cases: [IcebergType, LoadFormat, IcebergType, RegExp][] = [
+      ['variant', 'csv', 'string', /"quoted" text\. Other text fails the row/],
+      ['variant', 'xlsx', 'string', /"quoted" text\. Other text fails the row/],
+      ['variant', 'parquet', 'string', /"quoted" text\. Text that is not valid JSON fails the load/],
+      ['geometry', 'csv', 'string', /does not parse fails the load/],
+      ['geometry', 'xlsx', 'string', /does not parse fails the load/],
+      ['geometry', 'parquet', 'string', /does not parse fails the load/],
+      ['geometry', 'parquet', 'binary', /not WKB fails the load/],
+      ['geometry', 'ndjson', 'string', /does not parse fails the load/],
+      ['geometry', 'ndjson', { type: 'struct', fields: [] }, /not a geometry fails the load/],
+    ]
+    for (const [target, format, fileType, rule] of cases) {
+      expect(v3Hint(target, format, fileType), `${target} from ${format} ${JSON.stringify(fileType)}`).toMatch(rule)
+    }
     expect(v3Hint('long', 'csv')).toBeNull()
     expect(needsEncoding('csv', 'long')).toBe(true)
     expect(needsEncoding('parquet', 'binary')).toBe(false)

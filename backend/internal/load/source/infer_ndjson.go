@@ -32,13 +32,18 @@ type jsonInfer struct {
 	warned    map[string]bool
 }
 
-func (in *jsonInfer) warnOnce(col, msg string) {
+func (in *jsonInfer) warnOnce(col, msg string) { in.warnAbout(col, msg, false) }
+
+// warnType is warnOnce for a warning about the type inferred (Warning.Inference).
+func (in *jsonInfer) warnType(col, msg string) { in.warnAbout(col, msg, true) }
+
+func (in *jsonInfer) warnAbout(col, msg string, inference bool) {
 	if in.warned == nil {
 		in.warned = map[string]bool{}
 	}
 	if !in.warned[msg] {
 		in.warned[msg] = true
-		in.warns = append(in.warns, Warning{Column: col, Message: msg})
+		in.warns = append(in.warns, Warning{Column: col, Message: msg, Inference: inference})
 	}
 }
 
@@ -138,13 +143,13 @@ func (in *jsonInfer) typeOf(s *jstats, fv int, top bool) iceberg.Type {
 	switch {
 	case len(kinds) == 0:
 		if top && fv >= 3 {
-			in.warnOnce(s.path, fmt.Sprintf("column `%s`: no values in the sample; typed as unknown, which must be retyped before data can be loaded", s.path))
+			in.warnType(s.path, fmt.Sprintf("column `%s`: no values in the sample; typed as unknown, which must be retyped before data can be loaded", s.path))
 			return iceberg.PrimitiveTypes.Unknown
 		}
-		in.warnOnce(s.path, fmt.Sprintf("column `%s`: no values in the sample; typed as string", s.path))
+		in.warnType(s.path, fmt.Sprintf("column `%s`: no values in the sample; typed as string", s.path))
 		return iceberg.PrimitiveTypes.String
 	case len(kinds) > 1:
-		in.warnOnce(s.path, fmt.Sprintf("column `%s`: values have different JSON types (%s); typed as string, holding objects and arrays as JSON text", s.path, strings.Join(kinds, ", ")))
+		in.warnType(s.path, fmt.Sprintf("column `%s`: values have different JSON types (%s); typed as string, holding objects and arrays as JSON text", s.path, strings.Join(kinds, ", ")))
 		return iceberg.PrimitiveTypes.String
 	}
 	switch only {
@@ -153,7 +158,7 @@ func (in *jsonInfer) typeOf(s *jstats, fv int, top bool) iceberg.Type {
 	case jNumber:
 		t, w := s.num.infer(s.path, fv)
 		if w != "" {
-			in.warnOnce(s.path, w)
+			in.warnType(s.path, w)
 		}
 		return t
 	case jString:
@@ -163,12 +168,12 @@ func (in *jsonInfer) typeOf(s *jstats, fv int, top bool) iceberg.Type {
 		st.boolN, st.intN, st.decN, st.floatN = 0, 0, 0, 0
 		t, w := st.infer(s.path, fv)
 		if w != "" {
-			in.warnOnce(s.path, w)
+			in.warnType(s.path, w)
 		}
 		return t
 	case jObject:
 		if len(s.order) == 0 {
-			in.warnOnce(s.path, fmt.Sprintf("column `%s`: only empty objects in the sample; typed as string (JSON text)", s.path))
+			in.warnType(s.path, fmt.Sprintf("column `%s`: only empty objects in the sample; typed as string (JSON text)", s.path))
 			return iceberg.PrimitiveTypes.String
 		}
 		fields := make([]iceberg.NestedField, len(s.order))

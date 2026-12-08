@@ -11,6 +11,10 @@ import {
   formatOfName,
   hasFeature,
   loadsVariant,
+  messageWithoutColumn,
+  shreddingSummary,
+  shreddingText,
+  withoutV3Sources,
   loadBody,
   loadCapabilities,
   LoadFileError,
@@ -105,6 +109,39 @@ describe('capabilities', () => {
     expect(loadsVariant(fields, [{ table: 'id', file: 'id' }])).toBe(false)
     expect(loadsVariant(fields, [{ table: 'id', file: 'id' }], [{ file: 'j', name: 'extra', type: 'variant' }])).toBe(true)
     expect(loadsVariant(fields, [], [{ file: 'j', name: 'extra', type: 'string' }])).toBe(false)
+  })
+
+  it('describes what shredding did', () => {
+    expect(shreddingText({ column: 'doc', files: 2, totalFiles: 2, shreddedFiles: 0 })).toMatch(/^not shredded: in each data file checked, its values mix kinds.*option off\.$/)
+    expect(shreddingText({ column: 'doc', files: 2, totalFiles: 2, shreddedFiles: 2, fields: ['a', 'b'] })).toBe('a, b stored as typed columns.')
+    // The file count leads, so it applies to the whole sentence.
+    expect(shreddingText({ column: 'doc', files: 3, totalFiles: 80, shreddedFiles: 2, fields: ['a'], moreFields: 1, whole: ['array'] })).toBe(
+      'in 2 of 3 data files, a and 1 more field stored as typed columns; arrays stored as typed lists. The others are not shredded. Of 80 data files, the first 3 were checked.',
+    )
+    expect(shreddingText({ column: 'doc', files: 1, totalFiles: 1, shreddedFiles: 1, whole: ['string', 'decimal(9,2)'] })).toBe('values stored as typed string; values stored as typed decimal(9,2).')
+    expect(shreddingText({ column: 'doc', files: 2, totalFiles: 3, shreddedFiles: 0, unchecked: 1 })).toMatch(/option off\. 1 file could not be checked\.$/)
+    expect(shreddingText({ column: 'doc', files: 0, totalFiles: 3, shreddedFiles: 0, unchecked: 3 })).toBe('unknown: the data files could not be checked.')
+    // For the toast: the state, and how many files it is judged on.
+    expect(shreddingSummary({ column: 'doc', files: 64, totalFiles: 200, shreddedFiles: 64 })).toBe('doc shredded (64 of 200 files checked)')
+    expect(shreddingSummary({ column: 'doc', files: 3, totalFiles: 3, shreddedFiles: 1 })).toBe('doc partly shredded')
+    expect(shreddingSummary({ column: 'doc', files: 3, totalFiles: 3, shreddedFiles: 0 })).toBe('doc not shredded')
+    expect(shreddingSummary({ column: 'doc', files: 0, totalFiles: 3, shreddedFiles: 0, unchecked: 3 })).toBe('doc shredding not checked (0 of 3 files checked)')
+  })
+
+  it('prints a column once, and leaves out only inference warnings of variant and geometry sources', () => {
+    expect(messageWithoutColumn({ column: 'a', message: 'column `a`: no values' })).toBe('no values')
+    expect(messageWithoutColumn({ column: 'a', message: 'column `a` (from `b`): text is read as JSON' })).toBe('text is read as JSON')
+    expect(messageWithoutColumn({ column: 'a', message: 'column `ab`: x' })).toBe('column `ab`: x')
+    expect(messageWithoutColumn({ message: 'column `a`: x' })).toBe('column `a`: x')
+    const ws = [
+      { column: 'doc', message: 'm', inference: true },
+      { column: 'doc.x', message: 'm', inference: true },
+      { column: 'doc', message: 'error cells' },
+      { column: 'docs', message: 'm', inference: true },
+      { message: 'm' },
+    ]
+    expect(withoutV3Sources(ws, ['doc'])).toEqual([{ column: 'doc', message: 'error cells' }, { column: 'docs', message: 'm', inference: true }, { message: 'm' }])
+    expect(withoutV3Sources(null, ['doc'])).toEqual([])
   })
 
   it('guesses the format from the file name', () => {

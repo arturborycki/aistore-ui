@@ -1,6 +1,6 @@
 # Next session memo
 
-_Last updated: 2026-12-07._
+_Last updated: 2026-12-08._
 
 ## State of the repository
 
@@ -67,6 +67,26 @@ _Last updated: 2026-12-07._
     refuses such previews (route `Guard`, `catalog/preview_guard.go`) and
     the Preview tab explains. Worth reporting to MinIO. Live e2e
     (`make e2e-live-load`) now covers variant/geometry and Excel, 6/6.
+- **2026-12-08 (Unreleased, same batch).** The four open items, then a
+  code review and a Fable usability review, whose findings were fixed.
+  - #81, #84: **the UI server reads previews AIStor cannot**
+    (`load/tablepreview.go`, wired as `catalog.Deps.LocalRead`). Geometry,
+    geography and variant tables are never sent to AIStor; AIStor 500s
+    such as "read batch: not implemented" fall back to the local read. A
+    schema the guard cannot check is never forwarded. Caps: 4 concurrent
+    reads, 2 minutes, 16 MiB per response.
+  - #82, #85: opt-in "Shred variant columns" (iceberg-go's
+    `write.parquet.shred-variants`, set in memory only); the partition
+    counter matches iceberg-go's partitions.
+  - #83: "Add Parquet files" accepts v3 `VARIANT`/`GEOMETRY`/`GEOGRAPHY`
+    columns (`load/importv3.go`).
+  - #86–#88: usability fixes (preview notes and failure states, import
+    refusals with next steps, shredding report per column, hidden
+    inference warnings for v3 sources).
+  - **docs/AISTOR_ISSUES.md** has three AIStor preview bugs written up to
+    file with MinIO: §1 the geometry crash (**file privately via SUBNET**;
+    the user files it), §2 lower-case `parquet` in manifests refused,
+    §3 an empty array in a shredded variant shown as null.
 
 - **2026-12-05: v0.3.1** (#55, #56, #44, #51–#53, #58; #59 pins the TrueNAS
   YAML app).
@@ -185,14 +205,14 @@ _Last updated: 2026-12-07._
 1. **The user upgrades the TrueNAS app to 0.4.0** (they run 0.3.0 since
    2026-12-04). Then try a v3 table with the new types, the namespace
    upgrade, and "Run now" on the user's AIStor.
-2. **Data loading follow-ups:** Phases 1–3 are done, v3 types included
-   (off by default). Open: Add Parquet files refuses v3-type columns;
-   variant shredding; a BFF-side preview for geo tables (AIStor's crashes).
-   Watch iceberg-go for a first_row_id setter to drop the reflection in
-   `assignRowIDs`.
-3. **Next release (v0.5.0): the batch is complete** (#70–#79); cut it when
-   the user says so: loading Phases 2–3 with v3 types, Ossie validate,
-   branches and metadata cleanup, statistics, scale work, the preview guard.
+2. **Data loading follow-ups:** nothing open from the plan. Watch
+   iceberg-go for a first_row_id setter to drop the reflection in
+   `assignRowIDs`. When AIStor fixes the bugs in docs/AISTOR_ISSUES.md,
+   narrow the preview guard (`catalog/preview_guard.go`).
+3. **Next release (v0.5.0): the batch is complete** (#70–#88); cut it when
+   the user says so: loading Phases 2–3 with v3 types and shredding, Ossie
+   validate, branches and metadata cleanup, statistics, scale work, local
+   previews.
 4. **Watch for the Renovate PR on truenas/apps** bumping
    `iceberg-catalog-ui` to 0.3.x, then refresh `deploy/truenas-catalog/`.
    Optional: our own PR adding a serving toggle to the catalog form.

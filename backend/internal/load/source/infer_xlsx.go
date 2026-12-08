@@ -199,7 +199,7 @@ func inferXLSX(ctx context.Context, opts Options, sample []byte, fileSize int64,
 		}
 		fields[i] = iceberg.NestedField{ID: i + 1, Name: names[i], Type: t}
 		if w != "" {
-			warns = append(warns, Warning{Column: names[i], Message: w})
+			warns = append(warns, Warning{Column: names[i], Message: w, Inference: true})
 		}
 		if st.errors > 0 {
 			msg := fmt.Sprintf("column `%s`: %d sampled cells hold Excel errors (such as %s); ", names[i], st.errors, st.firstErr)

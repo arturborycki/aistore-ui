@@ -465,9 +465,30 @@ func TestCheckMappingV3Text(t *testing.T) {
 	inferred := schemaOf(opt("id", iceberg.PrimitiveTypes.Int64), opt("v", iceberg.PrimitiveTypes.Int64), opt("g", iceberg.PrimitiveTypes.String), opt("gg", iceberg.PrimitiveTypes.Date))
 	mapping := DefaultMapping(target, []string{"id", "v", "g", "gg"})
 	for _, f := range []Format{CSV, XLSX} {
-		if err := blocking(CheckMappingFormat(f, target, inferred, mapping, 3)); err != nil {
+		ws := CheckMappingFormat(f, target, inferred, mapping, 3)
+		if err := blocking(ws); err != nil {
 			t.Errorf("%s: %v", f, err)
 		}
+		// How text is read into variant and geometry columns is a hint.
+		hints := map[string]bool{}
+		for _, w := range ws {
+			hints[w.Column] = w.Hint
+		}
+		if !hints["v"] || !hints["g"] {
+			t.Errorf("%s: hints %v in %+v", f, hints, ws)
+		}
+	}
+	// NDJSON objects into geometry: read as GeoJSON, a hint.
+	objs := schemaOf(opt("id", iceberg.PrimitiveTypes.Int64), opt("g", iceberg.NewStructType(opt("type", iceberg.PrimitiveTypes.String))))
+	ws := CheckMappingFormat(NDJSON, target, objs, []ColumnMapping{{Table: "id", File: "id"}, {Table: "g", File: "g"}}, 3)
+	var geoNote *Warning
+	for i := range ws {
+		if ws[i].Column == "g" {
+			geoNote = &ws[i]
+		}
+	}
+	if geoNote == nil || !geoNote.Hint || geoNote.Blocking || !strings.Contains(geoNote.Message, "GeoJSON geometries") {
+		t.Errorf("ndjson objects into geometry: %+v", ws)
 	}
 	// NDJSON: numbers load as variants, not as geometries.
 	err := blocking(CheckMappingFormat(NDJSON, target, inferred, mapping, 3))

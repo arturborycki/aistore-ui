@@ -27,6 +27,8 @@ type written struct {
 	// skipped / sample: rows left out with Plan.SkipBadRows (SkipReport).
 	skipped int64
 	sample  []source.RowError
+	// variants: how the shredded columns were written (Plan.ShredVariants).
+	variants []VariantShredding
 }
 
 // writeData reads every batch of rdr and writes the table's data files
@@ -66,7 +68,7 @@ func (j *job) writeData(ctx context.Context, cancelWrite context.CancelFunc, tbl
 		batches = sp.sortedBatches(ctx, rdr, first, &rowsRead)
 	}
 
-	if j.shredVariants {
+	if len(j.shredColumns) > 0 {
 		// Keep load.maxPartitions enforced as rows arrive (partitionCounter):
 		// count partitions here, or, when the counter cannot compute this
 		// spec's partitions, infer from one row so every file opens at once.
@@ -127,6 +129,13 @@ func (j *job) writeData(ctx context.Context, cancelWrite context.CancelFunc, tbl
 		j.param("sortOrderId", strconv.Itoa(sp.orderID))
 	}
 	j.skipReport(rdr, opts, out)
+	if len(j.shredColumns) > 0 {
+		if j.summary == nil {
+			j.summary = map[string]string{}
+		}
+		j.summary[SummaryShredVariants] = "true"
+		out.variants = j.shredReport(ctx, out.files, j.shredColumns)
+	}
 	return out, nil
 }
 
@@ -227,23 +236,4 @@ func shreddingTable(tbl *table.Table, fsys icebergio.IO, cat table.CatalogIO, in
 		return nil, err
 	}
 	return table.New(tbl.Identifier(), meta, tbl.MetadataLocation(), func(context.Context) (icebergio.IO, error) { return fsys, nil }, cat), nil
-}
-
-// mapsTopLevelVariant reports whether the mapping (added columns included)
-// feeds a top-level variant column of sc from a file column, as the UI's
-// loadsVariant does. iceberg-go shreds only top-level variant columns; a
-// variant inside a struct, list or map is written unshredded.
-func mapsTopLevelVariant(sc *iceberg.Schema, mapping []source.ColumnMapping) bool {
-	variants := map[string]bool{}
-	for _, f := range sc.Fields() {
-		if _, ok := f.Type.(iceberg.VariantType); ok {
-			variants[f.Name] = true
-		}
-	}
-	for _, m := range mapping {
-		if m.File != "" && variants[m.Table] {
-			return true
-		}
-	}
-	return false
 }

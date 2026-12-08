@@ -776,9 +776,10 @@ type job struct {
 	// checked against is still the table's.
 	precommit func(table.Metadata) error
 
-	// shredVariants (Plan.ShredVariants, v3 tables with a top-level variant
-	// column) turns on iceberg-go's variant shredding for the write.
-	shredVariants bool
+	// shredColumns (Plan.ShredVariants on a v3 table): the top-level variant
+	// columns the load feeds; when set, iceberg-go's variant shredding is on
+	// for the write.
+	shredColumns []string
 }
 
 // summaryProps are the snapshot summary properties of this load's commit.
@@ -923,9 +924,10 @@ func (j *job) run(ctx context.Context, body io.Reader) (*Result, error) {
 	if plan.SkipBadRows {
 		j.param("skipBadRows", "true")
 	}
-	if plan.ShredVariants && fv >= 3 && mapsTopLevelVariant(sc, plan.Mapping) {
-		j.shredVariants = true
-		j.param("shredVariants", "true")
+	if plan.ShredVariants && fv >= 3 {
+		if j.shredColumns = shredColumns(sc, plan.Mapping); len(j.shredColumns) > 0 {
+			j.param("shredVariants", "true")
+		}
 	}
 	res, err := j.write(ctx, wtbl, opts, plan, file, loadUUID)
 	j.param("bytesIn", strconv.FormatInt(file.n, 10))
@@ -1034,6 +1036,10 @@ func replayed(s *table.Snapshot, loadID string) *Result {
 		res.DataFiles = n
 		res.BytesWritten, _ = strconv.ParseInt(s.Summary.Properties["added-files-size"], 10, 64)
 		res.SkippedRows, _ = strconv.ParseInt(s.Summary.Properties[SummarySkippedRows], 10, 64)
+		if s.Summary.Properties[SummaryShredVariants] == "true" {
+			// The report (Result.Variants) comes from the write, not the summary.
+			res.Warnings = append(res.Warnings, source.Warning{Message: "the variant columns were written shredded; what was shredded is reported only by the load that wrote the files, not by a repeated one"})
+		}
 	}
 	return res
 }
@@ -1123,7 +1129,7 @@ func (j *job) write(ctx context.Context, tbl *table.Table, opts source.Options, 
 		warnings = []source.Warning{}
 	}
 	return &Result{SnapshotID: snap.SnapshotID, Rows: rows, DataFiles: len(dfs), BytesWritten: size, LoadID: j.loadID, Warnings: warnings,
-		SkippedRows: out.skipped, Skipped: out.sample}, nil
+		SkippedRows: out.skipped, Skipped: out.sample, Variants: out.variants}, nil
 }
 
 // commit adds the data files in one append snapshot (§6.1 steps 8-10).

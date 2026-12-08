@@ -152,6 +152,17 @@ type Warning struct {
 	Message string `json:"message"`
 	// Blocking marks a problem that prevents the load (CheckMapping only).
 	Blocking bool `json:"blocking,omitempty"`
+	// Hint marks a note that only says how values are read into a variant,
+	// geometry or geography column (as JSON, WKT, GeoJSON...): what such a
+	// mapping is for, not a problem (CheckMapping only).
+	Hint bool `json:"hint,omitempty"`
+	// Inference marks a preview warning that is only about the type
+	// inferred for the column (mixed JSON types, no values in the sample,
+	// values that do not all parse as one type). It does not matter when
+	// the column feeds a variant, geometry or geography column, which takes
+	// the values as they are; every other warning (error cells, renamed or
+	// dropped columns...) still does.
+	Inference bool `json:"inference,omitempty"`
 }
 
 // Preview is what a sample tells about a file (§3.1 step 3).

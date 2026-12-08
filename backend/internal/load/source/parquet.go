@@ -86,6 +86,11 @@ func (m *pqMapper) warn(col, msg string) {
 	m.warns = append(m.warns, Warning{Column: col, Message: msg})
 }
 
+// warnType is warn for a warning about the type inferred (Warning.Inference).
+func (m *pqMapper) warnType(col, msg string) {
+	m.warns = append(m.warns, Warning{Column: col, Message: msg, Inference: true})
+}
+
 // typeOf maps one field; nested ids are 0 until assignIDs.
 func (m *pqMapper) typeOf(sf *pqarrow.SchemaField, path string) (iceberg.Type, string) {
 	dt := sf.Field.Type
@@ -178,10 +183,10 @@ func (m *pqMapper) typeOf(sf *pqarrow.SchemaField, path string) (iceberg.Type, s
 		return iceberg.PrimitiveTypes.Timestamp, ""
 	case arrow.NULL:
 		if m.fv >= 3 {
-			m.warn(path, fmt.Sprintf("column `%s`: the file stores only nulls; typed as unknown, which must be retyped before data can be loaded", path))
+			m.warnType(path, fmt.Sprintf("column `%s`: the file stores only nulls; typed as unknown, which must be retyped before data can be loaded", path))
 			return iceberg.PrimitiveTypes.Unknown, ""
 		}
-		m.warn(path, fmt.Sprintf("column `%s`: the file stores only nulls; typed as string", path))
+		m.warnType(path, fmt.Sprintf("column `%s`: the file stores only nulls; typed as string", path))
 		return iceberg.PrimitiveTypes.String, ""
 	case arrow.LIST, arrow.LARGE_LIST, arrow.FIXED_SIZE_LIST:
 		if len(sf.Children) != 1 {

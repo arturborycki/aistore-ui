@@ -282,7 +282,7 @@ func inferCSV(ctx context.Context, opts Options, sample []byte, fileSize int64, 
 		t, w := stats[i].infer(names[i], opts.FormatVersion)
 		fields[i] = iceberg.NestedField{ID: i + 1, Name: names[i], Type: t}
 		if w != "" {
-			warns = append(warns, Warning{Column: names[i], Message: w})
+			warns = append(warns, Warning{Column: names[i], Message: w, Inference: true})
 		}
 	}
 	p.Schema = iceberg.NewSchema(0, fields...)

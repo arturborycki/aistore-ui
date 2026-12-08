@@ -784,20 +784,99 @@ describe('Phase 3: variant and geometry columns', () => {
   it('offers shredding only while a variant column is loaded, and sends it when chosen', async () => {
     auth.me = me({ enabled: true, maxBytes: 1 << 20, formats: ['csv'], features: ['variant', 'geo', 'variantShredding'] })
     fetchMock.mockImplementation(async () => json(200, appendV3))
-    FakeXHR.respond = (x) => x.finish(200, { snapshotId: 3, rows: 1, dataFiles: 1, bytesRead: 40, bytesWritten: 900, warnings: [] })
+    FakeXHR.respond = (x) =>
+      x.finish(200, {
+        snapshotId: 3,
+        rows: 1,
+        dataFiles: 1,
+        bytesRead: 40,
+        bytesWritten: 900,
+        warnings: [],
+        variants: [{ column: 'doc', files: 1, totalFiles: 1, shreddedFiles: 1, fields: ['population', 'tags'] }],
+      })
     openDialog()
     await userEvent.upload(await screen.findByLabelText('File to load'), placesFile())
-    const box = await screen.findByRole('checkbox', { name: 'Shred variant columns' })
+    const box = await screen.findByRole('checkbox', { name: 'Shred variant columns (store common fields as typed columns)' })
     expect(box).not.toBeChecked()
-    expect(screen.getByText(/Each data file gets its own layout/)).toBeVisible()
+    // The variant row points at the option.
+    expect(screen.getByText(/Shredding can be turned on under the options below/)).toBeVisible()
+    expect(screen.getByText(/so engines can filter on them without decoding every value/)).toBeVisible()
+    expect(screen.getByText(/write\.parquet\.shred-variants/)).toBeVisible()
+    const risk = screen.getByText(/Not every reader can read shredded files/)
+    expect(risk.closest('p')).not.toHaveClass('text-warning')
+    // The rule behind "common fields" is one click away.
+    expect(screen.getByText('How fields are chosen')).toBeVisible()
+    expect(screen.getByText(/at least 10% of those values/)).not.toBeVisible()
     // No variant column fed from the file: no option.
     await userEvent.selectOptions(screen.getByLabelText('File column for doc'), '')
-    expect(screen.queryByRole('checkbox', { name: 'Shred variant columns' })).toBeNull()
+    expect(screen.queryByRole('checkbox', { name: /^Shred variant columns/ })).toBeNull()
     await userEvent.selectOptions(screen.getByLabelText('File column for doc'), 'doc')
-    await userEvent.click(screen.getByRole('checkbox', { name: 'Shred variant columns' }))
+    await userEvent.click(screen.getByRole('checkbox', { name: /^Shred variant columns/ }))
+    // Once ticked, the risk reads as a warning, and the row no longer
+    // points at the option.
+    expect(screen.getByText(/Not every reader can read shredded files/).closest('p')).toHaveClass('text-warning')
+    expect(screen.queryByText(/Shredding can be turned on/)).toBeNull()
+    expect(screen.getByText(/Shredding is on for this load\./)).toBeVisible()
     await userEvent.click(screen.getByRole('button', { name: 'Load' }))
     await waitFor(() => expect(FakeXHR.last).not.toBeNull())
     expect(sentPlan()).toMatchObject({ shredVariants: true })
+    // The result says what was shredded.
+    const result = await screen.findByRole('region', { name: 'Data loaded' })
+    expect(within(result).getByText(/population, tags stored as typed columns\./)).toBeVisible()
+    expect(within(screen.getByRole('region', { name: 'Notifications', hidden: true })).getByText(/doc shredded/)).toBeInTheDocument()
+  })
+
+  it('says when shredding did nothing', async () => {
+    auth.me = me({ enabled: true, maxBytes: 1 << 20, formats: ['csv'], features: ['variant', 'geo', 'variantShredding'] })
+    fetchMock.mockImplementation(async () => json(200, appendV3))
+    FakeXHR.respond = (x) =>
+      x.finish(200, { snapshotId: 3, rows: 2, dataFiles: 1, bytesRead: 40, bytesWritten: 900, warnings: [], variants: [{ column: 'doc', files: 1, totalFiles: 1, shreddedFiles: 0 }] })
+    openDialog()
+    await userEvent.upload(await screen.findByLabelText('File to load'), placesFile())
+    await userEvent.click(await screen.findByRole('checkbox', { name: /^Shred variant columns/ }))
+    await userEvent.click(screen.getByRole('button', { name: 'Load' }))
+    const result = await screen.findByRole('region', { name: 'Data loaded' })
+    expect(within(result).getByText(/not shredded: in each data file checked, its values mix kinds/)).toHaveClass('text-warning')
+    expect(within(screen.getByRole('region', { name: 'Notifications', hidden: true })).getByText(/doc not shredded/)).toBeInTheDocument()
+  })
+
+  it('leaves out inference warnings about columns read into variant or geometry columns, and says how values are read once', async () => {
+    auth.me = me({ enabled: true, maxBytes: 1 << 20, formats: ['csv'], features: ['variant', 'geo'] })
+    fetchMock.mockImplementation(async () =>
+      json(200, {
+        ...appendV3,
+        mapping: [...appendV3.mapping.slice(0, 2), { table: 'shape', file: 'wkt' }],
+        warnings: [
+          { column: 'doc', message: 'column `doc`: values have different JSON types (object, array); typed as string, holding objects and arrays as JSON text', inference: true },
+          { column: 'doc.tags', message: 'column `doc.tags`: values have different JSON types (string, number); typed as string', inference: true },
+          { column: 'wkt', message: 'column `wkt`: 2 of 3 sampled values are not dates; typed as string', inference: true },
+          // Not about the inferred type: it stays, though wkt feeds a geometry column.
+          { column: 'wkt', message: 'column `wkt`: 1 sampled cells hold Excel errors (such as #N/A); the load fails on them unless error cells load as null or bad rows are skipped' },
+          { column: 'id', message: 'column `id`: integers above 2^53 lose precision', inference: true },
+        ],
+        problems: [
+          { column: 'doc', message: 'column `doc` (from `doc`): text is read as JSON; values that are not valid JSON fail the load', hint: true },
+          { column: 'shape', message: 'column `shape` (from `wkt`): text is read as WKT, hexadecimal WKB or GeoJSON; values that do not parse fail the load', hint: true },
+        ],
+      }),
+    )
+    openDialog()
+    await userEvent.upload(await screen.findByLabelText('File to load'), placesFile())
+    const warnings = await screen.findByRole('list', { name: 'Warnings' })
+    const items = within(warnings).getAllByRole('listitem')
+    expect(items).toHaveLength(2)
+    // The column is printed once.
+    expect(items[0]).toHaveTextContent(/^wkt: 1 sampled cells hold Excel errors \(such as #N\/A\); the load fails on them/)
+    expect(items[1]).toHaveTextContent(/^id: integers above 2\^53 lose precision$/)
+    expect(screen.queryByText(/different JSON types/)).toBeNull()
+    expect(screen.queryByText(/not dates/)).toBeNull()
+    // The row hint says how values are read; the server's note is not repeated.
+    expect(screen.getByText(/^Text is read as WKT, hexadecimal WKB or GeoJSON; a value that does not parse fails the load\. Stored as WKB/)).toBeVisible()
+    expect(screen.queryByText(/text is read as WKT, hexadecimal WKB or GeoJSON; values that do not parse/)).toBeNull()
+    expect(screen.queryByText(/text is read as JSON; values that are not valid JSON/)).toBeNull()
+    // Without a file column, the inference warnings come back.
+    await userEvent.selectOptions(screen.getByLabelText('File column for doc'), '')
+    expect(within(screen.getByRole('list', { name: 'Warnings' })).getAllByRole('listitem')).toHaveLength(4)
   })
 
   it('leaves shredding out on servers without the feature', async () => {
@@ -807,7 +886,7 @@ describe('Phase 3: variant and geometry columns', () => {
     openDialog()
     await userEvent.upload(await screen.findByLabelText('File to load'), placesFile())
     await screen.findByLabelText('File column for shape')
-    expect(screen.queryByRole('checkbox', { name: 'Shred variant columns' })).toBeNull()
+    expect(screen.queryByRole('checkbox', { name: /^Shred variant columns/ })).toBeNull()
     await userEvent.click(screen.getByRole('button', { name: 'Load' }))
     await waitFor(() => expect(FakeXHR.last).not.toBeNull())
     expect(sentPlan()).not.toHaveProperty('shredVariants')
@@ -831,7 +910,7 @@ describe('Phase 3: variant and geometry columns', () => {
     await userEvent.type(screen.getByLabelText('Type of wkt CRS'), 'srid:3857')
     const group = screen.getByRole('group', { name: 'Variant and geometry columns' })
     expect(within(group).getByText(/read as JSON/)).toBeVisible()
-    expect(within(group).getByText(/CRS \(srid:3857\) apply/)).toBeVisible()
+    expect(within(group).getByText(/CRS \(srid:3857\) applies/)).toBeVisible()
     await userEvent.selectOptions(within(group).getByLabelText('Geometry encoding for wkt'), 'wkb')
     await userEvent.click(screen.getByRole('button', { name: 'Create and load' }))
     await waitFor(() => expect(router.state.location.pathname).toBe(`${BASE}/t/places`))
@@ -847,13 +926,28 @@ describe('Phase 3: variant and geometry columns', () => {
 
   it('offers shredding for the variant columns of a new table', async () => {
     const router = await createFromFile(['variant', 'variantShredding'])
-    expect(screen.queryByRole('checkbox', { name: 'Shred variant columns' })).toBeNull()
+    expect(screen.queryByRole('checkbox', { name: /^Shred variant columns/ })).toBeNull()
     await userEvent.selectOptions(screen.getByLabelText('Type of doc'), 'variant')
     const group = screen.getByRole('group', { name: 'Variant and geometry columns' })
-    await userEvent.click(within(group).getByRole('checkbox', { name: 'Shred variant columns' }))
+    await userEvent.click(within(group).getByRole('checkbox', { name: /^Shred variant columns/ }))
+    FakeXHR.respond = (x) =>
+      x.finish(200, {
+        snapshotId: 8,
+        rows: 1,
+        dataFiles: 1,
+        bytesRead: 50,
+        bytesWritten: 900,
+        warnings: [],
+        created: true,
+        variants: [{ column: 'doc', files: 1, totalFiles: 1, shreddedFiles: 1, fields: ['a'] }],
+      })
     await userEvent.click(screen.getByRole('button', { name: 'Create and load' }))
-    await waitFor(() => expect(router.state.location.pathname).toBe(`${BASE}/t/places`))
     expect(sentPlan()).toMatchObject({ shredVariants: true })
+    // The page stays on the result, which says what was shredded.
+    const result = await screen.findByRole('region', { name: 'Table places created and loaded' })
+    expect(within(result).getByText(/a stored as typed columns\./)).toBeVisible()
+    await userEvent.click(within(result).getByRole('button', { name: 'Open table' }))
+    await waitFor(() => expect(router.state.location.pathname).toBe(`${BASE}/t/places`))
   })
 
   it('offers only the v3 types the server can load', async () => {
