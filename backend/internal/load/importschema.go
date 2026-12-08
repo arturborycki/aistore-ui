@@ -7,7 +7,8 @@ package load
 // a type passes only when it is what an Iceberg writer would have written,
 // or one of the promotions the spec allows and readers apply to evolved
 // tables (int -> long, float -> double, a decimal widened to more digits at
-// the same scale).
+// the same scale). Variant, geometry and geography columns (format version
+// 3) are checked in importv3.go.
 
 import (
 	"fmt"
@@ -37,9 +38,13 @@ const (
 type schemaCheck struct {
 	byID     bool
 	table    *iceberg.Schema
-	used     map[int]string // table field id -> file column path
+	props    iceberg.Properties // the table's, for projjson CRS references
+	used     map[int]string     // table field id -> file column path
 	problems []source.Warning
 	warnings []source.Warning
+	// v3 lists the file's variant, geometry and geography columns that fit
+	// the table, whose metrics the import completes (importv3.go).
+	v3 []v3Column
 }
 
 func (c *schemaCheck) bad(path, format string, a ...any) {
@@ -55,9 +60,11 @@ func (c *schemaCheck) warn(path, format string, a ...any) {
 // when the file has them (every field), else by name through nm, the
 // table's name mapping (its schema.name-mapping.default, or one derived
 // from the current schema), exactly as readers will resolve them. A file
-// with ids on some fields only is refused.
-func checkImportSchema(fs *schema.Schema, table *iceberg.Schema, nm iceberg.NameMapping) (matchedBy string, problems, warnings []source.Warning) {
-	c := &schemaCheck{table: table, used: map[int]string{}}
+// with ids on some fields only is refused. props are the table's
+// properties (a geometry CRS may refer to one); v3 lists the file's
+// variant, geometry and geography columns when it fits.
+func checkImportSchema(fs *schema.Schema, table *iceberg.Schema, nm iceberg.NameMapping, props iceberg.Properties) (matchedBy string, problems, warnings []source.Warning, v3 []v3Column) {
+	c := &schemaCheck{table: table, props: props, used: map[int]string{}}
 	root := fs.Root()
 	nodes := children(root)
 	with, total := 0, 0
@@ -71,10 +78,13 @@ func checkImportSchema(fs *schema.Schema, table *iceberg.Schema, nm iceberg.Name
 		matchedBy = matchByName
 	default:
 		c.bad("", "the file has Iceberg field ids on %d of its %d fields; readers need them on every field or on none", with, total)
-		return "", c.problems, nil
+		return "", c.problems, nil, nil
 	}
 	c.matchFields(nodes, table.Fields(), []iceberg.MappedField(nm), "")
-	return matchedBy, c.problems, c.warnings
+	if len(c.problems) > 0 {
+		c.v3 = nil
+	}
+	return matchedBy, c.problems, c.warnings, c.v3
 }
 
 func children(g *schema.GroupNode) []schema.Node {
@@ -87,7 +97,10 @@ func children(g *schema.GroupNode) []schema.Node {
 
 // countIDs counts the fields that carry an id in the tree of n: struct
 // fields, list elements, map keys and values (not the repeated groups
-// between them, which Iceberg never numbers).
+// between them, which Iceberg never numbers). A variant group carries its
+// column's id; its metadata, value and typed_value fields belong to the
+// Variant encoding and have none (Iceberg's Parquet writers number only the
+// group, and readers ignore ids inside it), so they are not counted.
 func countIDs(n schema.Node, with, total *int) {
 	*total++
 	if n.FieldID() >= 0 {
@@ -98,6 +111,8 @@ func countIDs(n schema.Node, with, total *int) {
 		return
 	}
 	switch {
+	case isVariant(g):
+		// metadata, value and typed_value are not counted
 	case isList(g):
 		if elem, why := listElement(g); why == "" {
 			countIDs(elem, with, total)
@@ -241,7 +256,7 @@ func (c *schemaCheck) compare(n schema.Node, tf iceberg.NestedField, p string, n
 	g, isGroup := n.(*schema.GroupNode)
 	switch t := tf.Type.(type) {
 	case *iceberg.StructType:
-		if !isGroup || isList(g) || isMap(g) {
+		if !isGroup || isList(g) || isMap(g) || isVariant(g) {
 			c.bad(p, "is %s in the file, but the table column is a struct", describeNode(n))
 			return
 		}
@@ -269,6 +284,31 @@ func (c *schemaCheck) compare(n schema.Node, tf iceberg.NestedField, p string, n
 		}
 		c.compareChild(k, iceberg.NestedField{ID: t.KeyID, Name: "key", Type: t.KeyType, Required: true}, p+".key", nm)
 		c.compareChild(v, iceberg.NestedField{ID: t.ValueID, Name: "value", Type: t.ValueType, Required: t.ValueRequired}, p+".value", nm)
+	case iceberg.VariantType:
+		// The group's fields are the Variant encoding, not table columns:
+		// they are checked against the spec rather than matched.
+		if !isGroup || !isVariant(g) {
+			c.bad(p, "%s", notVariant(n))
+			return
+		}
+		if c.checkVariant(g, p) {
+			c.v3 = append(c.v3, v3Column{id: tf.ID, kind: v3Variant, path: schema.ColumnPathFromNode(g)})
+		}
+	case iceberg.GeometryType, iceberg.GeographyType:
+		pn, ok := n.(*schema.PrimitiveNode)
+		if !ok {
+			c.bad(p, "is %s in the file, but the table column is %s", describeNode(n), tf.Type)
+			return
+		}
+		if msg := geoFits(pn, tf.Type, c.props); msg != "" {
+			c.bad(p, "%s", msg)
+			return
+		}
+		kind := v3Geometry
+		if _, ok := tf.Type.(iceberg.GeographyType); ok {
+			kind = v3Geography
+		}
+		c.v3 = append(c.v3, v3Column{id: tf.ID, kind: kind, path: schema.ColumnPathFromNode(pn)})
 	default:
 		pn, ok := n.(*schema.PrimitiveNode)
 		if !ok {
@@ -373,6 +413,8 @@ func primitiveFits(pn *schema.PrimitiveNode, t iceberg.Type) string {
 		msg += "; Iceberg stores microseconds, and Load data converts the values"
 	case isTimestampUnit(lt, schema.TimeUnitNanos) && (t.Equals(iceberg.PrimitiveTypes.Timestamp) || t.Equals(iceberg.PrimitiveTypes.TimestampTz)):
 		msg += "; nanosecond timestamps need a timestamp_ns column (format version 3)"
+	case isGeoLogical(lt):
+		msg += "; it needs a geometry or geography column (format version 3)"
 	}
 	return msg
 }
@@ -400,6 +442,8 @@ func describeNode(n schema.Node) string {
 			return "a list"
 		case isMap(g):
 			return "a map"
+		case isVariant(g):
+			return "a variant"
 		}
 		return "a group (struct)"
 	}
