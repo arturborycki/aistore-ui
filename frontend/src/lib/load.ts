@@ -28,7 +28,7 @@ import type { Me } from './session'
 export type LoadFormat = 'csv' | 'parquet' | 'ndjson' | 'xlsx'
 
 /** Phase 2 and 3 options a server may support (load.Capabilities.features). */
-export type LoadFeature = 'skipBadRows' | 'replace' | 'addColumns' | 'createAndLoad' | 'bucketTruncate' | 'sortOrder' | 'importParquet' | 'variant' | 'geo'
+export type LoadFeature = 'skipBadRows' | 'replace' | 'addColumns' | 'createAndLoad' | 'bucketTruncate' | 'sortOrder' | 'importParquet' | 'variant' | 'geo' | 'variantShredding'
 
 /** source.CSVOptions. Empty / absent values mean the server's defaults. */
 export interface CsvOptions {
@@ -105,6 +105,16 @@ export function v3LoadKind(t: IcebergType | undefined): 'variant' | 'geometry' |
   if (/^geometry\b/.test(t)) return 'geometry'
   if (/^geography\b/.test(t)) return 'geography'
   return null
+}
+
+/**
+ * Whether a load writes a top-level variant column (so Plan.shredVariants
+ * applies): a table column of type variant fed from a file column, or a new
+ * variant column. The server shreds only top-level variant columns.
+ */
+export function loadsVariant(fields: { name: string; type: IcebergType }[], mapping: ColumnMapping[], addColumns: AddColumn[] = []): boolean {
+  const fed = new Set(mapping.filter((m) => m.file !== '').map((m) => m.table))
+  return fields.some((f) => f.type === 'variant' && fed.has(f.name)) || addColumns.some((c) => c.type === 'variant')
 }
 
 /** The v3 type kinds this server cannot load (for type pickers of columns read from a file). */
@@ -214,6 +224,13 @@ export interface LoadPlan {
   maxSkippedRows?: number
   /** new table columns filled from file columns, in the same commit ("addColumns") */
   addColumns?: AddColumn[]
+  // Phase 3:
+  /**
+   * write the top-level variant columns shredded, each data file with a
+   * layout inferred from its first rows ("variantShredding"; v3 tables).
+   * Absent = unshredded, whatever the table's write.parquet.shred-variants.
+   */
+  shredVariants?: boolean
 }
 
 /** load.Result. */

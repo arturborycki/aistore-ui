@@ -21,13 +21,23 @@ import (
 // preview: the UI server reads the rows itself (Deps.LocalRead, the load
 // package), or refuses when it has no local reader.
 //
+// Variant columns preview without harm, but AIStor shows parts of shredded
+// variant values wrongly (an empty array in a shredded field comes back as
+// null; seen on the lab cluster 2026-12-08 with files the loader shreds).
+// Tables with variant columns are read locally too; without a local reader
+// they still go to AIStor.
+//
 // AIStor's preview also fails on tables it can read only partly (a 500 "read
 // batch: not implemented", e.g. merge-on-read delete files, or files whose
 // manifest names the format "parquet" in lower case); those previews fall
 // back to the local reader too (previewFallback).
 
-// previewUnsupportedTypes are type-name prefixes AIStor's preview cannot read.
-var previewUnsupportedTypes = []string{"geometry", "geography"}
+// previewUnsupportedTypes are type-name prefixes AIStor's preview cannot
+// read; previewInexactTypes those it reads, but not always exactly.
+var (
+	previewUnsupportedTypes = []string{"geometry", "geography"}
+	previewInexactTypes     = []string{"variant"}
+)
 
 // maxGuardMetadata bounds the table metadata read by the preview guard.
 const maxGuardMetadata = 64 << 20
@@ -70,12 +80,15 @@ func guardPreview(p *Params, do func(*aistor.Request) (*http.Response, error)) e
 		if json.Unmarshal(raw, &s) != nil || s.ID != lt.Metadata.CurrentSchemaID {
 			continue
 		}
-		if col, typ := unsupportedPreviewColumn(s.Fields, ""); col != "" {
+		if col, typ := unsupportedPreviewColumn(s.Fields, "", previewUnsupportedTypes); col != "" {
 			return &LocalRead{
 				Reason: fmt.Sprintf("AIStor's preview cannot read %s columns (column %q), so the UI server read these rows from the table's data files.", typ, col),
 				Refusal: &GuardError{Status: http.StatusUnprocessableEntity, Code: "PreviewUnsupported",
 					Msg: fmt.Sprintf("AIStor cannot preview tables with %s columns (column %q): its preview stops the AIStor server. Read the table with a query engine instead.", typ, col)},
 			}
+		}
+		if col, typ := unsupportedPreviewColumn(s.Fields, "", previewInexactTypes); col != "" {
+			return &LocalRead{Reason: fmt.Sprintf("AIStor's preview does not always show %s values exactly (column %q), so the UI server read these rows from the table's data files.", typ, col)}
 		}
 	}
 	return nil
@@ -84,7 +97,7 @@ func guardPreview(p *Params, do func(*aistor.Request) (*http.Response, error)) e
 // unsupportedPreviewColumn walks Iceberg schema fields (struct fields, list
 // elements, map keys and values) and returns the first column whose type
 // AIStor's preview cannot read, with its type name.
-func unsupportedPreviewColumn(fields json.RawMessage, prefix string) (string, string) {
+func unsupportedPreviewColumn(fields json.RawMessage, prefix string, types []string) (string, string) {
 	var fs []struct {
 		Name string          `json:"name"`
 		Type json.RawMessage `json:"type"`
@@ -93,17 +106,17 @@ func unsupportedPreviewColumn(fields json.RawMessage, prefix string) (string, st
 		return "", ""
 	}
 	for _, f := range fs {
-		if col, typ := unsupportedPreviewType(f.Type, prefix+f.Name); col != "" {
+		if col, typ := unsupportedPreviewType(f.Type, prefix+f.Name, types); col != "" {
 			return col, typ
 		}
 	}
 	return "", ""
 }
 
-func unsupportedPreviewType(t json.RawMessage, path string) (string, string) {
+func unsupportedPreviewType(t json.RawMessage, path string, types []string) (string, string) {
 	var name string
 	if json.Unmarshal(t, &name) == nil {
-		for _, u := range previewUnsupportedTypes {
+		for _, u := range types {
 			if strings.HasPrefix(strings.ToLower(strings.TrimSpace(name)), u) {
 				return path, u
 			}
@@ -122,14 +135,14 @@ func unsupportedPreviewType(t json.RawMessage, path string) (string, string) {
 	}
 	switch nested.Type {
 	case "struct":
-		return unsupportedPreviewColumn(nested.Fields, path+".")
+		return unsupportedPreviewColumn(nested.Fields, path+".", types)
 	case "list":
-		return unsupportedPreviewType(nested.Element, path+".element")
+		return unsupportedPreviewType(nested.Element, path+".element", types)
 	case "map":
-		if col, typ := unsupportedPreviewType(nested.Key, path+".key"); col != "" {
+		if col, typ := unsupportedPreviewType(nested.Key, path+".key", types); col != "" {
 			return col, typ
 		}
-		return unsupportedPreviewType(nested.Value, path+".value")
+		return unsupportedPreviewType(nested.Value, path+".value", types)
 	}
 	return "", ""
 }

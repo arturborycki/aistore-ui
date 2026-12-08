@@ -137,12 +137,14 @@ const (
 	// FeatureGeo (Phase 3): load WKT, WKB and GeoJSON into geometry and
 	// geography columns of v3 tables.
 	FeatureGeo = "geo"
+	// FeatureVariantShredding (Phase 3): Plan.ShredVariants.
+	FeatureVariantShredding = "variantShredding"
 )
 
 // enabledFeatures lists the Phase 2 and 3 features this server supports;
 // add a feature here when its code path is enabled.
 func enabledFeatures() []string {
-	return []string{FeatureSkipBadRows, FeatureBucketTruncate, FeatureSortOrder, FeatureReplace, FeatureAddColumns, FeatureCreateAndLoad, FeatureImportParquet, FeatureVariant, FeatureGeo}
+	return []string{FeatureSkipBadRows, FeatureBucketTruncate, FeatureSortOrder, FeatureReplace, FeatureAddColumns, FeatureCreateAndLoad, FeatureImportParquet, FeatureVariant, FeatureGeo, FeatureVariantShredding}
 }
 
 // checkMappingFormat is the source's type check of a mapping for a file
@@ -773,6 +775,10 @@ type job struct {
 	// (the first and each retry), e.g. that the name mapping an import was
 	// checked against is still the table's.
 	precommit func(table.Metadata) error
+
+	// shredVariants (Plan.ShredVariants, v3 tables with a top-level variant
+	// column) turns on iceberg-go's variant shredding for the write.
+	shredVariants bool
 }
 
 // summaryProps are the snapshot summary properties of this load's commit.
@@ -916,6 +922,10 @@ func (j *job) run(ctx context.Context, body io.Reader) (*Result, error) {
 		TableProperties: wtbl.Metadata().Properties()}
 	if plan.SkipBadRows {
 		j.param("skipBadRows", "true")
+	}
+	if plan.ShredVariants && fv >= 3 && mapsTopLevelVariant(sc, plan.Mapping) {
+		j.shredVariants = true
+		j.param("shredVariants", "true")
 	}
 	res, err := j.write(ctx, wtbl, opts, plan, file, loadUUID)
 	j.param("bytesIn", strconv.FormatInt(file.n, 10))

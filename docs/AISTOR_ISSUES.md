@@ -103,6 +103,33 @@ the UI server matches columns by name for previews.
 
 ---
 
+## 3. PreviewTable shows an empty array in a shredded variant as null
+
+**Severity:** low, but the preview shows a wrong value.
+
+**What happens.** In a table whose data files store a `variant` column
+shredded (parquet-format VariantShredding.md), a field holding an empty
+array (`"tags": []`) is shown as `"tags": null` by the preview. Fields
+with elements (`["a"]`) are shown correctly.
+
+**The file is right.** In the Parquet file the field's `typed_value` is a
+non-null empty list and its `value` is null, which is the spec's encoding of
+`[]`. pyarrow reads it as `[]`, and DuckDB 2.0 reads the whole variant as
+`{"tags": []}`.
+
+**Reproduce.** Load NDJSON such as `{"id": 1, "payload": {"tags": [],
+"kind": "a"}}` (1,000 or more rows, so the writer shreds) into a v3 table
+whose `payload` column is `variant`. Shredding is on (iceberg-go
+`write.parquet.shred-variants`, Java Iceberg's variant shredding, or this
+UI's "Shred variant columns"). Then call `…/preview`.
+
+**Expected:** `"tags": []`.
+
+**Workaround in this UI:** tables with `variant` columns are previewed by
+the UI server, which reassembles shredded values with arrow-go.
+
+---
+
 ## Also observed (not bugs, but differ from other catalogs)
 
 - The preview cannot read tables with merge-on-read delete files

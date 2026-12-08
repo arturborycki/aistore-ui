@@ -39,6 +39,7 @@ import {
   resultHasReport,
   resultSummary,
   SampleRows,
+  ShredVariantsOption,
   SkipBadRowsOption,
   skipPlan,
   skipProblem,
@@ -104,6 +105,7 @@ export function CreateTablePage() {
   const fileAllowed = canLoad(caps)
   const fromFile = fileAllowed && search.get('source') === 'file'
   const canSkip = hasFeature(caps, 'skipBadRows')
+  const canShred = hasFeature(caps, 'variantShredding')
   const oneCommit = hasFeature(caps, 'createAndLoad')
   // From a file, offer only the v3 types this server can load.
   const exclude = fromFile ? unloadableKinds(caps) : undefined
@@ -128,6 +130,7 @@ export function CreateTablePage() {
   const [xlsx, setXlsx] = useState<XlsxForm>(DEFAULT_XLSX)
   const [fileMeta, setFileMeta] = useState<Omit<FileSchemaState, 'fields'> | null>(null)
   const [skip, setSkip] = useState<SkipForm>(DEFAULT_SKIP)
+  const [shred, setShred] = useState(false)
   /** field uid → how its file column writes geometries */
   const [encodings, setEncodings] = useState<Record<string, GeoEncoding>>({})
   const [created, setCreated] = useState<string | null>(null)
@@ -245,6 +248,7 @@ export function CreateTablePage() {
     fileSize: f.size,
     fileSchema: preview.data?.schema,
     ...(canSkip ? skipPlan(skip) : {}),
+    ...(showShred && shred ? { shredVariants: true } : {}),
   })
 
   const loaded = (table: string, result: LoadResult) => {
@@ -291,6 +295,8 @@ export function CreateTablePage() {
         return col && v3LoadKind(type) ? [{ field: f, col, type: type!, fileType: fileTypes.get(col) }] : []
       })
     : []
+  // Shredding applies to the variant columns read from the file (v3).
+  const showShred = canShred && formatVersion >= 3 && v3Columns.some((c) => c.type === 'variant')
 
   return (
     <div className="flex flex-col gap-5">
@@ -419,6 +425,7 @@ export function CreateTablePage() {
                       <span className="text-[12px] text-subtle">{v3Hint(type, format, fileType)}</span>
                     </div>
                   ))}
+                  {showShred && <ShredVariantsOption value={shred} onChange={setShred} disabled={locked} />}
                 </div>
               )}
             </div>

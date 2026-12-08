@@ -272,6 +272,14 @@ func (o *objectIO) notePartition(name string) error {
 	return nil
 }
 
+// markTooManyPartitions records that the load went past maxPartitions
+// before iceberg-go created the files (partitionCounter, shredded writes).
+func (o *objectIO) markTooManyPartitions() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.overLimit = true
+}
+
 // tooManyPartitions reports whether the load went past maxPartitions.
 func (o *objectIO) tooManyPartitions() bool {
 	o.mu.Lock()
