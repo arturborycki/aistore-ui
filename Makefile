@@ -45,6 +45,10 @@ e2e-live: ## Read-only UI walk against a running UI and real AIStor (LIVE_ACCESS
 e2e-live-write: ## UI write tests on new uitest_* tables in a scratch namespace of a real AIStor (needs LIVE_S3_ENDPOINT and LIVE_PYTHON with pyiceberg), then clean up
 	cd e2e && npx playwright test -c live/playwright.config.ts write.spec.ts; live/cleanup.sh
 
+.PHONY: e2e-live-load
+e2e-live-load: ## Data loading through the UI on a new uitest_*_load table of a real AIStor (UI with load.enabled; optional LIVE_LOAD_ACCESS_KEY/SECRET_KEY for a limited user), then clean up
+	cd e2e && npx playwright test -c live/playwright.config.ts load.spec.ts; live/cleanup.sh
+
 .PHONY: dev
 dev: ## Run test server + backend + Vite dev server (http://localhost:5173)
 	@cd backend && go build -o bin/aistor-testserver ./cmd/aistor-testserver

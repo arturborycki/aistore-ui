@@ -53,7 +53,7 @@ export function ErrorState({ error, onRetry, className, compact }: { error: unkn
   if (e?.isNotFound) {
     return (
       <EmptyState role="alert" icon={<SearchX />} title="Not found" className={className}>
-        It may have been renamed or deleted by someone else.
+        It may have been renamed or deleted by someone else. AIStor also answers &ldquo;not found&rdquo; when your policy does not allow reading it.
       </EmptyState>
     )
   }
