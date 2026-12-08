@@ -129,6 +129,8 @@ All notable changes to this project are documented here. Versions follow
   other values have the same forms as AIStor's preview. The Preview tab
   says the UI server read the rows, and why. Files without Iceberg field
   ids are matched by column name when the table has no name mapping.
+- docs/AISTOR_ISSUES.md: the two AIStor preview bugs, written up to file
+  with MinIO.
 
 ### Development
 - The test catalog supports `remove-schemas` and `remove-partition-specs`.
