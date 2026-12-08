@@ -441,7 +441,7 @@ test.describe('load data, Phase 3: variant and geometry', () => {
     await expect(page).toHaveURL(new RegExp(`/t/${PLACES}\\?tab=preview$`))
     await toast(page, /3 rows · 1 data file · snapshot \d+/)
     // AIStor's preview stops the AIStor server on geometry columns: the UI server reads the rows itself.
-    await expect(page.getByRole('status').filter({ hasText: /cannot read geometry columns \(column "location"\), so the UI server read these rows/ })).toBeVisible({ timeout: 60_000 })
+    await expect(page.getByRole('status').filter({ hasText: /Read by this UI.s server, not by AIStor: AIStor.s preview cannot read geometry columns \(column "location"\)\. Geometry and geography are shown as WKT/ })).toBeVisible({ timeout: 60_000 })
     await expect(page.getByRole('cell', { name: 'POINT (10.75 59.91)', exact: true })).toBeVisible()
     await expect(page.getByRole('cell', { name: 'LINESTRING (5 61, 7.5 61.2)', exact: true })).toBeVisible()
     await expect(page.getByRole('button', { name: '{"population":709000,"tags":["capital","port"]}' })).toBeVisible()
