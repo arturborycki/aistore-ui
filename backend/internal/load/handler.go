@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -99,6 +100,7 @@ func New(d *catalog.Deps, cfg config.DataLoad, user func(*http.Request) string) 
 func (h *Handler) Mount(r chi.Router) {
 	r.Post("/wh/{wh}/ns/{ns}/load/preview", h.preview)
 	r.Post("/wh/{wh}/ns/{ns}/t/{table}/data", h.data)
+	r.Post("/wh/{wh}/ns/{ns}/load/create", h.createAndLoad)
 }
 
 // Capabilities reports the feature to the UI (/auth/me features.load).
@@ -109,7 +111,8 @@ func CapabilitiesFor(cfg config.DataLoad) Capabilities {
 	if !cfg.Enabled {
 		return Capabilities{Enabled: false, Formats: []string{}}
 	}
-	return Capabilities{Enabled: true, MaxBytes: cfg.MaxBytes, Formats: []string{string(source.CSV), string(source.Parquet)}}
+	return Capabilities{Enabled: true, MaxBytes: cfg.MaxBytes, Formats: []string{string(source.CSV), string(source.Parquet)},
+		Features: []string{"replace", "addColumns", "createAndLoad"}}
 }
 
 func (h *Handler) sourceLimits() source.Limits {
@@ -152,6 +155,7 @@ func (e *loadError) write(w http.ResponseWriter) {
 // opLabels describes the AIStor operations a load performs, for messages.
 var opLabels = map[string]string{
 	"GetTable":                "loading the table",
+	"CreateTable":             "creating the table",
 	"CommitTable":             "committing the new snapshot",
 	"PutObject":               "writing a data or metadata file",
 	"CreateMultipartUpload":   "writing a data file",
@@ -542,6 +546,9 @@ func (h *Handler) runPreview(r *http.Request, t *target, body io.Reader) (*Previ
 		if res.Problems == nil {
 			res.Problems = []source.Warning{}
 		}
+		if res.ExtraColumns, err = extraColumns(sc, pv.Schema, res.Mapping); err != nil {
+			return nil, err
+		}
 	}
 	return res, nil
 }
@@ -582,19 +589,29 @@ func checkMapping(target *iceberg.Schema, mapping []source.ColumnMapping, maxCol
 
 // ---------------------------------------------------------------- data
 
-func (h *Handler) data(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) data(w http.ResponseWriter, r *http.Request) { h.serveLoad(w, r, false) }
+
+// createAndLoad creates a table and loads a file into it in one commit
+// (a staged create, Phase 2).
+func (h *Handler) createAndLoad(w http.ResponseWriter, r *http.Request) { h.serveLoad(w, r, true) }
+
+func (h *Handler) serveLoad(w http.ResponseWriter, r *http.Request, create bool) {
 	start := time.Now()
 	w.Header().Set("Cache-Control", "no-store")
 	if !h.Config.Enabled {
 		newErr(http.StatusNotFound, "LoadDisabled", "loading data is turned off on this server").write(w)
 		return
 	}
-	t, le := h.target(r, true)
+	t, le := h.target(r, !create)
 	if le != nil {
 		le.write(w)
 		return
 	}
 	ev := &catalog.AuditEvent{Operation: "LoadTableData", Action: "s3tables:UpdateTable", ARN: tableARN(t.params, "")}
+	extra := int64(0)
+	if create {
+		ev.Operation, ev.Action, extra = "CreateTableFromFile", "s3tables:CreateTable", maxCreateBytes
+	}
 	user := ""
 	if h.User != nil {
 		user = h.User(r)
@@ -624,9 +641,10 @@ func (h *Handler) data(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = rc.SetReadDeadline(earlier(start.Add(idle), deadline))
 	_ = rc.SetWriteDeadline(deadline.Add(time.Minute))
-	body := http.MaxBytesReader(w, &deadlineReader{r: r.Body, rc: rc, idle: idle, end: deadline}, h.Config.MaxBytes+maxPlanBytes+multipartOverhead)
+	body := http.MaxBytesReader(w, &deadlineReader{r: r.Body, rc: rc, idle: idle, end: deadline}, h.Config.MaxBytes+maxPlanBytes+multipartOverhead+extra)
 
 	j := &job{h: h, r: r.WithContext(ctx), t: t, ev: ev}
+	j.create = create
 	res, err := j.run(ctx, body)
 	if err != nil {
 		e := classify(err)
@@ -669,6 +687,8 @@ type job struct {
 	// commit whose outcome could not be established.
 	remaining int
 	unknown   bool
+
+	phase2
 }
 
 func (j *job) param(k, v string) {
@@ -683,6 +703,13 @@ func (j *job) run(ctx context.Context, body io.Reader) (*Result, error) {
 	mr, le := multipartBody(j.r, body)
 	if le != nil {
 		return nil, le
+	}
+	var create []byte
+	if j.create {
+		var err error
+		if create, err = j.readCreate(mr); err != nil {
+			return nil, err
+		}
 	}
 	pp, err := nextPart(mr, "plan")
 	if err != nil {
@@ -709,12 +736,24 @@ func (j *job) run(ctx context.Context, body io.Reader) (*Result, error) {
 	if plan.FileSize > h.Config.MaxBytes {
 		return nil, newErr(http.StatusRequestEntityTooLarge, "TooLarge", "the file is larger than the %d bytes this server accepts; use Spark, Trino or PyIceberg for larger loads", h.Config.MaxBytes)
 	}
+	if le := j.checkMode(&plan); le != nil {
+		return nil, le
+	}
+	addCols, le := parseAddColumns(plan, h.Config.MaxColumns)
+	if le != nil {
+		return nil, le
+	}
 
-	// 1. Load the table with the caller's credentials.
+	// 1. Load the table with the caller's credentials (or stage-create it).
 	j.io = newObjectIO(j.t.client, h.sender(j.r, j.t.cluster), h.requestID(j.r), h.Config.MaxPartitions)
 	j.cat = h.catalogFor(j.r, j.t, j.io, true)
-	tbl, err := j.cat.LoadTable(ctx, nil)
-	if err != nil {
+	var tbl *table.Table
+	if j.create {
+		var res *Result
+		if tbl, res, err = j.stageCreate(ctx, create, plan); res != nil || err != nil {
+			return res, err
+		}
+	} else if tbl, err = j.cat.LoadTable(ctx, nil); err != nil {
 		return nil, err
 	}
 	meta := tbl.Metadata()
@@ -722,12 +761,13 @@ func (j *job) run(ctx context.Context, body io.Reader) (*Result, error) {
 
 	// Asked before: answer from the snapshot (a retry after a lost response).
 	if s := findLoad(meta, j.loadID); s != nil {
-		return replayed(s, j.loadID), nil
+		return j.replayResult(s, plan), nil
 	}
 
-	// 2. Validate the plan against the table.
+	// 2. Validate the plan against the table (a new table's schema is the
+	// create's, so there is no schema id to compare).
 	sc := meta.CurrentSchema()
-	if plan.SchemaID != sc.ID {
+	if !j.create && plan.SchemaID != sc.ID {
 		return nil, newErr(http.StatusConflict, "SchemaChanged", "the table's schema changed since the preview (schema %d, now %d); review the mapping and load again", plan.SchemaID, sc.ID)
 	}
 	if err := checkTableWritable(meta); err != nil {
@@ -740,11 +780,22 @@ func (j *job) run(ctx context.Context, body io.Reader) (*Result, error) {
 	}
 	j.io.dataPath = dataPath
 	fv := meta.FormatVersion()
-	problems := checkMapping(sc, plan.Mapping, h.Config.MaxColumns)
 	fileTypes, le := fileSchema(plan, sc)
 	if le != nil {
 		return nil, le
 	}
+	wtbl := tbl
+	if len(addCols) > 0 {
+		// The data files are written with the evolved schema; the mapping
+		// gains the new columns, each fed from its file column.
+		haveFileSchema := len(plan.FileSchema) > 0 && string(plan.FileSchema) != "null"
+		if wtbl, err = j.evolve(tbl, addCols, fileTypes, haveFileSchema); err != nil {
+			return nil, err
+		}
+		sc = wtbl.Schema()
+		plan.Mapping = append(slices.Clone(plan.Mapping), addedMappings(addCols)...)
+	}
+	problems := checkMapping(sc, plan.Mapping, h.Config.MaxColumns)
 	problems = append(problems, h.Source.CheckMapping(sc, fileTypes, plan.Mapping, fv)...)
 	var blocking []source.Warning
 	for _, p := range problems {
@@ -756,7 +807,7 @@ func (j *job) run(ctx context.Context, body io.Reader) (*Result, error) {
 		return nil, &loadError{status: http.StatusUnprocessableEntity, typ: "LoadRejected",
 			msg: "the column mapping cannot be loaded: " + blocking[0].Message, details: MappingProblemsBody{Problems: blocking}}
 	}
-	schemaID, specID := sc.ID, meta.DefaultPartitionSpec()
+	schemaID, specID := meta.CurrentSchema().ID, meta.DefaultPartitionSpec()
 	j.cat.schemaID, j.cat.specID = &schemaID, &specID
 
 	// 3. The file.
@@ -766,12 +817,13 @@ func (j *job) run(ctx context.Context, body io.Reader) (*Result, error) {
 	}
 	file := &countingReader{r: fp}
 	opts := source.Options{Format: plan.Format, CSV: plan.CSV, FormatVersion: fv}
-	res, err := j.write(ctx, tbl, opts, plan, file, loadUUID)
+	res, err := j.write(ctx, wtbl, opts, plan, file, loadUUID)
 	j.param("bytesIn", strconv.FormatInt(file.n, 10))
 	if err != nil {
 		return nil, err
 	}
 	res.BytesRead = file.n
+	j.finish(res, plan)
 	return res, nil
 }
 
@@ -978,6 +1030,12 @@ func (j *job) write(ctx context.Context, tbl *table.Table, opts source.Options, 
 // maxCommitAttempts times with jitter. Data files are never rewritten. An
 // unknown outcome is first resolved by looking for the load id (§7).
 func (j *job) commit(ctx context.Context, tbl *table.Table, dfs []iceberg.DataFile) (*table.Snapshot, error) {
+	if j.base != nil {
+		// write() was given the table with the evolved schema (add
+		// columns); the commit starts from the table as loaded and stages
+		// the schema change itself (stageChanges).
+		tbl = j.base
+	}
 	props := iceberg.Properties{SummaryLoadID: j.loadID}
 	for attempt := 1; ; attempt++ {
 		meta := tbl.Metadata()
@@ -990,7 +1048,7 @@ func (j *job) commit(ctx context.Context, tbl *table.Table, dfs []iceberg.DataFi
 			}
 		}
 		txn := tbl.NewTransaction()
-		if err := txn.AddDataFiles(ctx, dfs, props, table.WithoutAutoNameMapping(), table.WithoutDuplicateCheck()); err != nil {
+		if err := j.stageChanges(ctx, txn, tbl, dfs, props); err != nil {
 			return nil, err
 		}
 		committed, err := txn.Commit(ctx)
@@ -1019,6 +1077,18 @@ func (j *job) commit(ctx context.Context, tbl *table.Table, dfs []iceberg.DataFi
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		data, lerr := j.cat.loadRaw(cctx)
 		cancel()
+		var nf *upstreamError
+		if j.create && errors.As(lerr, &nf) && nf.Status == http.StatusNotFound {
+			// The staged table was not finalized: nothing was committed,
+			// so the same commit may be sent again.
+			if ctx.Err() != nil || attempt >= maxCommitAttempts {
+				return nil, err
+			}
+			if werr := commitWait(ctx, attempt); werr != nil {
+				return nil, werr
+			}
+			continue
+		}
 		var cur table.Metadata
 		if lerr == nil {
 			cur, _, lerr = parseMetadata(data, true)
@@ -1032,6 +1102,9 @@ func (j *job) commit(ctx context.Context, tbl *table.Table, dfs []iceberg.DataFi
 		if s := findLoad(cur, j.loadID); s != nil {
 			return s, nil
 		}
+		if j.create {
+			return nil, newErr(http.StatusConflict, "AlreadyExists", "a table named %q was created while the file was loading; nothing was loaded", j.t.params.Name)
+		}
 		if cur.CurrentSchema().ID != *j.cat.schemaID || cur.DefaultPartitionSpec() != *j.cat.specID {
 			return nil, newErr(http.StatusConflict, "SchemaChanged", "the table's schema or partitioning changed during the load; nothing was loaded, load again")
 		}
@@ -1044,11 +1117,19 @@ func (j *job) commit(ctx context.Context, tbl *table.Table, dfs []iceberg.DataFi
 		if tbl, err = j.cat.toTable(data); err != nil {
 			return nil, err
 		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(time.Duration(50+rand.IntN(200)*attempt) * time.Millisecond):
+		if err := commitWait(ctx, attempt); err != nil {
+			return nil, err
 		}
+	}
+}
+
+// commitWait waits before another commit attempt (jitter).
+func commitWait(ctx context.Context, attempt int) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(time.Duration(50+rand.IntN(200)*attempt) * time.Millisecond):
+		return nil
 	}
 }
 

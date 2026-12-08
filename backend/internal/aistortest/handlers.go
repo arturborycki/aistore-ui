@@ -47,9 +47,22 @@ func (c *Catalog) handleTables(w http.ResponseWriter, r *http.Request, wh *whSta
 				iceErr(w, 409, "AlreadyExistsException", "table already exists: "+name)
 				return
 			}
+			stage, _ := body["stage-create"].(bool)
+			delete(body, "stage-create")
 			t, err := createTable(wh.name, ns.levels, body)
 			if err != nil {
 				writeCommitErr(w, err)
+				return
+			}
+			if stage {
+				// As the Iceberg REST spec: the table is not created; the
+				// response describes it, and a commit with assert-create
+				// creates it. A staged table has no metadata location.
+				if ns.staged == nil {
+					ns.staged = map[string]*tableState{}
+				}
+				ns.staged[name] = t
+				writeJSON(w, 200, map[string]any{"metadata": t.metadata, "config": map[string]any{}})
 				return
 			}
 			ns.tbl[name] = t
@@ -59,6 +72,10 @@ func (c *Catalog) handleTables(w http.ResponseWriter, r *http.Request, wh *whSta
 		return
 	}
 	t, ok := ns.tbl[rest[0]]
+	if st := ns.staged[rest[0]]; !ok && st != nil && len(rest) == 1 && r.Method == "POST" {
+		c.finalizeStaged(w, r, ns, st)
+		return
+	}
 	if !ok {
 		iceErr(w, 404, "NoSuchTableException", "table does not exist: "+strings.Join(append(append([]string{}, ns.levels...), rest[0]), "."))
 		return

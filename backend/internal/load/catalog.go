@@ -46,6 +46,10 @@ type tableCatalog struct {
 	// schemaID and specID, when set, are asserted on every commit, so a load
 	// never lands on a table whose schema or partitioning moved on.
 	schemaID, specID *int
+	// create, when set, makes every commit the one that finalizes a staged
+	// create (create and load): requirement assert-create, and the table's
+	// creating updates before iceberg-go's snapshot updates.
+	create *stagedCreate
 
 	mu       sync.Mutex
 	commits  int
@@ -63,7 +67,11 @@ func (k *tableCatalog) ident() table.Identifier {
 }
 
 func (k *tableCatalog) do(ctx context.Context, method string, body []byte, op, action string) ([]byte, error) {
-	r := &aistor.Request{Method: method, Segments: k.segments(), Body: body, RequestID: k.requestID}
+	return k.doAt(ctx, k.segments(), method, body, op, action)
+}
+
+func (k *tableCatalog) doAt(ctx context.Context, segments []string, method string, body []byte, op, action string) ([]byte, error) {
+	r := &aistor.Request{Method: method, Segments: segments, Body: body, RequestID: k.requestID}
 	resp, err := k.send(ctx, func(c *session.Credentials) (*http.Response, error) { return k.client.Do(ctx, c, r) })
 	if err != nil {
 		return nil, err
@@ -155,6 +163,9 @@ func (k *tableCatalog) toTable(data []byte) (*table.Table, error) {
 // leaves the outcome unknown, which the caller resolves by looking for the
 // load id (§7).
 func (k *tableCatalog) CommitTable(ctx context.Context, id table.Identifier, reqs []table.Requirement, updates []table.Update) (table.Metadata, string, error) {
+	if k.create != nil {
+		return k.commitStagedCreate(ctx, id, updates)
+	}
 	have := map[string]bool{}
 	for _, r := range reqs {
 		have[r.GetType()] = true
@@ -177,6 +188,11 @@ func (k *tableCatalog) CommitTable(ctx context.Context, id table.Identifier, req
 	if err := catalog.ValidateTableCommit(k.params, raw); err != nil {
 		return nil, "", errors.Join(table.ErrCommitRejected, fmt.Errorf("commit refused by the BFF's validation: %w", err))
 	}
+	return k.sendCommit(ctx, raw)
+}
+
+// sendCommit sends one validated commit body.
+func (k *tableCatalog) sendCommit(ctx context.Context, raw []byte) (table.Metadata, string, error) {
 	k.mu.Lock()
 	k.commits++
 	k.lastBody = raw
