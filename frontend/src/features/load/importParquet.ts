@@ -3,7 +3,7 @@
  * user is in a bucket, what is selected, and what the check said. Kept free
  * of React so it is tested on its own.
  */
-import type { ImportCheckResponse, ImportFileCheck, ImportObject, LoadResult } from '@/lib/load'
+import type { ImportCheckResponse, ImportFileCheck, ImportObject, LoadResult, LoadWarning } from '@/lib/load'
 
 /** The server's cap on the files of one check or import. */
 export const MAX_IMPORT_FILES = 100
@@ -126,4 +126,35 @@ export function importSummary(r: LoadResult, fmt: (n: number) => string = (n) =>
   const files = r.dataFiles === 1 ? '1 file' : `${fmt(r.dataFiles)} files`
   const rows = r.rows === 1 ? '1 row' : `${fmt(r.rows)} rows`
   return `${files} · ${rows} · snapshot ${String(r.snapshotId)}`
+}
+
+/** An object's file name: the part of its key after the last "/". */
+export function fileName(key: string): string {
+  return key.slice(key.lastIndexOf('/') + 1) || key
+}
+
+/**
+ * Short names for checked keys: each key without the folder all of them
+ * share, so files from different folders stay apart ("11/part-0.parquet",
+ * "12/part-0.parquet") and files of one folder show their file name.
+ */
+export function shortNames(keys: string[]): Map<string, string> {
+  let prefix = keys.length ? keys[0].slice(0, keys[0].lastIndexOf('/') + 1) : ''
+  for (const k of keys) {
+    while (prefix && !k.startsWith(prefix)) prefix = prefix.slice(0, prefix.lastIndexOf('/', prefix.length - 2) + 1)
+  }
+  return new Map(keys.map((k) => [k, k.slice(prefix.length) || k]))
+}
+
+/**
+ * The problems every refused file shares: when at least two files were
+ * refused and all of them have the same problems (same columns and
+ * messages, in the same order), that list, to show once; else null.
+ */
+export function sharedProblems(files: ImportFileCheck[]): LoadWarning[] | null {
+  const bad = files.filter((f) => !f.ok)
+  if (bad.length < 2 || (bad[0].problems ?? []).length === 0) return null
+  const sig = (f: ImportFileCheck) => JSON.stringify((f.problems ?? []).map((p) => [p.column ?? '', p.message]))
+  const first = sig(bad[0])
+  return bad.every((f) => sig(f) === first) ? (bad[0].problems ?? []) : null
 }

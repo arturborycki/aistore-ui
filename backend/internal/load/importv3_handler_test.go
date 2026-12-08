@@ -235,7 +235,7 @@ func TestImportV3Refusals(t *testing.T) {
 	for _, want := range []string{
 		"doc: is BYTE_ARRAY STRING in the file, which a variant column cannot read without rewriting the file",
 		"shape: is BYTE_ARRAY in the file without the GEOMETRY annotation",
-		"route: has spherical edges in the file, but the table column is geography(srid:4326, karney), whose edges are karney",
+		"route: has spherical edges in the file, but the table column is geography(srid:4326, karney), whose edges are karney; readers would interpolate the edges differently",
 	} {
 		if !strings.Contains(p, want) {
 			t.Errorf("problems:\n%s\nwant: %s", p, want)
