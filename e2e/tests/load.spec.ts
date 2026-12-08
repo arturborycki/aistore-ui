@@ -6,6 +6,9 @@ import { login, shot, watchConsole } from './helpers'
 // file, append a second file with a different header, and check that a file
 // with a bad value is rejected without changing the table.
 //
+// Phase 2 (DATA_LOADING §11): NDJSON, create and load in one commit, skip
+// bad rows, add a new file column, replace the contents.
+//
 // Needs load.enabled: true (deploy/dev/config.local.yaml).
 
 const MARKETING = '/c/local/wh/analytics/ns/marketing'
@@ -18,21 +21,21 @@ async function toast(page: Page, text: string | RegExp) {
   await expect(page.locator('[role=status], [role=alert]').filter({ hasText: text }).first()).toBeVisible()
 }
 
-async function dropTable(page: Page) {
+async function dropTable(page: Page, table = TABLE) {
   await login(page, 'alice', 'alice-password')
-  await page.goto(`${MARKETING}/t/${TABLE}`)
+  await page.goto(`${MARKETING}/t/${table}`)
   const actions = page.getByRole('button', { name: 'Table actions' })
   const exists = await actions.waitFor({ state: 'visible', timeout: 10_000 }).then(() => true, () => false)
   if (!exists) return
   await actions.click()
   await page.getByRole('menuitem', { name: /Drop table/ }).click()
-  await page.getByLabel(/Type/).fill(TABLE)
+  await page.getByLabel(/Type/).fill(table)
   await page.getByRole('button', { name: 'Drop table' }).click()
   await expect(page.getByText('Table dropped')).toBeVisible()
 }
 
-async function recordCount(page: Page) {
-  await page.goto(`${MARKETING}/t/${TABLE}`)
+async function recordCount(page: Page, table = TABLE) {
+  await page.goto(`${MARKETING}/t/${table}`)
   // The "Records" stat card (from the snapshot summary) comes before the overview's key/value list.
   return page.getByText('Records', { exact: true }).first().locator('xpath=..').locator('.tabular')
 }
@@ -121,6 +124,148 @@ test.describe('load data', () => {
     const page = await browser.newPage()
     try {
       await dropTable(page)
+    } finally {
+      await page.close()
+    }
+  })
+})
+
+// ---------------------------------------------------------------- Phase 2
+//
+// TODO(load phase 2): un-skip once the Phase 2 backend lands, i.e. the dev
+// server reports features.load.formats with "ndjson" and features.load.features
+// with "createAndLoad", "skipBadRows", "addColumns" and "replace" (and the test
+// server implements POST …/load/create, Plan.mode/skipBadRows/addColumns).
+
+const EVENTS = 'e2e_load_events'
+const ORDERS2 = 'e2e_load2_orders'
+let phase2Left: string[] = []
+
+async function openLoadDialog(page: Page, table: string) {
+  await page.goto(`${MARKETING}/t/${table}`)
+  await page.getByRole('button', { name: 'Table actions' }).click()
+  await page.getByRole('menuitem', { name: 'Load data…' }).click()
+  return page.getByRole('dialog', { name: 'Load data' })
+}
+
+test.describe('load data, Phase 2', () => {
+  test.skip('create a table from an NDJSON file in one commit', async ({ page }) => {
+    const check = watchConsole(page)
+    await login(page, 'alice', 'alice-password')
+    await page.goto(`${MARKETING}/new-table?source=file`)
+    await page.getByLabel('File to load').setInputFiles(fixture('events.ndjson'))
+
+    // .ndjson is detected; CSV options are not shown; nested values are JSON text.
+    await expect(page.getByLabel('Format')).toHaveValue('ndjson')
+    await expect(page.getByLabel('Delimiter')).toHaveCount(0)
+    await expect(page.getByLabel('Column name')).toHaveCount(5)
+    await expect(page.getByLabel('Type of event_id')).toHaveValue('long')
+    await expect(page.getByLabel('Type of user')).toHaveValue('struct')
+    await expect(page.getByLabel('Type of tags')).toHaveValue('list')
+    await expect(page.getByRole('table', { name: 'Sample rows of the file' }).getByText(/"country":\s*"NO"/).first()).toBeVisible()
+
+    await page.getByLabel('Table name').fill(EVENTS)
+    phase2Left.push(EVENTS)
+    await shot(page, '43-create-from-ndjson')
+    await page.getByRole('button', { name: 'Create and load' }).click()
+    await expect(page).toHaveURL(new RegExp(`/t/${EVENTS}\\?tab=preview$`))
+    await toast(page, /3 rows · 1 data file · snapshot \d+/)
+    // One commit: the table's first snapshot already holds the rows.
+    await expect(await recordCount(page, EVENTS)).toHaveText('3')
+    check()
+  })
+
+  test.skip('skip rows with bad values and list them', async ({ page }) => {
+    const check = watchConsole(page)
+    await login(page, 'alice', 'alice-password')
+    // A table to append to (3 rows).
+    await page.goto(`${MARKETING}/new-table?source=file`)
+    await page.getByLabel('File to load').setInputFiles(fixture('orders.csv'))
+    await expect(page.getByLabel('Column name')).toHaveCount(4)
+    await page.getByLabel('Table name').fill(ORDERS2)
+    phase2Left.push(ORDERS2)
+    await page.getByRole('button', { name: 'Create and load' }).click()
+    await expect(page).toHaveURL(new RegExp(`/t/${ORDERS2}\\?tab=preview$`))
+
+    // Lines 3 (amount) and 5 (ordered_at) are bad: skipped, the other two load.
+    const dialog = await openLoadDialog(page, ORDERS2)
+    await dialog.getByLabel('File to load').setInputFiles(fixture('orders-some-bad.csv'))
+    await expect(dialog.getByLabel('File column for amount')).toHaveValue('amount')
+    await dialog.getByRole('checkbox', { name: 'Skip rows with bad values' }).click()
+    await expect(dialog.getByLabel('Most rows to skip')).toHaveValue('1000')
+    await dialog.getByRole('button', { name: 'Load', exact: true }).click()
+
+    const result = dialog.getByRole('region', { name: 'Data loaded' })
+    await expect(result.getByText(/^2 rows skipped/)).toBeVisible()
+    const skipped = result.getByRole('table', { name: 'Skipped rows' })
+    await expect(skipped.getByRole('cell', { name: 'amount' })).toBeVisible()
+    await expect(skipped.getByRole('cell', { name: 'ordered_at' })).toBeVisible()
+    await toast(page, /2 rows skipped/)
+    await shot(page, '44-load-skipped-rows')
+    await dialog.getByRole('button', { name: 'Done' }).click()
+    await expect(await recordCount(page, ORDERS2)).toHaveText('5')
+    check()
+  })
+
+  test.skip('add a new file column to the table in the same commit', async ({ page }) => {
+    const check = watchConsole(page)
+    await login(page, 'alice', 'alice-password')
+    const dialog = await openLoadDialog(page, ORDERS2)
+    await dialog.getByLabel('File to load').setInputFiles(fixture('orders-channel.csv'))
+
+    const add = dialog.getByRole('checkbox', { name: 'Add channel to table' })
+    await expect(add).toBeVisible()
+    await expect(dialog.getByLabel('Type of new column channel')).toHaveValue('string')
+    await add.click()
+    // A name the table already has is refused.
+    await dialog.getByLabel('Name of new column channel').fill('City')
+    await expect(dialog.getByText('The table already has a column named City')).toBeVisible()
+    await expect(dialog.getByRole('button', { name: 'Load', exact: true })).toBeDisabled()
+    await dialog.getByLabel('Name of new column channel').fill('channel')
+    await shot(page, '45-load-add-column')
+    await dialog.getByRole('button', { name: 'Load', exact: true }).click()
+
+    await expect(dialog.getByRole('region', { name: 'Data loaded' })).toContainText('Added column channel to the table')
+    await dialog.getByRole('button', { name: 'Done' }).click()
+    await page.goto(`${MARKETING}/t/${ORDERS2}?tab=schema`)
+    await expect(page.getByRole('treegrid', { name: 'Schema' }).getByText('channel', { exact: true })).toBeVisible()
+    await expect(await recordCount(page, ORDERS2)).toHaveText('7')
+    check()
+  })
+
+  test.skip('replace the contents after typing the table name', async ({ page }) => {
+    const check = watchConsole(page)
+    await login(page, 'alice', 'alice-password')
+    const dialog = await openLoadDialog(page, ORDERS2)
+    await dialog.getByLabel('File to load').setInputFiles(fixture('orders-replace.csv'))
+    await expect(dialog.getByLabel('File column for amount')).toHaveValue('amount')
+
+    await dialog.getByRole('radio', { name: /Replace all rows/ }).check()
+    await expect(dialog.getByText(/Older snapshots keep the removed rows/)).toBeVisible()
+    const replace = dialog.getByRole('button', { name: 'Replace contents' })
+    await expect(replace).toBeDisabled()
+    await dialog.getByLabel(`Type ${ORDERS2} to confirm`).fill(ORDERS2)
+    await expect(replace).toBeEnabled()
+    await shot(page, '46-load-replace')
+    await replace.click()
+
+    const result = dialog.getByRole('region', { name: 'Table contents replaced' })
+    await expect(result).toContainText(/removed 7 rows .* and added 2 rows/)
+    await dialog.getByRole('button', { name: 'Done' }).click()
+    await expect(await recordCount(page, ORDERS2)).toHaveText('2')
+    check()
+  })
+
+  test.skip('clean up', async ({ page }) => {
+    for (const t of phase2Left) await dropTable(page, t)
+    phase2Left = []
+  })
+
+  test.afterAll(async ({ browser }) => {
+    if (!phase2Left.length) return
+    const page = await browser.newPage()
+    try {
+      for (const t of phase2Left) await dropTable(page, t)
     } finally {
       await page.close()
     }
