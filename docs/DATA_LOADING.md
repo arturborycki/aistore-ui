@@ -1,6 +1,6 @@
 # Loading data into tables — Design
 
-Status: **Phase 1 implemented** (2026-12-07; off by default, `load.enabled`), Phases 2–3 proposed. Written 2026-12-04 against UI v0.3.0. Where the implementation differs from this design, §14 says so. · Scope: create a table from a file, and append a file's rows to an existing table, from the browser, as the signed-in user.
+Status: **Phases 1 and 2 implemented** (2026-12-07; off by default, `load.enabled`), Phase 3 proposed. Written 2026-12-04 against UI v0.3.0. Where the implementation differs from this design, §14 and §15 say so. · Scope: create a table from a file, and append a file's rows to an existing table, from the browser, as the signed-in user.
 
 Facts marked **[verify]** come from documentation or memory, not from a test against AIStor, and must be confirmed in the Phase 0 spike (§11). The spike resolved those for Phase 1 (§13); the remaining ones concern Phase 2–3 types.
 
@@ -275,7 +275,7 @@ Configuration (`load.*`, all also `AISTOR_UI_LOAD_*`):
 |---|---|---|
 | **0. Spike** (2–3 days) | iceberg-go writer pieces with our `io` and commit adapter vs arrow-go + own manifests; binary size and memory per load; on the lab cluster, one append each to a v2 and a v3 table, checking object-write permissions and v3 `first-row-id` handling; check AIStor's `append` update | A written choice of library, measured numbers, and the [verify] items in this document resolved |
 | **1. MVP** | CSV (+gzip) and Parquet (rewritten); append; create-from-file (create, then append); preview and mapping UI; unpartitioned, identity and time-transform partitions; limits, audit, `load.enabled` flag; ≤ 512 MiB | e2e green; reading back with Spark/PyIceberg works |
-| **2.** | NDJSON; `bucket`/`truncate` partitions; sort order; add new file columns to the table in the same commit; skip-bad-rows mode with a report; replace table contents (type-the-name confirmation); staged create (create and load in one commit) | |
+| **2.** ✅ | NDJSON; `bucket`/`truncate` partitions; sort order; add new file columns to the table in the same commit; skip-bad-rows mode with a report; replace table contents (type-the-name confirmation); staged create (create and load in one commit) | Done 2026-12-07 (§15) |
 | **3.** | Add existing Parquet files (copy + commit); v3 `variant`, `geometry`, `geography`; Excel (`.xlsx`, first sheet) | |
 
 ---
@@ -353,6 +353,22 @@ Code: `backend/internal/load/source` (CSV and Parquet to Arrow), `backend/intern
 **Checked against the lab cluster** as a user with only the §8 policy, through the UI server's API: preview and create of a v3 table partitioned by `month(ordered_at)`, a 20 000-row CSV (10 data files, one per month), a 5 000-row Parquet append through the staging object, and a bad row rejected with its line and column. Read back with PyIceberg: 25 000 rows, the amount total equal to the source files', UTF-8 and quoted commas intact, `first-row-id` 0 then 20 000, `next-row-id` 25 000. The staging object could not be deleted by that user, which the result reports as a warning (§7).
 
 **Through the browser** (`make e2e-live-load`, `e2e/live/load.spec.ts`, 2026-12-07, v0.4.0) as the same kind of user: create a v3 table partitioned by `month(ordered_at)` from a CSV, append a file whose header differs in case and has an extra column, and a bad value rejected with line and column while the table keeps its 5 rows. Browsing to the namespace needed `ListWarehouses`, `GetWarehouse`, `ListNamespaces`, `GetNamespace` and `ListTables` as well; without `GetNamespace` AIStor answers **404**, not 403, so the UI now says that "not found" can also mean no access.
+
+## 15. Phase 2 implementation (2026-12-07)
+
+All Phase 2 items, each listed in `Capabilities.Features` so the UI shows only what the server supports: `skipBadRows`, `bucketTruncate`, `sortOrder`, `replace`, `addColumns`, `createAndLoad`; `formats` gains `ndjson`.
+
+- **NDJSON** (`source/ndjson*.go`): strict JSON per line, keys in first-seen order, the §4.3 type rules reusing the CSV number and string inference. JSON strings such as `"123"` stay strings; integers beyond int64 become `decimal(38,0)`; a key whose values are null everywhere becomes `unknown` on v3 only at the top level. Nested objects and arrays may also load into a `string` column as JSON text. ISO 8601 only (the CSV date options do not apply).
+- **Skip bad rows** (`Plan.skipBadRows`, `maxSkippedRows`, default 1000): a value that does not convert, a null in a required field, a CSV line with the wrong number of fields and an NDJSON line that is not a JSON object are skipped and reported (count, first 20 reasons, snapshot summary `aistor-ui.skipped-rows`). One more than the limit fails the load. Quoting errors, invalid UTF-8, limits and Parquet page errors still fail it.
+- **`bucket` and `truncate` partitions**: iceberg-go v0.8.0's transforms match the spec's Appendix B vectors for every type the spec allows (tested); other transform/type pairs stay 422.
+- **Sort order**: the loader sorts up to 32 MiB of Arrow data at a time (about 2 × 32 MiB extra memory per load, nothing for unsorted tables) and sets `sort_order_id` on a data file only when the whole file was sorted in one window and the order is exactly reproducible (identity fields, a monotonic transform last). Larger files are sorted block by block without the claim. iceberg-go v0.8.0 already sorted each incoming batch in Phase 1.
+- **Replace contents** (`Plan.mode: "replace"`, `confirmTable`): one `overwrite` snapshot that removes every live data and delete file of `main` and adds the new files. After a 409 the removal is planned again from the new head (replace means replace whatever is current). The removed files stay in storage until snapshot expiry.
+- **Add columns** (`Plan.addColumns`): new optional top-level columns, ids from `last-column-id + 1`, in one commit with the data (`add-schema`, `set-current-schema`, `add-snapshot`; requirements `assert-current-schema-id`, `assert-last-assigned-field-id`, `assert-ref-snapshot-id`). The data files are written with the evolved schema. Names `^[A-Za-z_][A-Za-z0-9_]*$`, not an existing column (any case); a file column the mapping already reads cannot also be added.
+- **Create and load** (`POST …/ns/{ns}/load/create`): a staged create (`stage-create: true`), data written under the location AIStor assigned, then one commit with `[assert-create]` and the creating updates plus `add-snapshot`. `catalog.ValidateStagedCreateCommit` accepts `assign-uuid` and `set-location` only for this commit and only with exactly the values AIStor returned; the browser's own commit route still refuses them. If the load fails nothing is committed and no table appears; an existing table is 409 `AlreadyExists`; a retry of a committed load id replays.
+
+**Checked on the lab cluster** (as the limited user of §8 plus browse permissions, through the UI server's API): create-and-load of a 20 000-row CSV into a v3 table partitioned by month (AIStor accepts the staged-create commit, including `assign-uuid` and `set-location`); an append that adds a `channel` column and skips 2 bad rows (one commit, schema 1); replace (one `overwrite` snapshot removing 20 098 rows in 11 files and adding 3; `next-row-id` 20 101); create-and-load onto an existing table refused with 409; NDJSON create-and-load into a v3 table with `bucket[4]` + `truncate[2]` partitions and a sort order (4 999 rows, 1 non-JSON line skipped, 16 files, every file sorted and marked `sort_order_id` 1). Read back with PyIceberg. Tables dropped afterwards.
+
+**Bug found during integration:** the NDJSON reader numbered its mapping-check schema 1..n while keeping the table's nested types, so a struct column's child ids could collide and the request panicked (create-and-load of NDJSON with a struct column). Fixed with a regression test.
 
 ---
 

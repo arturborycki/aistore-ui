@@ -6,6 +6,28 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+### Added
+- **Data loading, Phase 2** (docs/DATA_LOADING.md §15; loading stays off
+  by default):
+  - NDJSON files (one JSON object per line, optionally gzip), with nested
+    objects and arrays as struct and list columns.
+  - "Skip rows with bad values (up to N)": the load goes ahead and lists
+    the skipped rows with line, column and reason.
+  - Replace a table's contents in one snapshot, after typing the table
+    name.
+  - Add file columns that the table does not have, in the same commit as
+    the data.
+  - Create a table from a file and load it in one commit: if the load
+    fails, no table is created.
+  - Tables partitioned with `bucket` and `truncate` can be loaded, and data
+    files are written in the table's sort order.
+- `make e2e-live-load`: data loading through the browser against a real
+  AIStor, on a new `uitest_*` table.
+
+### Changed
+- "Not found" pages add that AIStor also answers "not found" when your
+  policy does not allow reading the object.
+
 ## [0.4.0] - 2026-12-07
 
 Loading CSV and Parquet files into tables (opt-in), Iceberg v3 deletion
