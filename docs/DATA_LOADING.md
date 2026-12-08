@@ -352,6 +352,8 @@ Code: `backend/internal/load/source` (CSV and Parquet to Arrow), `backend/intern
 
 **Checked against the lab cluster** as a user with only the §8 policy, through the UI server's API: preview and create of a v3 table partitioned by `month(ordered_at)`, a 20 000-row CSV (10 data files, one per month), a 5 000-row Parquet append through the staging object, and a bad row rejected with its line and column. Read back with PyIceberg: 25 000 rows, the amount total equal to the source files', UTF-8 and quoted commas intact, `first-row-id` 0 then 20 000, `next-row-id` 25 000. The staging object could not be deleted by that user, which the result reports as a warning (§7).
 
+**Through the browser** (`make e2e-live-load`, `e2e/live/load.spec.ts`, 2026-12-07, v0.4.0) as the same kind of user: create a v3 table partitioned by `month(ordered_at)` from a CSV, append a file whose header differs in case and has an extra column, and a bad value rejected with line and column while the table keeps its 5 rows. Browsing to the namespace needed `ListWarehouses`, `GetWarehouse`, `ListNamespaces`, `GetNamespace` and `ListTables` as well; without `GetNamespace` AIStor answers **404**, not 403, so the UI now says that "not found" can also mean no access.
+
 ---
 
 ## References
