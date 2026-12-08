@@ -11,6 +11,7 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/extensions"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/parquet"
 	"github.com/apache/arrow-go/v18/parquet/file"
@@ -18,6 +19,7 @@ import (
 	"github.com/apache/arrow-go/v18/parquet/pqarrow"
 	"github.com/apache/arrow-go/v18/parquet/schema"
 	"github.com/apache/iceberg-go"
+	geoarrow "github.com/geoarrow/geoarrow-go"
 )
 
 // Page size bounds for reading untrusted Parquet (§8).
@@ -114,6 +116,11 @@ func (m *pqMapper) typeOf(sf *pqarrow.SchemaField, path string) (iceberg.Type, s
 	case arrow.STRING, arrow.LARGE_STRING, arrow.STRING_VIEW:
 		return iceberg.PrimitiveTypes.String, ""
 	case arrow.BINARY, arrow.LARGE_BINARY, arrow.BINARY_VIEW:
+		if c := m.leafColumn(sf); c != nil {
+			if _, isJSON := c.LogicalType().(schema.JSONLogicalType); isJSON {
+				return iceberg.PrimitiveTypes.String, "" // JSON text (UTF-8)
+			}
+		}
 		return iceberg.PrimitiveTypes.Binary, ""
 	case arrow.FIXED_SIZE_BINARY:
 		if m.isUUID(sf) {
@@ -125,10 +132,21 @@ func (m *pqMapper) typeOf(sf *pqarrow.SchemaField, path string) (iceberg.Type, s
 		}
 		return iceberg.MustFixedTypeOf(w), ""
 	case arrow.EXTENSION:
-		if dt.(arrow.ExtensionType).ExtensionName() == "arrow.uuid" {
+		name := dt.(arrow.ExtensionType).ExtensionName()
+		switch {
+		case name == "arrow.uuid":
 			return iceberg.PrimitiveTypes.UUID, ""
+		case name == jsonExtension:
+			return iceberg.PrimitiveTypes.String, ""
+		case extensions.IsVariantExtensionName(name):
+			if m.fv < 3 {
+				return nil, "a VARIANT column needs a format version 3 table (variant)"
+			}
+			return iceberg.VariantType{}, ""
+		case name == geoarrow.ExtensionNameWKB:
+			return m.geoType(sf, path)
 		}
-		return nil, "the Arrow extension type " + dt.(arrow.ExtensionType).ExtensionName() + " is not supported"
+		return nil, "the Arrow extension type " + name + " is not supported"
 	case arrow.DATE32, arrow.DATE64:
 		return iceberg.PrimitiveTypes.Date, ""
 	case arrow.TIME32:
@@ -215,6 +233,43 @@ func (m *pqMapper) typeOf(sf *pqarrow.SchemaField, path string) (iceberg.Type, s
 		return &iceberg.StructType{FieldList: fields}, ""
 	}
 	return nil, "the Parquet type " + dt.String() + " is not supported"
+}
+
+// geoType maps a Parquet GEOMETRY or GEOGRAPHY column to the Iceberg type
+// with the same CRS and edges. On a v1/v2 table, or with a CRS that refers
+// to PROJJSON metadata the loader cannot copy, the column is typed binary
+// (its WKB bytes), with a warning.
+func (m *pqMapper) geoType(sf *pqarrow.SchemaField, path string) (iceberg.Type, string) {
+	c := m.leafColumn(sf)
+	if c == nil {
+		return nil, "malformed geospatial column"
+	}
+	asBinary := func(why string) (iceberg.Type, string) {
+		m.warn(path, fmt.Sprintf("column `%s`: %s; typed as binary (WKB)", path, why))
+		return iceberg.PrimitiveTypes.Binary, ""
+	}
+	var t iceberg.Type
+	var err error
+	var crs string
+	switch lt := c.LogicalType().(type) {
+	case schema.GeometryLogicalType:
+		crs = lt.CRS()
+		t, err = iceberg.GeometryTypeOf(crs)
+	case schema.GeographyLogicalType:
+		crs = lt.CRS()
+		t, err = iceberg.GeographyTypeOf(crs, string(lt.EdgeInterpolationAlgorithm()))
+	default:
+		return nil, "malformed geospatial column"
+	}
+	switch {
+	case err != nil:
+		return asBinary(fmt.Sprintf("its CRS or edges are not supported (%v)", err))
+	case strings.HasPrefix(strings.ToLower(crs), "projjson:"):
+		return asBinary("its CRS refers to PROJJSON metadata (" + crs + "), which loading does not copy")
+	case m.fv < 3:
+		return asBinary(fmt.Sprintf("%s needs a format version 3 table", t))
+	}
+	return t, ""
 }
 
 func (m *pqMapper) leafColumn(sf *pqarrow.SchemaField) *schema.Column {
@@ -355,6 +410,7 @@ type pqPlan struct {
 	src      int // column in rr's records, -1: none
 	srcName  string
 	required bool
+	enc      string // geometry encoding of text values (ColumnMapping.Encoding)
 }
 
 func openParquet(ctx context.Context, opts Options, in Input, target *iceberg.Schema, mapping []ColumnMapping, mem memory.Allocator, lim Limits, batchRows int) (array.RecordReader, error) {
@@ -373,7 +429,7 @@ func openParquet(ctx context.Context, opts Options, in Input, target *iceberg.Sc
 	if err := blocking(checkMapping(target, fileSchema, names, mapping)); err != nil {
 		return nil, err
 	}
-	outSchema, err := targetArrowSchema(target)
+	outSchema, err := targetArrowSchema(target, opts.TableProperties)
 	if err != nil {
 		return nil, err
 	}
@@ -398,8 +454,10 @@ func openParquet(ctx context.Context, opts Options, in Input, target *iceberg.Sc
 		byName[c.name] = c
 	}
 	srcOf := map[string]string{}
+	encOf := map[string]string{}
 	for _, m := range mapping {
 		srcOf[m.Table] = m.File
+		encOf[m.Table] = m.Encoding
 	}
 	// Read only the mapped top-level columns; rr's records hold them in
 	// file order.
@@ -426,7 +484,11 @@ func openParquet(ctx context.Context, opts Options, in Input, target *iceberg.Sc
 	r.sink.skip = r.skipper.on
 	r.refs.Store(1)
 	for _, f := range target.Fields() {
-		p := pqPlan{field: f, src: -1, required: f.Required}
+		p := pqPlan{field: f, src: -1, required: f.Required, enc: encOf[f.Name]}
+		if !ValidGeoEncoding(p.enc) {
+			r.close()
+			return nil, fmt.Errorf("%w: unknown geometry encoding %q", ErrMapping, p.enc)
+		}
 		if c, ok := byName[srcOf[f.Name]]; ok {
 			p.src, p.srcName = pos[c.index], c.name
 		}
@@ -524,6 +586,7 @@ func (r *pqReader) nextBatch() bool {
 			}
 			continue
 		}
+		conv.enc = p.enc
 		out, err := conv.convert(rec.Column(p.src), p.field.Type, dt, p.srcName)
 		if err != nil {
 			release()

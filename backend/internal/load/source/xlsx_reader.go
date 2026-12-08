@@ -59,7 +59,7 @@ func openXLSX(ctx context.Context, opts Options, in Input, target *iceberg.Schem
 	if in.ReaderAt == nil || in.Size <= 0 {
 		return nil, fmt.Errorf("Excel input needs random access (ReaderAt and Size)")
 	}
-	outSchema, err := targetArrowSchema(target)
+	outSchema, err := targetArrowSchema(target, opts.TableProperties)
 	if err != nil {
 		return nil, err
 	}
@@ -128,8 +128,10 @@ func openXLSX(ctx context.Context, opts Options, in Input, target *iceberg.Schem
 		return nil, err
 	}
 	srcOf := map[string]string{}
+	encOf := map[string]string{}
 	for _, m := range mapping {
 		srcOf[m.Table] = m.File
+		encOf[m.Table] = m.Encoding
 	}
 	maxSrc := -1
 	for _, f := range target.Fields() {
@@ -137,7 +139,7 @@ func openXLSX(ctx context.Context, opts Options, in Input, target *iceberg.Schem
 		if i, ok := idx[srcOf[f.Name]]; ok && srcOf[f.Name] != "" {
 			p.src, p.srcName = i, names[i]
 			maxSrc = max(maxSrc, i)
-			if p.conv, err = textConverter(f.Type, isoConfig); err != nil {
+			if p.conv, err = textConverterEnc(f.Type, isoConfig, encOf[f.Name]); err != nil {
 				return nil, err
 			}
 			switch f.Type.(type) {

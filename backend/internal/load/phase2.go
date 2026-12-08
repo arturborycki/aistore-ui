@@ -237,9 +237,9 @@ func checkLoadableType(t iceberg.Type, fv int) string {
 		case *iceberg.MapType:
 			walk(t.KeyType)
 			walk(t.ValueType)
-		case iceberg.UnknownType, iceberg.VariantType, iceberg.GeometryType, iceberg.GeographyType:
+		case iceberg.UnknownType:
 			msg = fmt.Sprintf("type %s cannot be loaded", t)
-		case iceberg.TimestampNsType, iceberg.TimestampTzNsType:
+		case iceberg.TimestampNsType, iceberg.TimestampTzNsType, iceberg.VariantType, iceberg.GeometryType, iceberg.GeographyType:
 			if fv < 3 {
 				msg = fmt.Sprintf("type %s needs a format version 3 table", t)
 			}

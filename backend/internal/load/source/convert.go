@@ -26,6 +26,12 @@ type textConv func(b array.Builder, s string) error
 // textConverter returns how text becomes a value of type t, or an error for
 // types that cannot be loaded from text.
 func textConverter(t iceberg.Type, cfg *csvConfig) (textConv, error) {
+	return textConverterEnc(t, cfg, GeoAuto)
+}
+
+// textConverterEnc is textConverter with the geometry encoding of the
+// column (ColumnMapping.Encoding; geometry and geography columns only).
+func textConverterEnc(t iceberg.Type, cfg *csvConfig, enc string) (textConv, error) {
 	dateLayout := ""
 	if cfg != nil {
 		dateLayout = cfg.dateFormat
@@ -157,6 +163,29 @@ func textConverter(t iceberg.Type, cfg *csvConfig) (textConv, error) {
 	case iceberg.UnknownType:
 		return func(b array.Builder, s string) error {
 			return badValue(s, "cannot be stored: the column's type is unknown (retype it first)")
+		}, nil
+	case iceberg.VariantType:
+		return func(b array.Builder, s string) error {
+			v, err := variantFromJSON(s)
+			if errors.Is(err, errJSONNull) {
+				b.AppendNull()
+				return nil
+			}
+			if err != nil {
+				return badValue(s, err.Error())
+			}
+			return appendVariant(b, v)
+		}, nil
+	case iceberg.GeometryType, iceberg.GeographyType:
+		if !ValidGeoEncoding(enc) {
+			return nil, fmt.Errorf("%w: unknown geometry encoding %q", ErrMapping, enc)
+		}
+		return func(b array.Builder, s string) error {
+			w, err := geoFromText(s, enc)
+			if err != nil {
+				return badValue(s, err.Error())
+			}
+			return appendWKB(b, w)
 		}, nil
 	}
 	return nil, fmt.Errorf("%w: a %s column cannot be loaded from text", ErrMapping, t)
