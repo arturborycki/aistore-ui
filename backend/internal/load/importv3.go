@@ -177,9 +177,10 @@ func geoFits(pn *schema.PrimitiveNode, t iceberg.Type, props iceberg.Properties,
 	} else if !sameCRS(fileCRS, want) && !sameCRS(fileCRS, tableCRS) {
 		if canonCRS(tableCRS) == "" && isWGS84ID(fileCRS) {
 			// The common surprise: a WGS 84 file in a default-CRS column.
+			// Name a column that fits the file: its CRS and its own edges.
 			suggest := fmt.Sprintf("%s(%s)", kind, strings.TrimSpace(fileCRS))
-			if geography && !strings.EqualFold(tableAlg, string(schema.GeographyEdgeSpherical)) {
-				suggest = fmt.Sprintf("%s(%s, %s)", kind, strings.TrimSpace(fileCRS), tableAlg)
+			if geography && fileAlg != "" && !strings.EqualFold(fileAlg, string(schema.GeographyEdgeSpherical)) {
+				suggest = fmt.Sprintf("%s(%s, %s)", kind, strings.TrimSpace(fileCRS), strings.ToLower(fileAlg))
 			}
 			return fmt.Sprintf("has CRS %s in the file, but the table column is %s with the default CRS, %s. "+
 				"Both are WGS 84, but they are different CRS identifiers (axis order can differ), and this check does not treat them as equal. "+

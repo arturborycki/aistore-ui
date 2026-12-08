@@ -322,6 +322,9 @@ func TestImportGeoTypes(t *testing.T) {
 		{"srid:4326 is not CRS84 (geography)", geog("OGC:CRS84", "karney"), leafNode("g", pqOpt, parquet.Types.ByteArray, gg("srid:4326", schema.GeographyEdgeKarney), 2),
 			"g: has CRS srid:4326 in the file, but the table column is geography with the default CRS, OGC:CRS84. Both are WGS 84, but they are different CRS identifiers (axis order can differ), " +
 				"and this check does not treat them as equal. Add the file to a table whose column is geography(srid:4326, karney), or rewrite"},
+		// The suggested column takes the file's edges, not the table's.
+		{"srid:4326 spherical file in a karney default column", geog("OGC:CRS84", "karney"), leafNode("g", pqOpt, parquet.Types.ByteArray, gg("srid:4326", schema.GeographyEdgeSpherical), 2),
+			"Add the file to a table whose column is geography(srid:4326), or rewrite"},
 		{"default where srid", geom("srid:4326"), leafNode("g", pqOpt, parquet.Types.ByteArray, gm(""), 2),
 			"g: has no CRS (OGC:CRS84, the default) in the file, but the table column is geometry(srid:4326) and expects CRS srid:4326. Values are not reprojected"},
 		{"other projjson", geom("projjson:mercator"), leafNode("g", pqOpt, parquet.Types.ByteArray, gm(`{"id": {"authority": "EPSG", "code": 2180}}`), 2),

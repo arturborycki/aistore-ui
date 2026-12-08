@@ -134,6 +134,19 @@ export function fileName(key: string): string {
 }
 
 /**
+ * Short names for checked keys: each key without the folder all of them
+ * share, so files from different folders stay apart ("11/part-0.parquet",
+ * "12/part-0.parquet") and files of one folder show their file name.
+ */
+export function shortNames(keys: string[]): Map<string, string> {
+  let prefix = keys.length ? keys[0].slice(0, keys[0].lastIndexOf('/') + 1) : ''
+  for (const k of keys) {
+    while (prefix && !k.startsWith(prefix)) prefix = prefix.slice(0, prefix.lastIndexOf('/', prefix.length - 2) + 1)
+  }
+  return new Map(keys.map((k) => [k, k.slice(prefix.length) || k]))
+}
+
+/**
  * The problems every refused file shares: when at least two files were
  * refused and all of them have the same problems (same columns and
  * messages, in the same order), that list, to show once; else null.

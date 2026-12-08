@@ -42,6 +42,7 @@ import {
   selectionProblem,
   selectionSize,
   sharedProblems,
+  shortNames,
   toggle,
   toggleAll,
   type ImportLocation,
@@ -302,7 +303,9 @@ export function ImportParquetDialog({
               )}
               {check && summary && summary.ok === 0 && check.files.length > 0 && !checking ? (
                 <p className="text-[12.5px] text-muted" role="note">
-                  None of these files fit the table as they are. Use Load data to convert a file, or change the table’s schema.
+                  {check.files.every((f) => f.matchedBy)
+                    ? 'None of these files fit the table as they are. Use Load data to convert a file, or change the table’s schema.'
+                    : 'None of these files can be added; each one’s problem is listed above.'}
                 </p>
               ) : (
                 <Button variant="primary" onClick={start} disabled={!check?.ok || checking || busy} loading={busy}>
@@ -509,11 +512,13 @@ function ProblemList({ problems, label }: { problems: ImportFileCheck['problems'
 function CheckTable({ files, partitioned }: { files: ImportFileCheck[]; partitioned: boolean }) {
   const shared = sharedProblems(files)
   const refused = files.filter((f) => !f.ok).length
+  const names = shortNames(files.map((f) => f.key))
+  const same = shared?.length === 1 ? 'the same problem' : 'the same problems'
   return (
     <div className="flex flex-col gap-2">
       {shared && (
         <div className="flex flex-col gap-1.5 text-[12.5px]">
-          <p className="font-medium">{refused === files.length ? `All ${refused} files have the same problems:` : `The ${refused} files that cannot be added have the same problems:`}</p>
+          <p className="font-medium">{refused === files.length ? `All ${refused} files have ${same}:` : `The ${refused} files that cannot be added have ${same}:`}</p>
           <ProblemList problems={shared} label="Problems of every file that cannot be added" />
         </div>
       )}
@@ -533,7 +538,7 @@ function CheckTable({ files, partitioned }: { files: ImportFileCheck[]; partitio
             {files.map((f) => (
               <tr key={f.key} className="border-b border-border align-top last:border-0">
                 <td className="max-w-72 break-all px-3 py-2 font-mono" title={f.key}>
-                  {fileName(f.key)}
+                  {names.get(f.key) ?? fileName(f.key)}
                 </td>
                 <td className="tabular px-3 py-2 text-right">{f.matchedBy ? formatNumber(f.rows) : ''}</td>
                 <td className="px-3 py-2 text-muted">{matchedByLabel(f.matchedBy)}</td>

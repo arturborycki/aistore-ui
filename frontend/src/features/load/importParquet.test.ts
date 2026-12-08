@@ -6,6 +6,7 @@ import {
   crumbs,
   failingKeys,
   fileName,
+  shortNames,
   importSummary,
   locationText,
   MAX_IMPORT_FILES,
@@ -107,6 +108,13 @@ describe('file names and shared problems', () => {
   it('shows the name after the folder', () => {
     expect(fileName('2026/11/a.parquet')).toBe('a.parquet')
     expect(fileName('a.parquet')).toBe('a.parquet')
+  })
+
+  it('shortNames drops only the folder all keys share', () => {
+    expect([...shortNames(['in/2026/11/p.parquet', 'in/2026/12/p.parquet']).values()]).toEqual(['11/p.parquet', '12/p.parquet'])
+    expect([...shortNames(['in/a.parquet', 'in/b.parquet']).values()]).toEqual(['a.parquet', 'b.parquet'])
+    expect([...shortNames(['a.parquet', 'x/b.parquet']).values()]).toEqual(['a.parquet', 'x/b.parquet'])
+    expect([...shortNames(['in/one.parquet']).values()]).toEqual(['one.parquet'])
   })
   it('finds the problems every refused file shares', () => {
     expect(sharedProblems([file('a', false, 'x', 'y'), file('b', false, 'x', 'y'), file('c', true)])).toEqual(file('a', false, 'x', 'y').problems)
