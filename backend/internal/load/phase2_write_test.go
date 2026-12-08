@@ -611,7 +611,7 @@ func TestNDJSON(t *testing.T) {
 
 func TestCapabilities(t *testing.T) {
 	c := CapabilitiesFor(config.DataLoad{Enabled: true, MaxBytes: 1 << 20})
-	if !c.Enabled || !slices.Equal(c.Formats, []string{"csv", "parquet", "ndjson"}) {
+	if !c.Enabled || !slices.Equal(c.Formats, []string{"csv", "parquet", "ndjson", "xlsx"}) {
 		t.Fatalf("formats: %+v", c)
 	}
 	for _, f := range []string{"skipBadRows", "bucketTruncate", "sortOrder"} {

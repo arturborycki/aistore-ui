@@ -1,4 +1,4 @@
-// Package source turns an uploaded CSV, Parquet or NDJSON file into Arrow
+// Package source turns an uploaded CSV, Parquet, NDJSON or Excel file into Arrow
 // record batches shaped like an Iceberg table schema (docs/DATA_LOADING.md
 // §4).
 //
@@ -30,6 +30,10 @@ const (
 	// map to struct, arrays to list, mixed types fall back to string; on v3
 	// tables a JSON value is loaded as string (variant is Phase 3).
 	NDJSON Format = "ndjson"
+	// XLSX is an Excel workbook (Phase 3): one worksheet, read like a CSV
+	// file whose cells keep their types (xlsx_*.go). It needs random
+	// access, like Parquet.
+	XLSX Format = "xlsx"
 )
 
 // CSVOptions are the user's CSV settings (§3.1 step 4, §4.1). Zero values
@@ -75,6 +79,13 @@ type Options struct {
 	// errors. See skip.go.
 	SkipBadRows    bool  `json:"skipBadRows,omitempty"`
 	MaxSkippedRows int64 `json:"maxSkippedRows,omitempty"`
+	// XLSX are the Excel settings (Phase 3).
+	XLSX XLSXOptions `json:"xlsx"`
+	// SampleRanges (Infer, Excel only): the sample is these ranges of the
+	// file, concatenated, rather than the whole file. A zip archive's
+	// directory is at its end, so a preview of a large workbook sends the
+	// directory, the small parts, and the start of the large ones.
+	SampleRanges []ByteRange `json:"-"`
 }
 
 // Limits bound what a file may cost before anything is allocated (§8).
@@ -151,15 +162,21 @@ type Preview struct {
 	// numbers as written, objects and arrays as compact JSON). nil marks a
 	// null (or, for NDJSON, a missing key).
 	Rows [][]*string
-	// RowCount is known for Parquet (from the footer), -1 for CSV and NDJSON.
+	// RowCount is known for Parquet (from the footer), -1 for CSV, NDJSON
+	// and Excel.
 	RowCount int64
 	Warnings []Warning
+	// Sheets are an Excel workbook's worksheets in tab order, and Sheet the
+	// one previewed.
+	Sheets []string
+	Sheet  string
 }
 
 // Infer reads a sample: the first bytes of a CSV or NDJSON file (possibly
 // gzip, the sample may end mid-line; drop the partial last line), or for
 // Parquet the footer bytes (the file's last N bytes, ending with the 4-byte
-// length and "PAR1"; fileSize is the whole file's size).
+// length and "PAR1"; fileSize is the whole file's size), or for Excel the
+// whole file or the ranges of it that Options.SampleRanges list.
 func Infer(ctx context.Context, opts Options, sample []byte, fileSize int64, lim Limits) (*Preview, error) {
 	lim = lim.withDefaults()
 	switch opts.Format {
@@ -169,6 +186,8 @@ func Infer(ctx context.Context, opts Options, sample []byte, fileSize int64, lim
 		return inferParquet(ctx, opts, sample, fileSize, lim)
 	case NDJSON:
 		return inferNDJSON(ctx, opts, sample, fileSize, lim)
+	case XLSX:
+		return inferXLSX(ctx, opts, sample, fileSize, lim)
 	}
 	return nil, fmt.Errorf("%w: unknown format %q", ErrFormat, opts.Format)
 }
@@ -195,8 +214,8 @@ type ColumnMapping struct {
 }
 
 // Input is a file to read. CSV and NDJSON are read sequentially from Reader
-// (gzip detected by magic bytes). Parquet needs random access: ReaderAt +
-// Size.
+// (gzip detected by magic bytes). Parquet and Excel need random access:
+// ReaderAt + Size.
 type Input struct {
 	Reader   io.Reader
 	ReaderAt io.ReaderAt
@@ -230,6 +249,8 @@ func Open(ctx context.Context, opts Options, in Input, target *iceberg.Schema, m
 		return openParquet(ctx, opts, in, target, mapping, mem, lim, batchRows)
 	case NDJSON:
 		return openNDJSON(ctx, opts, in, target, mapping, mem, lim, batchRows)
+	case XLSX:
+		return openXLSX(ctx, opts, in, target, mapping, mem, lim, batchRows)
 	}
 	return nil, fmt.Errorf("%w: unknown format %q", ErrFormat, opts.Format)
 }

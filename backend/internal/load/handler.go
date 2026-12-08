@@ -115,7 +115,7 @@ func CapabilitiesFor(cfg config.DataLoad) Capabilities {
 	if !cfg.Enabled {
 		return Capabilities{Enabled: false, Formats: []string{}}
 	}
-	return Capabilities{Enabled: true, MaxBytes: cfg.MaxBytes, Formats: []string{string(source.CSV), string(source.Parquet), string(source.NDJSON)},
+	return Capabilities{Enabled: true, MaxBytes: cfg.MaxBytes, Formats: []string{string(source.CSV), string(source.Parquet), string(source.NDJSON), string(source.XLSX)},
 		Features: enabledFeatures()}
 }
 
@@ -148,6 +148,22 @@ func (h *Handler) checkMappingFormat(f source.Format, target, fileTypes *iceberg
 // streamedFormat reports whether f is read from the request stream (CSV,
 // NDJSON; gzip allowed) rather than staged for random access (Parquet).
 func streamedFormat(f source.Format) bool { return f == source.CSV || f == source.NDJSON }
+
+// formatName names a format in messages.
+func formatName(f source.Format) string {
+	switch f {
+	case source.Parquet:
+		return "Parquet"
+	case source.XLSX:
+		return "Excel"
+	}
+	return strings.ToUpper(string(f))
+}
+
+// stagedFormat reports whether f needs random access, so the upload is
+// staged as an object and read back with ranged GETs (§6.1 step 4):
+// Parquet (footer at the end) and Excel (zip directory at the end).
+func stagedFormat(f source.Format) bool { return f == source.Parquet || f == source.XLSX }
 
 func (h *Handler) sourceLimits() source.Limits {
 	return source.Limits{MaxColumns: h.Config.MaxColumns, MaxFieldBytes: maxFieldBytes,
@@ -455,7 +471,7 @@ func (h *Handler) preview(w http.ResponseWriter, r *http.Request) {
 		le.write(w)
 		return
 	}
-	body := http.MaxBytesReader(w, r.Body, maxOptionsBytes+maxParquetSample+multipartOverhead)
+	body := http.MaxBytesReader(w, r.Body, maxOptionsBytes+max(maxParquetSample, source.MaxXLSXSample)+multipartOverhead)
 	res, err := h.runPreview(r, t, body)
 	if err != nil {
 		e := classify(err)
@@ -493,8 +509,16 @@ func (h *Handler) runPreview(r *http.Request, t *target, body io.Reader) (*Previ
 		if opts.FileSize <= 0 {
 			return nil, newErr(http.StatusBadRequest, "BadRequest", "fileSize is required for Parquet")
 		}
+	case source.XLSX:
+		limit = source.MaxXLSXSample
+		if opts.FileSize <= 0 {
+			return nil, newErr(http.StatusBadRequest, "BadRequest", "fileSize is required for Excel")
+		}
 	default:
-		return nil, newErr(http.StatusBadRequest, "BadRequest", "format must be csv, parquet or ndjson")
+		return nil, newErr(http.StatusBadRequest, "BadRequest", "format must be csv, parquet, ndjson or xlsx")
+	}
+	if len(opts.Ranges) > 0 && opts.Format != source.XLSX {
+		return nil, newErr(http.StatusBadRequest, "BadRequest", "ranges are only used for Excel samples")
 	}
 	if opts.FileSize < 0 {
 		return nil, newErr(http.StatusBadRequest, "BadRequest", "fileSize must not be negative")
@@ -535,11 +559,12 @@ func (h *Handler) runPreview(r *http.Request, t *target, body io.Reader) (*Previ
 	if err != nil {
 		return nil, err
 	}
-	pv, err := h.Source.Infer(r.Context(), source.Options{Format: opts.Format, CSV: opts.CSV, FormatVersion: fv}, sample, opts.FileSize, h.sourceLimits())
+	pv, err := h.Source.Infer(r.Context(), source.Options{Format: opts.Format, CSV: opts.CSV, XLSX: opts.XLSX, SampleRanges: opts.Ranges, FormatVersion: fv},
+		sample, opts.FileSize, h.sourceLimits())
 	if err != nil {
 		return nil, err
 	}
-	res := &PreviewResponse{Columns: pv.Columns, Rows: pv.Rows, RowCount: pv.RowCount, Warnings: pv.Warnings}
+	res := &PreviewResponse{Columns: pv.Columns, Rows: pv.Rows, RowCount: pv.RowCount, Warnings: pv.Warnings, Sheets: pv.Sheets, Sheet: pv.Sheet}
 	if res.Columns == nil {
 		res.Columns = []string{}
 	}
@@ -769,8 +794,8 @@ func (j *job) run(ctx context.Context, body io.Reader) (*Result, error) {
 	if le := decodeJSON(raw, &plan, "plan"); le != nil {
 		return nil, le
 	}
-	if !streamedFormat(plan.Format) && plan.Format != source.Parquet {
-		return nil, newErr(http.StatusBadRequest, "BadRequest", "format must be csv, parquet or ndjson")
+	if !streamedFormat(plan.Format) && !stagedFormat(plan.Format) {
+		return nil, newErr(http.StatusBadRequest, "BadRequest", "format must be csv, parquet, ndjson or xlsx")
 	}
 	if plan.MaxSkippedRows < 0 {
 		return nil, newErr(http.StatusBadRequest, "BadRequest", "maxSkippedRows must not be negative")
@@ -865,7 +890,7 @@ func (j *job) run(ctx context.Context, body io.Reader) (*Result, error) {
 		return nil, err
 	}
 	file := &countingReader{r: fp}
-	opts := source.Options{Format: plan.Format, CSV: plan.CSV, FormatVersion: fv, SkipBadRows: plan.SkipBadRows, MaxSkippedRows: plan.MaxSkippedRows}
+	opts := source.Options{Format: plan.Format, CSV: plan.CSV, XLSX: plan.XLSX, FormatVersion: fv, SkipBadRows: plan.SkipBadRows, MaxSkippedRows: plan.MaxSkippedRows}
 	if plan.SkipBadRows {
 		j.param("skipBadRows", "true")
 	}
@@ -999,7 +1024,7 @@ func (j *job) write(ctx context.Context, tbl *table.Table, opts source.Options, 
 		case staging != "":
 			// Committed: only the staging object is left to remove.
 			if rerr := j.io.Remove(cctx, staging); rerr != nil {
-				res.Warnings = append(res.Warnings, source.Warning{Message: "the uploaded Parquet file could not be removed from " + staging + "; AIStor's unreferenced-file removal will delete it"})
+				res.Warnings = append(res.Warnings, source.Warning{Message: "the uploaded " + formatName(plan.Format) + " file could not be removed from " + staging + "; AIStor's unreferenced-file removal will delete it"})
 			}
 		}
 	}()
@@ -1007,10 +1032,10 @@ func (j *job) write(ctx context.Context, tbl *table.Table, opts source.Options, 
 	wctx, cancelWrite := context.WithCancel(ctx)
 	defer cancelWrite()
 	in := source.Input{Reader: file}
-	if plan.Format == source.Parquet {
-		// Parquet needs random access: stage the upload, then read it back
-		// with ranged GETs (§6.1 step 4).
-		staging = j.io.dataPath + "/_staging/" + j.loadID + ".parquet"
+	if stagedFormat(plan.Format) {
+		// Parquet and Excel need random access: stage the upload, then read
+		// it back with ranged GETs (§6.1 step 4).
+		staging = j.io.dataPath + "/_staging/" + j.loadID + "." + string(plan.Format)
 		w, err := j.io.Create(wctx, staging)
 		if err != nil {
 			return nil, err

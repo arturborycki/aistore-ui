@@ -46,7 +46,7 @@ import (
 type Capabilities struct {
 	Enabled  bool     `json:"enabled"`
 	MaxBytes int64    `json:"maxBytes"`
-	Formats  []string `json:"formats"` // "csv", "parquet", "ndjson"
+	Formats  []string `json:"formats"` // "csv", "parquet", "ndjson", "xlsx"
 	// Features lists the Phase 2 options this server supports, so the UI
 	// shows only those: "skipBadRows", "replace", "addColumns",
 	// "createAndLoad", "bucketTruncate", "sortOrder".
@@ -58,8 +58,16 @@ type PreviewOptions struct {
 	Format source.Format     `json:"format"`
 	CSV    source.CSVOptions `json:"csv"`
 	// FileSize is the whole file's size; required for Parquet (the sample
-	// is the footer).
+	// is the footer) and Excel.
 	FileSize int64 `json:"fileSize"`
+	// XLSX are the Excel settings (format "xlsx", Phase 3).
+	XLSX source.XLSXOptions `json:"xlsx"`
+	// Ranges (Excel only): the sample is these byte ranges of the file,
+	// concatenated in order, rather than the whole file. A workbook's zip
+	// directory is at its end, so the browser sends the directory, the small
+	// parts and the start of the shared strings and worksheets (at most 16
+	// MiB in all). Absent: the sample is the whole file.
+	Ranges []source.ByteRange `json:"ranges,omitempty"`
 	// Table, when set, previews an append to that table in this namespace:
 	// the response then carries the table's schema and a proposed mapping.
 	Table string `json:"table,omitempty"`
@@ -91,12 +99,19 @@ type PreviewResponse struct {
 	// ExtraColumns (appends): file columns the table does not have, with
 	// their inferred types, which Plan.AddColumns may add (Phase 2).
 	ExtraColumns []ExtraColumn `json:"extraColumns,omitempty"`
+	// Sheets (Excel): the workbook's worksheets in tab order; Sheet is the
+	// one previewed (PreviewOptions.XLSX.Sheet, or the first).
+	Sheets []string `json:"sheets,omitempty"`
+	Sheet  string   `json:"sheet,omitempty"`
 }
 
 // Plan is the `plan` part of a data request; the `file` part follows it.
 type Plan struct {
 	Format source.Format     `json:"format"`
 	CSV    source.CSVOptions `json:"csv"`
+	// XLSX are the Excel settings (format "xlsx"): the sheet, the header
+	// row, error cells as null. The file is staged like Parquet.
+	XLSX source.XLSXOptions `json:"xlsx"`
 	// SchemaID the mapping was made against; 409 SchemaChanged if the table
 	// moved on since the preview.
 	SchemaID int                    `json:"schemaId"`
