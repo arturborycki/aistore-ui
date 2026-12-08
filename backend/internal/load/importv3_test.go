@@ -296,8 +296,14 @@ func TestImportGeoTypes(t *testing.T) {
 			"g: has no CRS (OGC:CRS84, the default) in the file, but the table column is geometry(srid:4326), whose files have CRS srid:4326"},
 		{"other projjson", geom("projjson:mercator"), leafNode("g", pqOpt, parquet.Types.ByteArray, gm(`{"id": {"authority": "EPSG", "code": 2180}}`), 2),
 			"has an inline PROJJSON CRS"},
-		{"projjson entry missing", geom("projjson:mercator"), leafNode("g", pqOpt, parquet.Types.ByteArray, gm("projjson:mercator"), 2),
-			`g: has CRS projjson:mercator in the file, which refers to the file's key-value metadata entry "mercator", but the file has no such entry`},
+		// Iceberg Java writes the column's own "projjson:<property>" without
+		// a key-value entry; Iceberg readers resolve it from the table.
+		{"projjson as Iceberg Java writes it", geom("projjson:mercator"), leafNode("g", pqOpt, parquet.Types.ByteArray, gm("projjson:mercator"), 2), ""},
+		{"projjson entry missing", geom("projjson:mercator"), leafNode("g", pqOpt, parquet.Types.ByteArray, gm("projjson:nowhere"), 2),
+			`g: has CRS projjson:nowhere in the file, which refers to the file's key-value metadata entry "nowhere", but the file has no such entry`},
+		{"projjson keys in another order", geom("projjson:mercator"), leafNode("g", pqOpt, parquet.Types.ByteArray,
+			gm(`{"id": {"code": 3857, "authority": "EPSG"}, "name": "WGS 84 / Pseudo-Mercator", "type": "ProjectedCRS"}`), 2), ""},
+		{"authority case", geom("srid:4326"), leafNode("g", pqOpt, parquet.Types.ByteArray, gm("SRID:4326"), 2), ""},
 		{"projjson entry differs", geom("projjson:mercator"), leafNode("g", pqOpt, parquet.Types.ByteArray, gm("projjson:other_doc"), 2),
 			`g: has CRS projjson:other_doc in the file, whose PROJJSON document (key-value metadata "other_doc") is not the table column's: geometry(projjson:mercator) has an inline PROJJSON CRS`},
 		{"projjson entry where no projjson", geom("EPSG:3857"), leafNode("g", pqOpt, parquet.Types.ByteArray, gm("projjson:crs_doc"), 2),

@@ -20,7 +20,6 @@ package load
 // and without variant value and null counts.
 
 import (
-	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -159,6 +158,10 @@ func geoFits(pn *schema.PrimitiveNode, t iceberg.Type, props iceberg.Properties,
 		// That document, not the name, must be the table column's.
 		doc := kv.FindValue(key)
 		switch {
+		case doc == nil && sameCRS(fileCRS, tableCRS):
+			// Iceberg Java writes the column's own CRS, "projjson:<table
+			// property>", without a key-value entry: Iceberg readers take
+			// the type from the table, so the reference resolves there.
 		case doc == nil:
 			return fmt.Sprintf("has CRS %s in the file, which refers to the file's key-value metadata entry %q, but the file has no such entry, so readers cannot resolve its CRS",
 				shorten(fileCRS, 80), key)
@@ -199,16 +202,31 @@ func writerGeoCRS(t iceberg.Type, props iceberg.Properties) (string, error) {
 }
 
 // canonCRS spells a Parquet CRS for comparison: the default (no CRS, or
-// OGC:CRS84) as "", a PROJJSON document compacted, other identifiers as
-// they are (they are opaque).
+// OGC:CRS84) as "", a PROJJSON document as its parsed value re-encoded
+// (object keys sorted, numbers and spacing normalized), and an
+// "<authority>:<code>" identifier with its authority in lower case
+// (EPSG:3857 = epsg:3857, SRID:4326 = srid:4326); the code stays as is.
+//
+// An EPSG:4326 column also takes files with no CRS (or OGC:CRS84):
+// iceberg-go writes EPSG:4326 columns that way and reads such files back
+// as either, so the BFF's own files must fit (writerGeoCRS). The reverse is
+// not accepted: an OGC:CRS84 column refuses EPSG:4326 files.
 func canonCRS(s string) string {
 	s = strings.TrimSpace(s)
 	if s == "" || strings.EqualFold(s, iceberg.DefaultGeoCRS) {
 		return ""
 	}
-	var buf bytes.Buffer
-	if strings.HasPrefix(s, "{") && json.Compact(&buf, []byte(s)) == nil {
-		return buf.String()
+	if strings.HasPrefix(s, "{") {
+		var v any
+		if json.Unmarshal([]byte(s), &v) == nil {
+			if b, err := json.Marshal(v); err == nil {
+				return string(b)
+			}
+		}
+		return s
+	}
+	if auth, code, ok := strings.Cut(s, ":"); ok {
+		return strings.ToLower(auth) + ":" + code
 	}
 	return s
 }
