@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 
 	"github.com/arturborycki/aistore-ui/backend/internal/aistor"
@@ -15,8 +16,15 @@ import (
 // server process when the table has a geometry column: the connection is
 // closed without a response and the server restarts (seen on the lab cluster,
 // 2026-12-07; variant and timestamp_ns columns preview fine). Geography takes
-// the same path and is refused as well. Until AIStor fixes it, the BFF reads
-// the table's current schema first and refuses to forward such a preview.
+// the same path and is kept away from it as well. Until AIStor fixes it, the
+// BFF reads the table's current schema first and never forwards such a
+// preview: the UI server reads the rows itself (Deps.LocalRead, the load
+// package), or refuses when it has no local reader.
+//
+// AIStor's preview also fails on tables it can read only partly (a 500 "read
+// batch: not implemented", e.g. merge-on-read delete files, or files whose
+// manifest names the format "parquet" in lower case); those previews fall
+// back to the local reader too (previewFallback).
 
 // previewUnsupportedTypes are type-name prefixes AIStor's preview cannot read.
 var previewUnsupportedTypes = []string{"geometry", "geography"}
@@ -63,8 +71,11 @@ func guardPreview(p *Params, do func(*aistor.Request) (*http.Response, error)) e
 			continue
 		}
 		if col, typ := unsupportedPreviewColumn(s.Fields, ""); col != "" {
-			return &GuardError{Status: http.StatusUnprocessableEntity, Code: "PreviewUnsupported",
-				Msg: fmt.Sprintf("AIStor cannot preview tables with %s columns (column %q): its preview stops the AIStor server. Read the table with a query engine instead.", typ, col)}
+			return &LocalRead{
+				Reason: fmt.Sprintf("AIStor's preview cannot read %s columns (column %q), so the UI server read these rows from the table's data files.", typ, col),
+				Refusal: &GuardError{Status: http.StatusUnprocessableEntity, Code: "PreviewUnsupported",
+					Msg: fmt.Sprintf("AIStor cannot preview tables with %s columns (column %q): its preview stops the AIStor server. Read the table with a query engine instead.", typ, col)},
+			}
 		}
 	}
 	return nil
@@ -121,4 +132,21 @@ func unsupportedPreviewType(t json.RawMessage, path string) (string, string) {
 		return unsupportedPreviewType(nested.Value, path+".value")
 	}
 	return "", ""
+}
+
+// previewReaderLimit matches AIStor's preview errors for tables its reader
+// cannot read (it answers 500 with the reader's cause).
+var previewReaderLimit = regexp.MustCompile(`(?i)not implemented|read batch|scan table`)
+
+// previewFallback hands a preview AIStor could not read to the local reader.
+func previewFallback(status int, msg string) string {
+	if status < 500 || !previewReaderLimit.MatchString(msg) {
+		return ""
+	}
+	// "We encountered an internal error, please try again.: cause(read
+	// batch: ...)": the cause is the useful part.
+	if i := strings.Index(msg, "cause("); i >= 0 {
+		msg = strings.TrimSuffix(msg[i+len("cause("):], ")")
+	}
+	return "AIStor's preview could not read this table (" + strings.TrimSpace(msg) + "), so the UI server read these rows from the table's data files."
 }

@@ -14,7 +14,7 @@ Status: **v0.3**. Phase 0 is implemented; see the README. Checked against the AI
 5. **Built for operators.** Deploys as a stateless container, scales out, is configured with env/files, and exposes health and metrics endpoints.
 
 ### Non-goals (v1)
-- Running SQL. Reading data is limited to AIStor's built-in `PreviewTable` (at most 1000 rows).
+- Running SQL. Reading data is limited to a preview of at most 1000 rows: AIStor's built-in `PreviewTable`, or, for tables AIStor's preview must not or cannot read, the same rows read by the UI server (`load/tablepreview.go`).
 - Managing IAM policies. That stays in `mc admin` / the AIStor Console. The UI helps policy authors by showing ARNs, but it does not change IAM.
 - Delta Sharing management.
 
@@ -69,7 +69,7 @@ AIStor puts every route in one of two groups: **spec endpoints**, which `GET /co
 | PUT / GET | `/{wh}/namespaces/{ns}/tables/{t}/encryption` | Put / GetTableEncryption | [verify] |
 | GET / POST / DELETE | `/{wh}/namespaces/{ns}/tables/{t}/tags` | ListTableTags / TagTable / UntagTable | [verify] |
 | GET | `/{wh}/namespaces/{ns}/tables/{t}/snapshots` | ListTableSnapshots | [verify] |
-| GET | `/{wh}/namespaces/{ns}/tables/{t}/preview?limit=` | PreviewTable. Up to 1000 rows (default 100) → `{schema:[{name,type}], rows, row_count}` | `s3tables:GetTableData` |
+| GET | `/{wh}/namespaces/{ns}/tables/{t}/preview?limit=` | PreviewTable. Up to 1000 rows (default 100) → `{schema:[{name,type}], rows, row_count}`. Never forwarded for a table with `geometry`/`geography` columns, and a 500 from AIStor's reader is not answered: the BFF reads those rows itself (iceberg-go, the caller's credentials) and adds `source: "ui-server"`, `reason` and, when rows were left out to stay under 16 MiB, `truncated` | `s3tables:GetTableData` |
 | GET | `/stats` | GetGlobalStats | [verify] |
 
 The warehouse encryption, tags and maintenance routes also exist under `/buckets/{wh}/…` for AWS compatibility. The UI uses only the `/warehouses` form.

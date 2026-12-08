@@ -58,6 +58,11 @@ type Deps struct {
 	// Extra mounts additional routes under /c/{cluster} that share these deps
 	// (e.g. semantic models).
 	Extra func(r chi.Router, d *Deps)
+	// LocalRead answers a request a route hands over (Route.Guard returning a
+	// *LocalRead, or Route.LocalFallback) from the table's files instead of
+	// AIStor. q is the validated query; reason is shown to the user. Nil
+	// refuses such requests. It is usually set by Extra.
+	LocalRead func(w http.ResponseWriter, r *http.Request, p *Params, q url.Values, reason string)
 }
 
 // Mount registers every route of the allow-list under /c/{cluster}.
@@ -233,7 +238,15 @@ func serve(w http.ResponseWriter, req *http.Request, rt *Route, d *Deps) {
 		})
 		var ge *GuardError
 		var ue *upstreamStatusError
+		var lr *LocalRead
 		switch {
+		case errors.As(err, &lr) && d.LocalRead != nil:
+			d.LocalRead(w, req, p, q, lr.Reason)
+			return
+		case errors.As(err, &lr):
+			finish(lr.Refusal.Status, lr.Refusal.Msg)
+			apierr.Write(w, lr.Refusal.Status, lr.Refusal.Code, lr.Refusal.Msg)
+			return
 		case errors.As(err, &ge):
 			finish(ge.Status, ge.Msg)
 			apierr.Write(w, ge.Status, ge.Code, ge.Msg)
@@ -264,6 +277,12 @@ func serve(w http.ResponseWriter, req *http.Request, rt *Route, d *Deps) {
 
 	if resp.StatusCode >= 400 {
 		status, payload, msg := normalizeUpstreamError(resp)
+		if rt.LocalFallback != nil && d.LocalRead != nil {
+			if reason := rt.LocalFallback(status, msg); reason != "" {
+				d.LocalRead(w, req, p, q, reason)
+				return
+			}
+		}
 		finish(status, msg)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)

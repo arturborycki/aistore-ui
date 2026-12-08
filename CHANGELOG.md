@@ -118,8 +118,17 @@ All notable changes to this project are documented here. Versions follow
 - **The UI no longer asks AIStor to preview tables with `geometry` or
   `geography` columns.** AIStor's preview stops the AIStor server on a
   geometry column (the connection closes and the server restarts). The
-  server refuses such previews (422 `PreviewUnsupported`), checking the
-  current schema at any depth, and the Preview tab explains why.
+  server checks the current schema at any depth and reads such previews
+  itself instead (below).
+- **Previews AIStor cannot read are read by the UI server.** Tables with
+  `geometry` or `geography` columns, and tables AIStor's preview fails on
+  (a 500 "read batch: not implemented", for example with merge-on-read
+  delete files, or files another engine wrote that AIStor's reader
+  refuses), are read by the UI server with the signed-in user's
+  credentials. Geometry and geography show as WKT and variant as JSON; the
+  other values have the same forms as AIStor's preview. The Preview tab
+  says the UI server read the rows, and why. Files without Iceberg field
+  ids are matched by column name when the table has no name mapping.
 
 ### Development
 - The test catalog supports `remove-schemas` and `remove-partition-specs`.

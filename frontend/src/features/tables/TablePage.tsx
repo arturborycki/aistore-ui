@@ -412,7 +412,7 @@ export function TablePage() {
         </TabsContent>
         <TabsContent value="preview">
           {!current && <p className="mb-3 text-[12.5px] text-muted">Preview always reads the current snapshot of main.</p>}
-          <PreviewTab cluster={cluster} wh={wh} ns={ns} table={table} schema={currentSchema(md)} currentSnapshot={md['current-snapshot-id'] != null ? String(md['current-snapshot-id']) : undefined} />
+          <PreviewTab cluster={cluster} wh={wh} ns={ns} table={table} currentSnapshot={md['current-snapshot-id'] != null ? String(md['current-snapshot-id']) : undefined} />
         </TabsContent>
         <TabsContent value="schema">
           <div className="mb-3 flex justify-end">

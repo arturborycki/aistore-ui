@@ -127,8 +127,11 @@ test('create a v3 table with variant and geometry columns from a CSV file', asyn
 
   await expect(page).toHaveURL(new RegExp(`/t/${PLACES}\\?tab=preview$`), { timeout: 60_000 })
   await toast(page, /3 rows · 1 data file · snapshot \d+/)
-  // AIStor's preview stops the AIStor server on geometry columns: the UI does not ask for it.
-  await expect(page.getByRole('alert').filter({ hasText: 'AIStor cannot preview this table' })).toBeVisible()
+  // AIStor's preview stops the AIStor server on geometry columns: the UI server reads the rows itself.
+  await expect(page.getByRole('status').filter({ hasText: /cannot read geometry columns \(column "location"\), so the UI server read these rows/ })).toBeVisible({ timeout: 60_000 })
+  await expect(page.getByRole('cell', { name: 'POINT (10.75 59.91)', exact: true })).toBeVisible()
+  await expect(page.getByRole('cell', { name: 'LINESTRING (5 61, 7.5 61.2)', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: '{"population":709000,"tags":["capital","port"]}' })).toBeVisible()
   await shot(page, 'load-created-geo')
   await page.goto(`${NSURL}/t/${PLACES}?tab=schema`)
   await expect(page.getByRole('treegrid', { name: 'Schema' }).getByText('geometry(srid:4326)')).toBeVisible()
