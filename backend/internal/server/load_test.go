@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"mime/multipart"
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/arturborycki/aistore-ui/backend/internal/aistortest"
@@ -61,8 +62,13 @@ func TestLoadRoutesWired(t *testing.T) {
 	alice.login("alice", "alice-pw")
 	_, me = alice.do("GET", "/auth/me", "")
 	l := me["features"].(map[string]any)["load"].(map[string]any)
-	if l["enabled"] != true || l["maxBytes"].(float64) != 2097152 || len(l["formats"].([]any)) != 3 || len(l["features"].([]any)) == 0 {
+	if l["enabled"] != true || l["maxBytes"].(float64) != 2097152 || len(l["features"].([]any)) == 0 {
 		t.Fatalf("features.load: %v", l)
+	}
+	for _, f := range []string{"csv", "parquet", "ndjson", "xlsx"} {
+		if !slices.Contains(l["formats"].([]any), any(f)) {
+			t.Fatalf("features.load.formats lacks %s: %v", f, l)
+		}
 	}
 	if resp, out := alice.do("POST", "/api/c/dev/wh/shop/ns/sales/tables", `{"name":"orders","schema":{"type":"struct","fields":[{"id":1,"name":"id","type":"long","required":false}]}}`); resp.StatusCode != 200 {
 		t.Fatalf("create: %d %v", resp.StatusCode, out)

@@ -69,8 +69,9 @@ import { EncryptionKeysCard, StatisticsPanel } from './StatisticsPanel'
 import { SemanticsTab } from '@/features/semantic/SemanticsTab'
 import { useSemanticEnabled } from '@/features/semantic/ModelsTab'
 import { LoadDataDialog } from '@/features/load/LoadDataDialog'
+import { ImportParquetDialog } from '@/features/load/ImportParquetDialog'
 import { useLoadCapabilities } from '@/features/load/useLoad'
-import { canLoad } from '@/lib/load'
+import { canLoad, hasFeature } from '@/lib/load'
 
 function OverviewTab({ data, wh, view }: { data: LoadTableResult; wh: string; view: TableView }) {
   const md = data.metadata
@@ -199,7 +200,10 @@ export function TablePage() {
   const [renaming, setRenaming] = useState(false)
   const [dropping, setDropping] = useState(false)
   const [loading, setLoading] = useState(false)
-  const loadable = canLoad(useLoadCapabilities())
+  const [importing, setImporting] = useState(false)
+  const loadCaps = useLoadCapabilities()
+  const loadable = canLoad(loadCaps)
+  const importable = hasFeature(loadCaps, 'importParquet')
   type DialogState =
     | { kind: 'schema' | 'spec' | 'sort' | 'upgrade' }
     | { kind: 'rollback' | 'move-branch'; snapshot: Int64 }
@@ -274,11 +278,18 @@ export function TablePage() {
               </Button>
             </MenuTrigger>
             <MenuContent>
-              {loadable && q.data && (
+              {(loadable || importable) && q.data && (
                 <>
-                  <MenuItem icon={<Upload />} onSelect={() => setLoading(true)}>
-                    Load data…
-                  </MenuItem>
+                  {loadable && (
+                    <MenuItem icon={<Upload />} onSelect={() => setLoading(true)}>
+                      Load data…
+                    </MenuItem>
+                  )}
+                  {importable && (
+                    <MenuItem icon={<FileStack />} onSelect={() => setImporting(true)}>
+                      Add Parquet files…
+                    </MenuItem>
+                  )}
                   <MenuSeparator />
                 </>
               )}
@@ -525,6 +536,7 @@ export function TablePage() {
         return null
       })()}
       {loading && <LoadDataDialog cluster={cluster} wh={wh} ns={ns} table={table} onOpenChange={setLoading} onLoaded={() => setAt('', 'preview')} />}
+      {importing && <ImportParquetDialog cluster={cluster} wh={wh} ns={ns} table={table} onOpenChange={setImporting} onImported={() => setAt('', 'files')} />}
       <RenameDialog
         kind="table"
         cluster={cluster}

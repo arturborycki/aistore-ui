@@ -98,7 +98,8 @@ describe('capabilities', () => {
     expect(formatOfName('a.csv.gz')).toBe('csv')
     expect(formatOfName('a.tsv')).toBe('csv')
     expect(formatOfName('a.parquet')).toBe('parquet')
-    expect(formatOfName('a.xlsx')).toBeNull()
+    expect(formatOfName('a.xlsx')).toBe('xlsx')
+    expect(formatOfName('a.docx')).toBeNull()
   })
 
   it('detects NDJSON: .ndjson, .jsonl and .json, gzipped too', () => {

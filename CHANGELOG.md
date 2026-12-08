@@ -56,6 +56,17 @@ All notable changes to this project are documented here. Versions follow
 - API `GET …/t/{table}/statistics-footer?path=` reads a registered
   statistics file's Puffin footer with the caller's credentials
   (size-bounded range read, LZ4 supported).
+- **Data loading, Phase 3** (docs/DATA_LOADING.md §16):
+  - "Add Parquet files…": pick Parquet files in a bucket you can read,
+    check them against the table (types, columns, partition), and add
+    them without rewriting: they are copied into the table on the server
+    and committed in one snapshot. Files without Iceberg field ids are
+    matched by name, and the table's name mapping is set.
+  - Excel workbooks (.xlsx): choose the sheet, a header row, and whether
+    error cells load as null. Date-formatted cells become dates or
+    timestamps, formulas give their saved result. Workbooks are read
+    without a spreadsheet library, and hostile files (zip bombs, false
+    size claims) are refused before large allocations.
 
 ### Changed
 - "Not found" pages add that AIStor also answers "not found" when your
@@ -68,6 +79,9 @@ All notable changes to this project are documented here. Versions follow
 - Partition and sort fields with v3 `source-ids` (multi-argument
   transforms) are shown as `transform(col1, col2)`; the layout editors
   refuse to rewrite them instead of dropping arguments.
+- The table property `schema.name-mapping.default` may be up to 512 KiB
+  (other property values stay limited to 2 KiB), so tables with many
+  columns can carry a name mapping.
 
 ### Development
 - The test catalog supports `remove-schemas` and `remove-partition-specs`.

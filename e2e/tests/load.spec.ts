@@ -1,3 +1,5 @@
+import AxeBuilder from '@axe-core/playwright'
+import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { expect, test, type Page } from '@playwright/test'
 import { login, shot, watchConsole } from './helpers'
@@ -8,6 +10,9 @@ import { login, shot, watchConsole } from './helpers'
 //
 // Phase 2 (DATA_LOADING §11): NDJSON, create and load in one commit, skip
 // bad rows, add a new file column, replace the contents.
+//
+// Phase 3: existing Parquet files added to a table, and an Excel workbook
+// (its second sheet).
 //
 // Needs load.enabled: true (deploy/dev/config.local.yaml).
 
@@ -266,6 +271,135 @@ test.describe('load data, Phase 2', () => {
     try {
       await login(page, 'alice', 'alice-password')
       for (const t of phase2Left) await dropTable(page, t, true)
+    } finally {
+      await page.close()
+    }
+  })
+})
+
+// ---------------------------------------------------------------- Phase 3
+//
+// Add existing Parquet files (DATA_LOADING §3.3, feature "importParquet"):
+// the files are put into a bucket of the test server through its control
+// API, then checked and copied into a table created from orders.csv.
+
+const CONTROL = process.env.E2E_TESTSERVER_CONTROL ?? 'http://127.0.0.1:9001'
+const IMPORTED = 'e2e_import_orders'
+let importLeft = false
+
+async function axe(page: Page, name: string) {
+  const r = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze()
+  expect(r.violations.map((v) => `${name}: ${v.id} (${v.nodes.length})`)).toEqual([])
+}
+
+test.describe('add Parquet files, Phase 3', () => {
+  test('check and add existing Parquet files', async ({ page, request }) => {
+    const check = watchConsole(page)
+    for (const name of ['orders-november.parquet', 'orders-millis.parquet']) {
+      const put = await request.put(`${CONTROL}/objects/e2e-landing/orders/2026-11/${name}`, { data: readFileSync(fixture(name)) })
+      expect(put.status()).toBe(204)
+    }
+    await login(page, 'alice', 'alice-password')
+    await page.goto(`${MARKETING}/new-table?source=file`)
+    await page.getByLabel('File to load').setInputFiles(fixture('orders.csv'))
+    await expect(page.getByLabel('Column name')).toHaveCount(4)
+    await page.getByLabel('Table name').fill(IMPORTED)
+    importLeft = true
+    await page.getByRole('button', { name: 'Create and load' }).click()
+    await expect(page).toHaveURL(new RegExp(`/t/${IMPORTED}\\?tab=preview$`))
+
+    await page.getByRole('button', { name: 'Table actions' }).click()
+    await page.getByRole('menuitem', { name: 'Add Parquet files…' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Add Parquet files' })
+    await dialog.getByLabel('Bucket and folder').fill('s3://e2e-landing/orders/')
+    await dialog.getByRole('button', { name: 'Open' }).click()
+    await dialog.getByRole('button', { name: '2026-11/' }).click()
+    await dialog.getByRole('checkbox', { name: 'Select all files shown' }).click()
+    await expect(dialog.getByText(/^2 files selected/)).toBeVisible()
+    await axe(page, 'import/browse')
+    await dialog.getByRole('button', { name: 'Check files' }).click()
+
+    // The millisecond timestamps cannot be read as timestamptz without a rewrite.
+    await expect(dialog.getByText(/1 of 2 files can be added/)).toBeVisible()
+    await expect(dialog.getByRole('list', { name: /Problems of .*orders-millis\.parquet/ })).toContainText('TIMESTAMP(MILLIS, UTC)')
+    await expect(dialog.getByText(/sets the table property/)).toBeVisible()
+    await axe(page, 'import/check')
+    await shot(page, '47-import-parquet-check')
+    await dialog.getByRole('button', { name: /Leave out the file that cannot be added/ }).click()
+    await dialog.getByRole('button', { name: 'Add 1 file' }).click()
+
+    const result = dialog.getByRole('region', { name: 'Parquet files added' })
+    await expect(result).toContainText(/1 file · 4 rows · snapshot \d+/)
+    await expect(result).toContainText('schema.name-mapping.default')
+    await toast(page, /1 file · 4 rows/)
+    await dialog.getByRole('button', { name: 'Done' }).click()
+    await expect(await recordCount(page, IMPORTED)).toHaveText('7')
+    check()
+  })
+
+  test('clean up', async ({ page }) => {
+    await dropTable(page, IMPORTED)
+    importLeft = false
+  })
+
+  test.afterAll(async ({ browser }) => {
+    if (!importLeft) return
+    const page = await browser.newPage()
+    try {
+      await dropTable(page, IMPORTED)
+    } finally {
+      await page.close()
+    }
+  })
+})
+
+const XLSX_TABLE = 'e2e_load_xlsx'
+
+test.describe('load data, Phase 3', () => {
+  let left = false
+
+  test('create a table from the second sheet of an Excel workbook', async ({ page }) => {
+    const check = watchConsole(page)
+    await login(page, 'alice', 'alice-password')
+    await page.goto(`${MARKETING}/new-table?source=file`)
+    await page.getByLabel('File to load').setInputFiles(fixture('orders.xlsx'))
+
+    // .xlsx is detected; Excel options instead of CSV options; the first sheet is a note.
+    await expect(page.getByLabel('Format', { exact: true })).toHaveValue('xlsx')
+    await expect(page.getByLabel('Delimiter')).toHaveCount(0)
+    const sheet = page.getByLabel('Sheet', { exact: true })
+    await expect(sheet).toHaveValue('Notes')
+    await sheet.selectOption('Orders')
+
+    await expect(page.getByLabel('Column name')).toHaveCount(5)
+    await expect(page.getByLabel('Type of order_id', { exact: true })).toHaveValue('long')
+    await expect(page.getByLabel('Type of ordered_at', { exact: true })).toHaveValue('timestamp')
+    await expect(page.getByLabel('Type of shipped', { exact: true })).toHaveValue('boolean')
+    await expect(page.getByRole('table', { name: 'Sample rows of the file' }).getByText('Tromsø')).toBeVisible()
+    await expect(page.getByText(/sampled cells hold Excel errors \(such as #N\/A\)/)).toBeVisible()
+    await page.getByRole('checkbox', { name: /Load error cells/ }).click()
+    await expect(page.getByText(/they load as null/)).toBeVisible()
+
+    await page.getByLabel('Table name').fill(XLSX_TABLE)
+    left = true
+    await shot(page, '47-create-from-xlsx')
+    await page.getByRole('button', { name: 'Create and load' }).click()
+    await expect(page).toHaveURL(new RegExp(`/t/${XLSX_TABLE}\\?tab=preview$`))
+    await toast(page, /3 rows · 1 data file · snapshot \d+/)
+    await expect(await recordCount(page, XLSX_TABLE)).toHaveText('3')
+    check()
+  })
+
+  test('clean up', async ({ page }) => {
+    await dropTable(page, XLSX_TABLE)
+    left = false
+  })
+
+  test.afterAll(async ({ browser }) => {
+    if (!left) return
+    const page = await browser.newPage()
+    try {
+      await dropTable(page, XLSX_TABLE)
     } finally {
       await page.close()
     }

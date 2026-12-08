@@ -334,6 +334,13 @@ type remoteFile struct {
 	ctx         context.Context
 	bucket, key string
 	size        int64
+	// etag, when set, is sent as If-Match on every read, so all reads see
+	// the same version of the object (a source object of an import).
+	etag string
+	// op and action name the operation and the policy action reads need,
+	// for messages (default GetObject and s3tables:GetTableData, the
+	// table's own files).
+	op, action string
 
 	mu       sync.Mutex
 	off      int64
@@ -342,8 +349,15 @@ type remoteFile struct {
 }
 
 func (f *remoteFile) fetch(off, end int64) ([]byte, error) {
-	resp, err := f.o.do(f.ctx, &aistor.ObjectRequest{Method: http.MethodGet, Bucket: f.bucket, Key: f.key,
-		Header: http.Header{"Range": {fmt.Sprintf("bytes=%d-%d", off, end-1)}}}, "GetObject", "s3tables:GetTableData")
+	h := http.Header{"Range": {fmt.Sprintf("bytes=%d-%d", off, end-1)}}
+	if f.etag != "" {
+		h.Set("If-Match", f.etag)
+	}
+	op, action := f.op, f.action
+	if op == "" {
+		op, action = "GetObject", "s3tables:GetTableData"
+	}
+	resp, err := f.o.do(f.ctx, &aistor.ObjectRequest{Method: http.MethodGet, Bucket: f.bucket, Key: f.key, Header: h}, op, action)
 	if err != nil {
 		return nil, err
 	}

@@ -6,7 +6,7 @@ import { Checkbox } from '@/components/ui/switch'
 import { TagInput } from '@/components/ui/tag-input'
 import { cn } from '@/lib/cn'
 import { formatBytes, formatNumber } from '@/lib/format'
-import { acceptFor, formatLabel, formatOfName, type CsvOptions, type LoadCapabilities, type LoadFailure, type LoadFormat, type LoadPlan, type LoadResult, type LoadWarning, type PreviewCell, type RowError } from '@/lib/load'
+import { acceptFor, formatLabel, formatOfName, type CsvOptions, type LoadCapabilities, type LoadFailure, type LoadFormat, type LoadPlan, type LoadResult, type LoadWarning, type PreviewCell, type RowError, type XlsxOptions } from '@/lib/load'
 import type { UploadState } from './useLoad'
 
 const selectCls = 'h-8 rounded-[var(--radius-control)] border border-border-control bg-bg px-2 text-[13px] disabled:opacity-60'
@@ -99,7 +99,7 @@ export function FilePicker({
             <select id={formatId} className={cn(selectCls, 'h-7 text-[12px]')} value={format ?? ''} disabled={disabled} onChange={(e) => onFormat(e.target.value as LoadFormat)}>
               {caps.formats.map((f) => (
                 <option key={f} value={f}>
-                  {f === 'ndjson' ? 'NDJSON (JSON lines)' : formatLabel(f)}
+                  {f === 'ndjson' ? 'NDJSON (JSON lines)' : f === 'xlsx' ? 'Excel (.xlsx)' : formatLabel(f)}
                 </option>
               ))}
             </select>
@@ -117,7 +117,7 @@ export function FilePicker({
 
 /** "a CSV (or .csv.gz), Parquet or NDJSON (.ndjson, .jsonl)" */
 function dropText(formats: string[]): string {
-  const names = formats.map((f) => (f === 'csv' ? 'CSV (or .csv.gz)' : f === 'ndjson' ? 'NDJSON (.ndjson, .jsonl, or gzipped)' : formatLabel(f)))
+  const names = formats.map((f) => (f === 'csv' ? 'CSV (or .csv.gz)' : f === 'ndjson' ? 'NDJSON (.ndjson, .jsonl, or gzipped)' : f === 'xlsx' ? 'Excel (.xlsx)' : formatLabel(f)))
   const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} or ${names[names.length - 1]}` : (names[0] ?? '')
   return `a ${list}`
 }
@@ -205,6 +205,59 @@ export function CsvOptionsPanel({ value, onChange, disabled }: { value: CsvForm;
       </div>
       <p id={`${id}-fmt`} className="text-[11.5px] text-subtle sm:col-span-2 xl:col-span-4">
         Formats use Go layouts, e.g. <span className="font-mono">02/01/2006</span> or <span className="font-mono">2006-01-02 15:04:05</span>. UTF-8 only. Changing an option infers the types again; your names and type changes are kept.
+      </p>
+    </fieldset>
+  )
+}
+
+// ---------------------------------------------------------------- Excel options
+
+/** The user's Excel settings as the form edits them ("" = the first sheet). */
+export interface XlsxForm {
+  sheet: string
+  header: boolean
+  errorsAsNull: boolean
+}
+
+export const DEFAULT_XLSX: XlsxForm = { sheet: '', header: true, errorsAsNull: false }
+
+/** The options sent to the server; defaults are left out. */
+export function toXlsxOptions(f: XlsxForm): XlsxOptions {
+  const o: XlsxOptions = {}
+  if (f.sheet) o.sheet = f.sheet
+  if (!f.header) o.header = false
+  if (f.errorsAsNull) o.errorsAsNull = true
+  return o
+}
+
+/**
+ * Excel settings: the sheet (when the workbook has more than one, from the
+ * preview), the header row, and what error cells become.
+ */
+export function XlsxOptionsPanel({ value, onChange, sheets, disabled }: { value: XlsxForm; onChange: (v: XlsxForm) => void; sheets?: string[] | null; disabled?: boolean }) {
+  const id = useId()
+  const set = <K extends keyof XlsxForm>(k: K, v: XlsxForm[K]) => onChange({ ...value, [k]: v })
+  return (
+    <fieldset className="grid gap-3 sm:grid-cols-2" disabled={disabled}>
+      <legend className="sr-only">Excel options</legend>
+      {sheets && sheets.length > 1 && (
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor={`${id}-s`}>Sheet</Label>
+          <select id={`${id}-s`} className={selectCls} value={value.sheet || sheets[0]} onChange={(e) => set('sheet', e.target.value === sheets[0] ? '' : e.target.value)}>
+            {sheets.map((s) => (
+              <option key={s} value={s}>
+                {s}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+      <div className="flex flex-col justify-end gap-2">
+        <CheckRow id={`${id}-h`} checked={value.header} onChange={(v) => set('header', v)} label="First row with values is a header" />
+        <CheckRow id={`${id}-e`} checked={value.errorsAsNull} onChange={(v) => set('errorsAsNull', v)} label="Load error cells (#N/A, #DIV/0!…) as null" />
+      </div>
+      <p className="text-[11.5px] text-subtle sm:col-span-2">
+        Cells are read as Excel saved them: cells formatted as dates become dates, formulas their last calculated result. Empty rows are skipped; a merged range keeps its value in its first cell.
       </p>
     </fieldset>
   )
