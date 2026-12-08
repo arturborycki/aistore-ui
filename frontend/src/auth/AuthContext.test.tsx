@@ -94,7 +94,7 @@ describe('AuthProvider session end', () => {
     await waitFor(() => expect(href()).toBe(`/login?expired=1&returnTo=${encodeURIComponent('/c/dev/warehouses')}`))
     expect(qc.getQueryData(['warehouses', 'dev'])).toBeUndefined()
     expect(qc.getQueryData(['activity', 'me'])).toBeUndefined()
-    expect(screen.getByText('login page')).toBeInTheDocument()
+    expect(await screen.findByText('login page')).toBeInTheDocument()
   })
 
   it('clears cached data on an explicit sign-out without "session ended"', async () => {
