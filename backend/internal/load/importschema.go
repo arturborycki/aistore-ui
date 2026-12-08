@@ -88,7 +88,7 @@ func checkImportSchema(fs *schema.Schema, kv metadata.KeyValueMetadata, table *i
 	}
 	c.matchFields(nodes, table.Fields(), []iceberg.MappedField(nm), "")
 	if c.badVariant {
-		c.bad("", "The file's writer produced a variant layout the Parquet spec does not allow; Load data can rewrite the file.")
+		c.bad("", "The file's writer produced a variant layout the Parquet spec does not allow. Fix the writer, or try Load data, which reads the values and writes a new file when it can read them.")
 	}
 	if len(c.problems) > 0 {
 		c.v3 = nil

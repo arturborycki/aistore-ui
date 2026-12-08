@@ -183,7 +183,7 @@ describe('ImportParquetDialog', () => {
   it('lists shared problems once and says what to do when no file fits', async () => {
     const problems = [
       { column: 'shape', message: 'has CRS srid:4326 in the file, but the table column is geometry with the default CRS, OGC:CRS84.', blocking: true },
-      { column: '', message: 'The file’s writer produced a variant layout the Parquet spec does not allow; Load data can rewrite the file.', blocking: true },
+      { column: '', message: 'The file’s writer produced a variant layout the Parquet spec does not allow. Fix the writer, or try Load data, which reads the values and writes a new file when it can read them.', blocking: true },
     ]
     server({
       check: (keys) => ({

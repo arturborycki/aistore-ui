@@ -248,7 +248,7 @@ func TestImportVariantLayouts(t *testing.T) {
 		iceberg.NestedField{ID: 2, Name: "doc", Type: iceberg.VariantType{}}, iceberg.NestedField{ID: 3, Name: "doc2", Type: iceberg.VariantType{}})
 	probs, _ := checkNodes(two, nil, id, variantGroup(2, bin("metadata", pqOpt), bin("value", pqReq)),
 		group("doc2", pqOpt, schema.VariantLogicalType{}, 3, bin("metadata", pqReq), bin("value", pqReq), bin("extra", pqOpt)))
-	const hint = ": The file's writer produced a variant layout the Parquet spec does not allow; Load data can rewrite the file."
+	const hint = ": The file's writer produced a variant layout the Parquet spec does not allow. Fix the writer, or try Load data, which reads the values and writes a new file when it can read them."
 	if strings.Count(probs, hint) != 1 || !strings.HasSuffix(probs, hint) || !strings.Contains(probs, "doc.metadata:") || !strings.Contains(probs, "doc2.extra:") {
 		t.Errorf("hint: %s", probs)
 	}
