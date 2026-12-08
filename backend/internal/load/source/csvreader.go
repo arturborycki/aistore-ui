@@ -46,6 +46,8 @@ type csvReader struct {
 	done      bool
 	row       int64
 	sink      errSink
+	skipper
+	mem memory.Allocator
 }
 
 func openCSV(ctx context.Context, opts Options, in Input, target *iceberg.Schema, mapping []ColumnMapping, mem memory.Allocator, lim Limits, batchRows int) (array.RecordReader, error) {
@@ -64,7 +66,8 @@ func openCSV(ctx context.Context, opts Options, in Input, target *iceberg.Schema
 	if err != nil {
 		return nil, err
 	}
-	r := &csvReader{ctx: ctx, schema: outSchema, cfg: cfg, batchRows: batchRows}
+	r := &csvReader{ctx: ctx, schema: outSchema, cfg: cfg, batchRows: batchRows, skipper: newSkipper(opts), mem: mem}
+	r.sink.skip = r.skipper.on
 	r.sc = newCSVScanner(rd, &r.cfg, lim)
 
 	// The first record fixes the width (and the names, with a header).
@@ -150,6 +153,10 @@ func (r *csvReader) convertRecord() int {
 	line := r.sc.recLine
 	if n := r.sc.numFields(); n != r.width {
 		r.sink.add(RowError{Line: line, Row: r.row, Message: fmt.Sprintf("the line has %d fields; expected %d", n, r.width)})
+		// Keep the columns aligned: skip mode drops the row later.
+		for i := range r.plans {
+			r.bld.Field(i).AppendNull()
+		}
 		return 0
 	}
 	size := len(r.sc.data)
@@ -194,9 +201,21 @@ func (r *csvReader) Next() bool {
 	if r.done || r.bld == nil {
 		return false
 	}
-	if err := r.ctx.Err(); err != nil {
-		return r.stop(err)
+	for !r.done {
+		if err := r.ctx.Err(); err != nil {
+			return r.stop(err)
+		}
+		if r.fillBatch() {
+			return true
+		}
 	}
+	return false
+}
+
+// fillBatch reads up to one batch of rows into r.cur. It returns false at
+// the end, on an error (r.done is then set), or when skip mode dropped
+// every row of the batch.
+func (r *csvReader) fillBatch() bool {
 	batchRows := r.batchRows
 	bytes := 0
 	// Rows already in the builder (the first record without a header).
@@ -204,10 +223,16 @@ func (r *csvReader) Next() bool {
 	if len(r.plans) > 0 {
 		rows = r.bld.Field(0).Len()
 	}
+	first := r.row - int64(rows) + 1
 	for rows < batchRows && bytes < maxBatchBytes {
 		ok, err := r.sc.next()
 		if err != nil {
 			if p, isP := isRowProblem(err); isP {
+				// Broken quoting: the reader cannot resynchronise, so this
+				// fails the load in skip mode too.
+				if r.skipper.on {
+					return r.stop(&RowErrors{Errors: []RowError{p.RowError}})
+				}
 				r.sink.add(p.RowError)
 				return r.stop(&RowErrors{Errors: r.sink.errs})
 			}
@@ -232,7 +257,17 @@ func (r *csvReader) Next() bool {
 		r.done = true
 		return false
 	}
-	r.cur = r.bld.NewRecordBatch()
+	rec := r.bld.NewRecordBatch()
+	if r.skipper.on {
+		var err error
+		if rec, err = filterBatch(r.mem, rec, first, &r.sink, &r.skipper); err != nil {
+			return r.stop(err)
+		}
+		if rec == nil {
+			return false
+		}
+	}
+	r.cur = rec
 	return true
 }
 

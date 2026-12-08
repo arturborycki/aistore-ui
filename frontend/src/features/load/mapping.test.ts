@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Schema } from '@/lib/iceberg'
 import { typeText } from '@/lib/schemaModel'
-import { createMapping, initialMapping, mappingView, mergeInferred, schemaFromInferred, toPlanMapping } from './mapping'
+import { addChoicesFor, addColumnProblems, createMapping, initialMapping, mappingView, mergeInferred, schemaFromInferred, toAddColumns, toPlanMapping } from './mapping'
 
 const schema = (fields: [string, string, boolean?][], id = 0): Schema => ({
   type: 'struct',
@@ -136,5 +136,57 @@ describe('append mapping', () => {
     expect(v.rows[1].notes[0].message).toMatch(/long → int/)
     expect(v.rows[1].notes[0].blocking).toBeFalsy()
     expect(v.rows[2].notes).toEqual([]) // date → timestamp is safe
+  })
+})
+
+describe('new columns of an append', () => {
+  const tags = { type: 'list' as const, 'element-id': 1, element: 'string', 'element-required': false }
+  const extras = [
+    { file: 'channel', type: 'string' },
+    { file: 'Discount Pct', type: 'double' },
+    { file: 'tags', type: tags },
+  ]
+  const tableFields = schema([['order_id', 'long'], ['amount', 'double']]).fields
+
+  it('starts unchecked, named after the file column, typed as inferred', () => {
+    const c = addChoicesFor(extras, {})
+    expect(c.channel).toEqual({ add: false, name: 'channel', type: 'string' })
+    expect(c.tags).toEqual({ add: false, name: 'tags', type: null })
+    expect(toAddColumns(extras, c)).toEqual([])
+    expect(addColumnProblems({ extras, choices: c, tableFields, formatVersion: 2 }).size).toBe(0)
+    // Edits are kept, other columns keep their defaults.
+    expect(addChoicesFor(extras, { channel: { add: true, name: 'ch', type: 'string' } }).channel.name).toBe('ch')
+  })
+
+  it('checks the names and types of the checked columns only', () => {
+    const problems = (edits: Parameters<typeof addChoicesFor>[1], fv = 2) => addColumnProblems({ extras, choices: addChoicesFor(extras, edits), tableFields, formatVersion: fv })
+    // Unchecked: the file name with a space is not checked.
+    expect(problems({}).has('Discount Pct')).toBe(false)
+    expect(problems({ 'Discount Pct': { add: true, name: 'Discount Pct', type: 'double' } }).get('Discount Pct')).toMatch(/letters, digits and underscores/)
+    expect(problems({ channel: { add: true, name: '  ', type: 'string' } }).get('channel')).toMatch(/Enter a column name/)
+    expect(problems({ channel: { add: true, name: '1st', type: 'string' } }).get('channel')).toMatch(/not starting with a digit/)
+    // An existing table column, case-insensitively.
+    expect(problems({ channel: { add: true, name: 'AMOUNT', type: 'string' } }).get('channel')).toMatch(/already has a column named AMOUNT/)
+    // Two new columns with the same name.
+    const twice = problems({ channel: { add: true, name: 'extra', type: 'string' }, tags: { add: true, name: 'Extra', type: null } })
+    expect(twice.get('channel')).toMatch(/Two new columns/)
+    expect(twice.get('tags')).toMatch(/Two new columns/)
+    // Types: v3 only types on a v2 table, and unknown.
+    expect(problems({ channel: { add: true, name: 'channel', type: 'timestamp_ns' } }).get('channel')).toMatch(/needs Iceberg format v3/)
+    expect(problems({ channel: { add: true, name: 'channel', type: 'timestamp_ns' } }, 3).has('channel')).toBe(false)
+    expect(problems({ channel: { add: true, name: 'channel', type: 'unknown' } }, 3).get('channel')).toMatch(/Choose a type/)
+    expect(problems({ channel: { add: true, name: 'sales_channel', type: 'string' } }).size).toBe(0)
+  })
+
+  it('sends the checked columns, with nested types as inferred', () => {
+    const c = addChoicesFor(extras, {
+      channel: { add: true, name: ' sales_channel ', type: 'string' },
+      'Discount Pct': { add: false, name: 'discount', type: 'double' },
+      tags: { add: true, name: 'tags', type: null },
+    })
+    expect(toAddColumns(extras, c)).toEqual([
+      { file: 'channel', name: 'sales_channel', type: 'string' },
+      { file: 'tags', name: 'tags', type: tags },
+    ])
   })
 })

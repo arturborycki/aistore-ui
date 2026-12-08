@@ -1,0 +1,5 @@
+order_id,amount,city,ordered_at
+10,4.00,Oslo,2026-11-10T10:00:00Z
+11,not-a-number,Bergen,2026-11-11T11:00:00Z
+12,6.50,Tromsø,2026-11-12T12:00:00Z
+13,7.25,Oslo,not-a-time

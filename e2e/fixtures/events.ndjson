@@ -1,0 +1,3 @@
+{"event_id":1,"kind":"click","at":"2026-11-01T10:00:00Z","user":{"id":7,"country":"NO"},"tags":["a","b"]}
+{"event_id":2,"kind":"view","at":"2026-11-01T10:05:00Z","user":{"id":8,"country":"SE"},"tags":[]}
+{"event_id":3,"kind":"click","at":"2026-11-01T10:07:30Z","user":{"id":7,"country":"NO"},"tags":["c"]}

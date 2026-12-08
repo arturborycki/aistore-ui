@@ -31,7 +31,7 @@ See [`docs/DESIGN.md`](docs/DESIGN.md) for the architecture and threat model, an
   - **Row key:** choose identifier fields while evolving a schema. Only columns Iceberg allows are offered: required primitives other than float/double, not inside lists, maps or optional structs.
   - **Format upgrade** (v2 → v3).
 - **Safe concurrent editing:** every commit carries Iceberg requirements built from the metadata you were looking at. If someone else changed the table meanwhile, AIStor rejects the commit (409); nothing is overwritten, and the UI offers a reload.
-- **Load data from files** (opt-in): create a table from a CSV or Parquet file, or append one, with a preview, column mapping and row-level errors. The file is converted on the server and committed with your own AIStor credentials.
+- **Load data from files** (opt-in): create a table from a CSV, Parquet or NDJSON file (in one commit), append one, or replace a table's contents, with a preview, column mapping, row-level errors or skipped-row reports, and new file columns added to the table. The file is converted on the server and committed with your own AIStor credentials.
 - **Multi-table change sets:** stage edits across tables of one warehouse and apply them in **one atomic transaction** (`transactions/commit`). Staged changes survive a page reload and are dropped when you sign out.
 - **64-bit safety:** snapshot IDs are parsed and sent without precision loss.
 - **Sessions:** each user sees where they are signed in and can revoke any session or all others. Admins can list and revoke everyone's sessions. The UI warns before an idle or absolute timeout. Background polling does not keep an idle tab signed in.
