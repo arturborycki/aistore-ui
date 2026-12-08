@@ -1,13 +1,28 @@
 import { describe, expect, it } from 'vitest'
-import { fieldsWithDefaults, type NestedField, type TableMetadata } from './iceberg'
+import { fieldsWithDefaults, type NestedField, type TableMetadata, type ViewMetadata } from './iceberg'
 import { stringifyJSON } from './json'
 import {
+  ancestorIds,
   assignPartitionFieldIds,
+  branchHead,
+  branchNames,
   createRefChange,
+  fastForwardBlocked,
+  fastForwardChange,
+  isAncestorOf,
+  lineage,
+  moveBranchChange,
   propertiesChange,
   removeRefChange,
+  removeSchemasChange,
   removeSnapshotsChange,
+  removeSpecsChange,
+  revertViewChange,
   rollbackChange,
+  setCurrentSnapshotChange,
+  specUsageBlocked,
+  unusedSchemas,
+  unusedSpecs,
   schemaChange,
   schemaEvolutionBlocked,
   sortChange,
@@ -135,13 +150,227 @@ describe('partitioning and sorting', () => {
   })
 })
 
-describe('refs and snapshots', () => {
-  it('rollback asserts the current main and serialises 64-bit ids as numbers', () => {
-    const ch = rollbackChange(md, id, '1315409071128668664')
-    const json = stringifyJSON(ch)
+/**
+ * History used by the branch tests:
+ *   1 ── 2 ── 3 (main) ── 5 (wap)
+ *         └── 4 (audit)
+ * tag t → 1; snapshot 6's parent 99 was expired.
+ */
+const snap = (sid: string, parent?: string, extra: Record<string, unknown> = {}) => ({ 'snapshot-id': sid, 'parent-snapshot-id': parent, 'timestamp-ms': Number(sid), 'schema-id': 0, 'manifest-list': `s3://w/t/metadata/snap-${sid}.avro`, summary: { operation: 'append' }, ...extra })
+const hist = {
+  ...md,
+  'current-snapshot-id': '3',
+  refs: {
+    main: { 'snapshot-id': '3', type: 'branch', 'min-snapshots-to-keep': 5 },
+    audit: { 'snapshot-id': '4', type: 'branch', 'max-ref-age-ms': 86_400_000 },
+    wap: { 'snapshot-id': '5', type: 'branch' },
+    t: { 'snapshot-id': '1', type: 'tag' },
+  },
+  snapshots: [snap('1'), snap('2', '1'), snap('3', '2'), snap('4', '2'), snap('5', '3'), snap('6', '99')],
+} as unknown as TableMetadata
+
+describe('snapshot ancestry', () => {
+  it('walks parent-snapshot-id, newest first, and stops at an expired parent', () => {
+    expect(ancestorIds(hist, '5')).toEqual(['5', '3', '2', '1'])
+    expect(ancestorIds(hist, '6')).toEqual(['6'])
+    expect(ancestorIds(hist, 'nope')).toEqual([])
+    expect(ancestorIds(hist, null)).toEqual([])
+  })
+  it('terminates on a cycle', () => {
+    const cyc = { ...hist, snapshots: [snap('1', '2'), snap('2', '1')] } as unknown as TableMetadata
+    expect(ancestorIds(cyc, '1')).toEqual(['1', '2'])
+  })
+  it('classifies a snapshot relative to a branch head', () => {
+    expect(isAncestorOf(hist, '1', '3')).toBe(true)
+    expect(isAncestorOf(hist, '3', '3')).toBe(true)
+    expect(isAncestorOf(hist, '4', '3')).toBe(false)
+    expect(['3', '1', '5', '4', '6'].map((s) => lineage(hist, s, '3'))).toEqual(['same', 'ancestor', 'descendant', 'unrelated', 'unrelated'])
+    expect(lineage(hist, '1', null)).toBe('unrelated')
+  })
+  it('finds branch heads and names, main first', () => {
+    expect(branchNames(hist)).toEqual(['main', 'audit', 'wap'])
+    expect(branchHead(hist, 'audit')).toBe('4')
+    expect(branchHead(hist, 't')).toBeNull()
+    // A table without refs still has main at its current snapshot.
+    const legacy = { ...hist, refs: undefined } as unknown as TableMetadata
+    expect(branchNames(legacy)).toEqual(['main'])
+    expect(branchHead(legacy, 'main')).toBe('3')
+    // -1 is how writers record "no current snapshot".
+    const empty = { ...hist, refs: {}, snapshots: [], 'current-snapshot-id': '-1' } as unknown as TableMetadata
+    expect(branchNames(empty)).toEqual([])
+    expect(branchHead(empty, 'main')).toBeNull()
+  })
+})
+
+describe('branch operations', () => {
+  it('rolls main back to an ancestor only, keeping its retention', () => {
+    expect(rollbackChange(hist, id, '1')).toEqual({
+      identifier: id,
+      kind: 'ref:main',
+      summary: 'Roll back main to snapshot 1',
+      requirements: [
+        { type: 'assert-table-uuid', uuid: 'u-1' },
+        { type: 'assert-ref-snapshot-id', ref: 'main', 'snapshot-id': '3' },
+      ],
+      updates: [{ action: 'set-snapshot-ref', 'ref-name': 'main', type: 'branch', 'snapshot-id': '1', 'min-snapshots-to-keep': 5 }],
+    })
+    expect(() => rollbackChange(hist, id, '4')).toThrow(/not an ancestor/)
+    expect(() => rollbackChange(hist, id, '5')).toThrow(/not an ancestor/)
+    expect(() => rollbackChange(hist, id, '3')).toThrow(/not an ancestor/)
+  })
+  it('serialises 64-bit ids as JSON numbers', () => {
+    const big = {
+      ...hist,
+      'current-snapshot-id': '1559874333001450338',
+      refs: { main: { 'snapshot-id': '1559874333001450338', type: 'branch' } },
+      snapshots: [snap('1315409071128668664'), snap('1559874333001450338', '1315409071128668664')],
+    } as unknown as TableMetadata
+    const json = stringifyJSON(rollbackChange(big, id, '1315409071128668664'))
     expect(json).toContain('"snapshot-id":1559874333001450338')
     expect(json).toContain('"snapshot-id":1315409071128668664')
   })
+  it('sets any other snapshot as current, including one that is not an ancestor', () => {
+    const ch = setCurrentSnapshotChange(hist, id, '4')
+    expect(ch.summary).toBe('Set current snapshot of main to 4')
+    expect(ch.requirements[1]).toEqual({ type: 'assert-ref-snapshot-id', ref: 'main', 'snapshot-id': '3' })
+    expect(ch.updates).toEqual([{ action: 'set-snapshot-ref', 'ref-name': 'main', type: 'branch', 'snapshot-id': '4', 'min-snapshots-to-keep': 5 }])
+    expect(() => setCurrentSnapshotChange(hist, id, '3')).toThrow(/already points/)
+    expect(() => setCurrentSnapshotChange(hist, id, '42')).toThrow(/does not exist/)
+  })
+  it('moves any branch, asserting its head; tags and unknown branches are refused', () => {
+    expect(moveBranchChange(hist, id, 'audit', '1')).toEqual({
+      identifier: id,
+      kind: 'ref:audit',
+      summary: 'Move branch audit to snapshot 1',
+      requirements: [
+        { type: 'assert-table-uuid', uuid: 'u-1' },
+        { type: 'assert-ref-snapshot-id', ref: 'audit', 'snapshot-id': '4' },
+      ],
+      updates: [{ action: 'set-snapshot-ref', 'ref-name': 'audit', type: 'branch', 'snapshot-id': '1', 'max-ref-age-ms': 86_400_000 }],
+    })
+    expect(() => moveBranchChange(hist, id, 't', '2')).toThrow(/tag/)
+    expect(() => moveBranchChange(hist, id, 'nope', '2')).toThrow(/unknown branch/)
+  })
+  it('fast-forwards only to a descendant of the branch head', () => {
+    expect(fastForwardBlocked(hist, 'main', 'wap')).toBeNull()
+    expect(fastForwardChange(hist, id, 'main', 'wap')).toEqual({
+      identifier: id,
+      kind: 'ref:main',
+      summary: 'Fast-forward main to wap (5)',
+      requirements: [
+        { type: 'assert-table-uuid', uuid: 'u-1' },
+        { type: 'assert-ref-snapshot-id', ref: 'main', 'snapshot-id': '3' },
+      ],
+      updates: [{ action: 'set-snapshot-ref', 'ref-name': 'main', type: 'branch', 'snapshot-id': '5', 'min-snapshots-to-keep': 5 }],
+    })
+    // audit diverged from main at 2; t and main are behind wap.
+    expect(fastForwardBlocked(hist, 'main', 'audit')).toMatch(/diverged/)
+    expect(fastForwardBlocked(hist, 'wap', 'main')).toMatch(/behind/)
+    expect(fastForwardBlocked(hist, 'audit', 't')).toMatch(/behind/)
+    expect(fastForwardBlocked(hist, 't', 'main')).toMatch(/not a branch/)
+    expect(fastForwardBlocked(hist, 'main', 'nope')).toMatch(/does not exist/)
+    const same = { ...hist, refs: { ...hist.refs, copy: { 'snapshot-id': '3', type: 'tag' } } } as unknown as TableMetadata
+    expect(fastForwardBlocked(same, 'main', 'copy')).toMatch(/already points/)
+    expect(() => fastForwardChange(hist, id, 'main', 'audit')).toThrow(/Cannot fast-forward main to audit/)
+    // A tag ahead of the branch is a valid target too.
+    const tagged = { ...hist, refs: { ...hist.refs, rc: { 'snapshot-id': '5', type: 'tag' } } } as unknown as TableMetadata
+    expect(fastForwardChange(tagged, id, 'main', 'rc').updates[0]).toMatchObject({ 'snapshot-id': '5' })
+  })
+})
+
+describe('metadata hygiene', () => {
+  const schema = (sid: number) => ({ type: 'struct', 'schema-id': sid, fields: [{ id: 1, name: 'id', type: 'long', required: true }] })
+  const evolved = {
+    ...hist,
+    'current-schema-id': 3,
+    schemas: [schema(0), schema(1), schema(2), schema(3)],
+    snapshots: hist.snapshots!.map((s, i) => ({ ...s, 'schema-id': i < 2 ? 1 : 3 })),
+    'default-spec-id': 2,
+    'partition-specs': [
+      { 'spec-id': 0, fields: [] },
+      { 'spec-id': 1, fields: [{ name: 'ts_day', transform: 'day', 'source-id': 2, 'field-id': 1000 }] },
+      { 'spec-id': 2, fields: [{ name: 'id_bucket', transform: 'bucket[8]', 'source-id': 1, 'field-id': 1001 }] },
+    ],
+  } as unknown as TableMetadata
+  const branchReqs = [
+    { type: 'assert-ref-snapshot-id', ref: 'main', 'snapshot-id': '3' },
+    { type: 'assert-ref-snapshot-id', ref: 'audit', 'snapshot-id': '4' },
+    { type: 'assert-ref-snapshot-id', ref: 'wap', 'snapshot-id': '5' },
+  ]
+  it('finds schemas that are neither current nor the schema of a snapshot', () => {
+    expect(unusedSchemas(evolved)).toEqual({ ids: [0, 2] })
+    const noSnaps = { ...evolved, snapshots: [], refs: {}, 'current-snapshot-id': null } as unknown as TableMetadata
+    expect(unusedSchemas(noSnaps).ids).toEqual([0, 1, 2])
+  })
+  it('offers no schema when a snapshot does not record its schema', () => {
+    const v1 = { ...evolved, snapshots: [...evolved.snapshots!, { ...snap('7', '5'), 'schema-id': undefined }] } as unknown as TableMetadata
+    const r = unusedSchemas(v1)
+    expect(r.ids).toEqual([])
+    expect(r.blocked).toMatch(/1 snapshot does not record/)
+  })
+  it('removes schemas asserting the current schema and every branch head', () => {
+    expect(removeSchemasChange(evolved, id, [2, 0])).toEqual({
+      identifier: id,
+      kind: 'schema',
+      summary: 'Remove unused schemas 0, 2',
+      requirements: [{ type: 'assert-table-uuid', uuid: 'u-1' }, { type: 'assert-current-schema-id', 'current-schema-id': 3 }, ...branchReqs],
+      updates: [{ action: 'remove-schemas', 'schema-ids': [0, 2] }],
+    })
+    expect(() => removeSchemasChange(evolved, id, [3])).toThrow(/current, used by a snapshot/)
+    expect(() => removeSchemasChange(evolved, id, [1])).toThrow(/Schema 1/)
+    expect(() => removeSchemasChange(evolved, id, [])).toThrow()
+    // A schema removal cannot be staged next to a schema evolution built from the same metadata.
+    const staged = stageChange([], removeSchemasChange(evolved, id, [0]))
+    expect(() => stageChange(staged, schemaChange(md, id, md.schemas[0].fields, 3, 'x'))).toThrow(/already staged/)
+  })
+  it('finds partition specs that are neither default nor used by a manifest', () => {
+    expect(unusedSpecs(evolved, [1])).toEqual([0])
+    expect(unusedSpecs(evolved, [])).toEqual([0, 1])
+    expect(unusedSpecs(evolved, [0, 1, 2])).toEqual([])
+  })
+  it('removes specs asserting the default spec and every branch head', () => {
+    expect(removeSpecsChange(evolved, id, [0], [1])).toEqual({
+      identifier: id,
+      kind: 'spec',
+      summary: 'Remove unused partition spec 0',
+      requirements: [{ type: 'assert-table-uuid', uuid: 'u-1' }, { type: 'assert-default-spec-id', 'default-spec-id': 2 }, ...branchReqs],
+      updates: [{ action: 'remove-partition-specs', 'spec-ids': [0] }],
+    })
+    expect(() => removeSpecsChange(evolved, id, [1], [1])).toThrow(/used by a manifest/)
+    expect(() => removeSpecsChange(evolved, id, [2], [])).toThrow(/default/)
+  })
+  it('checks spec usage only when every snapshot has a manifest list, and not for huge histories', () => {
+    expect(specUsageBlocked(evolved, 10)).toBeNull()
+    expect(specUsageBlocked(evolved, 5)).toMatch(/all 6 snapshots \(at most 5 here\)/)
+    const v1 = { ...evolved, snapshots: [{ ...snap('1'), 'manifest-list': undefined }] } as unknown as TableMetadata
+    expect(specUsageBlocked(v1, 10)).toMatch(/no manifest list/)
+  })
+})
+
+describe('views', () => {
+  const view = {
+    'view-uuid': 'v-1',
+    'format-version': 1,
+    location: 's3://w/v',
+    'current-version-id': 2,
+    versions: [
+      { 'version-id': 1, 'timestamp-ms': 1, 'schema-id': 0, representations: [] },
+      { 'version-id': 2, 'timestamp-ms': 2, 'schema-id': 0, representations: [] },
+    ],
+    schemas: [],
+  } as unknown as ViewMetadata
+  it('reverts to an existing version with set-current-view-version, guarded by the view UUID', () => {
+    expect(revertViewChange(view, 1)).toEqual({
+      summary: 'Make version 1 current',
+      requirements: [{ type: 'assert-view-uuid', uuid: 'v-1' }],
+      updates: [{ action: 'set-current-view-version', 'view-version-id': 1 }],
+    })
+    expect(() => revertViewChange(view, 2)).toThrow(/already current/)
+    expect(() => revertViewChange(view, 3)).toThrow(/does not exist/)
+  })
+})
+
+describe('refs and snapshots', () => {
   it('creating a ref asserts it does not exist', () => {
     expect(createRefChange(md, id, 'audit', 'branch', '99', { 'min-snapshots-to-keep': 3 }).requirements[1]).toEqual({ type: 'assert-ref-snapshot-id', ref: 'audit', 'snapshot-id': null })
   })

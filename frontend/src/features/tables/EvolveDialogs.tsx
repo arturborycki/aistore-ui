@@ -9,14 +9,22 @@ import { Field, Input, Label } from '@/components/ui/input'
 import { InlineError } from '@/components/ui/states'
 import { cn } from '@/lib/cn'
 import {
+  ancestorIds,
   assignPartitionFieldIds,
+  branchHead,
+  branchNames,
   createRefChange,
+  fastForwardBlocked,
+  fastForwardChange,
+  lineage,
+  moveBranchChange,
   POSITION_DELETES_IN_V3,
   preflightSummary,
   REF_NAME_RE,
   removeRefChange,
   removeSnapshotsChange,
   rollbackChange,
+  setCurrentSnapshotChange,
   schemaChange,
   schemaEvolutionBlocked,
   sortChange,
@@ -25,6 +33,7 @@ import {
   upgradeFormatChange,
   upgradePreflight,
   V3_COMPATIBILITY_NOTE,
+  type Lineage,
   type RefRetention,
   type SpecFieldDraft,
   type TableChange,
@@ -37,6 +46,7 @@ import {
   summaryNumber,
   typeLabel,
   type FieldChange,
+  type Snapshot,
   type SortField,
   type TableIdentifier,
   type TableMetadata,
@@ -320,53 +330,238 @@ export function EvolveSortDialog({ md, id, commit, open, onOpenChange }: Base) {
 
 // ---------------------------------------------------------------- snapshots & refs
 
+/** One sentence on what moving `branch` to a snapshot with this lineage does to it. */
+function moveEffect(branch: string, rel: Lineage, behind: number): string {
+  switch (rel) {
+    case 'ancestor':
+      return `Rolls ${branch} back: the snapshot is an ancestor of its head. ${behind === 1 ? 'The newer snapshot leaves' : `The ${behind} newer snapshots leave`} ${branch} but ${behind === 1 ? 'stays' : 'stay'} in the history until expired.`
+    case 'descendant':
+      return `Moves ${branch} forward along its own history (a fast-forward): the snapshot descends from its head.`
+    case 'same':
+      return `${branch} already points at this snapshot.`
+    default:
+      return `The snapshot is not on ${branch}'s line of history: ${branch} switches to another line, and its snapshots that are not ancestors of this one are no longer on ${branch}.`
+  }
+}
+
+/**
+ * Points main at another snapshot: a rollback when it is an ancestor of the
+ * current snapshot (Iceberg's rollbackTo), otherwise "set as current"
+ * (Iceberg's setCurrentSnapshot), with a warning that it is not an ancestor.
+ */
 export function RollbackDialog({ md, id, commit, open, onOpenChange, snapshotId }: Base & { snapshotId: Int64 | null }) {
-  const target = md.snapshots?.find((s) => s['snapshot-id'] === snapshotId)
-  const current = md.snapshots?.find((s) => s['snapshot-id'] === md['current-snapshot-id'])
+  const target = md.snapshots?.find((s) => String(s['snapshot-id']) === String(snapshotId))
+  const head = branchHead(md, 'main')
+  const current = md.snapshots?.find((s) => String(s['snapshot-id']) === String(head))
   useEffect(() => {
     if (open) commit.reset()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
   if (!target) return null
-  const rows = [
-    ['Committed', formatDateTime(current?.['timestamp-ms']), formatDateTime(target['timestamp-ms'])],
-    ['Records', formatNumber(summaryNumber(current, 'total-records')), formatNumber(summaryNumber(target, 'total-records'))],
-    ['Data files', formatNumber(summaryNumber(current, 'total-data-files')), formatNumber(summaryNumber(target, 'total-data-files'))],
-  ]
+  const rel = lineage(md, target['snapshot-id'], head)
+  const rollback = rel === 'ancestor'
+  const behind = ancestorIds(md, head).indexOf(String(target['snapshot-id']))
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent title="Roll back table" description="Points the main branch at an earlier snapshot. Later snapshots stay available until they expire." wide>
+      <DialogContent
+        title={rollback ? 'Roll back to snapshot' : 'Set current snapshot'}
+        description={
+          rollback
+            ? 'Points main at an ancestor of its current snapshot (an Iceberg rollback). Newer snapshots stay in the history until they expire.'
+            : 'Points main at a snapshot that is not an ancestor of its current snapshot.'
+        }
+        wide
+      >
         <DialogBody>
-          <table className="w-full text-[12.5px]">
-            <thead>
-              <tr className="text-left text-[11.5px] text-subtle">
-                <th className="pb-1 font-medium" />
-                <th className="pb-1 font-medium">Current main</th>
-                <th className="pb-1 font-medium">After rollback</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td className="py-1 text-muted">Snapshot</td>
-                <td className="py-1 font-mono text-[12px]">{String(md['current-snapshot-id'])}</td>
-                <td className="py-1 font-mono text-[12px] font-semibold">{String(target['snapshot-id'])}</td>
-              </tr>
-              {rows.map(([l, a, b]) => (
-                <tr key={l}>
-                  <td className="py-1 text-muted">{l}</td>
-                  <td className="py-1 tabular">{a}</td>
-                  <td className="py-1 font-semibold tabular">{b}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <SnapshotCompare from={current} to={target} fromLabel="Current main" toLabel={rollback ? 'After rollback' : 'After the change'} />
+          {!rollback && (
+            <div role="note" className="flex items-start gap-2 rounded-[var(--radius-card)] border border-warning/40 bg-warning-subtle px-3 py-2.5 text-[12.5px] text-warning">
+              <TriangleAlert className="mt-0.5 size-4 shrink-0" />
+              <div>
+                <p className="mb-0.5 font-medium">Not an ancestor of the current snapshot, so this is not a rollback</p>
+                <p>{moveEffect('main', rel, behind)}</p>
+              </div>
+            </div>
+          )}
+          {rollback && <p className="text-[12.5px] text-muted">{moveEffect('main', rel, behind)}</p>}
           <p className="flex items-start gap-2 rounded-[var(--radius-control)] bg-warning-subtle px-3 py-2 text-[12.5px] text-warning">
             <History className="mt-0.5 size-4 shrink-0" />
-            Readers see the older data immediately. If writers committed after you opened this page, the rollback is rejected rather than discarding their work.
+            Readers see that snapshot's data immediately. If writers committed to main after you opened this page, the change is rejected rather than discarding their work.
           </p>
         </DialogBody>
         <DialogFooter className="block">
-          <CommitBar commit={commit} build={() => rollbackChange(md, id, target['snapshot-id'])} onDone={() => onOpenChange(false)} onCancel={() => onOpenChange(false)} applyLabel="Roll back main" />
+          <CommitBar
+            commit={commit}
+            build={() => (rollback ? rollbackChange(md, id, target['snapshot-id']) : setCurrentSnapshotChange(md, id, target['snapshot-id']))}
+            onDone={() => onOpenChange(false)}
+            onCancel={() => onOpenChange(false)}
+            applyLabel={rollback ? 'Roll back main' : 'Set as current'}
+          />
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+/** Side-by-side numbers of two snapshots (before and after a reference moves). */
+function SnapshotCompare({ from, to, fromLabel, toLabel }: { from?: Snapshot; to: Snapshot; fromLabel: string; toLabel: string }) {
+  const rows = [
+    ['Snapshot', from ? String(from['snapshot-id']) : '—', String(to['snapshot-id']), true],
+    ['Committed', formatDateTime(from?.['timestamp-ms']), formatDateTime(to['timestamp-ms']), false],
+    ['Records', formatNumber(summaryNumber(from, 'total-records')), formatNumber(summaryNumber(to, 'total-records')), false],
+    ['Data files', formatNumber(summaryNumber(from, 'total-data-files')), formatNumber(summaryNumber(to, 'total-data-files')), false],
+  ] as const
+  return (
+    <table className="w-full text-[12.5px]">
+      <thead>
+        <tr className="text-left text-[11.5px] text-subtle">
+          <th className="pb-1 font-medium">
+            <span className="sr-only">Property</span>
+          </th>
+          <th className="pb-1 font-medium">{fromLabel}</th>
+          <th className="pb-1 font-medium">{toLabel}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map(([l, a, b, mono]) => (
+          <tr key={l}>
+            <td className="py-1 text-muted">{l}</td>
+            <td className={cn('py-1 tabular', mono && 'font-mono text-[12px]')}>{a}</td>
+            <td className={cn('py-1 font-semibold tabular', mono && 'font-mono text-[12px]')}>{b}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  )
+}
+
+/** Points a chosen branch at a snapshot; says whether that rolls it back, moves it forward or switches its line of history. */
+export function MoveBranchDialog({ md, id, commit, open, onOpenChange, snapshotId }: Base & { snapshotId: Int64 | null }) {
+  const target = md.snapshots?.find((s) => String(s['snapshot-id']) === String(snapshotId))
+  const choices = branchNames(md).filter((b) => String(branchHead(md, b)) !== String(snapshotId))
+  const [branch, setBranch] = useState('')
+  useEffect(() => {
+    if (!open) return
+    commit.reset()
+    setBranch(choices.find((b) => b !== 'main') ?? choices[0] ?? '')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, snapshotId])
+  if (!target) return null
+  const head = branch ? branchHead(md, branch) : null
+  const rel = branch ? lineage(md, target['snapshot-id'], head) : 'same'
+  const behind = ancestorIds(md, head).indexOf(String(target['snapshot-id']))
+  const from = md.snapshots?.find((s) => String(s['snapshot-id']) === String(head))
+  const build = () => {
+    if (!branch) return null
+    if (branch === 'main') return rel === 'ancestor' ? rollbackChange(md, id, target['snapshot-id']) : setCurrentSnapshotChange(md, id, target['snapshot-id'])
+    return moveBranchChange(md, id, branch, target['snapshot-id'])
+  }
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent title="Move a branch" description={<>To snapshot <span className="font-mono">{String(target['snapshot-id'])}</span></>} wide>
+        <DialogBody>
+          <fieldset className="flex flex-col gap-1.5">
+            <legend className="mb-1.5 text-[12.5px] font-medium">Branch</legend>
+            {choices.map((b) => (
+              <label key={b} className={cn('flex cursor-pointer items-center gap-2 rounded-[var(--radius-control)] border px-3 py-2 text-[12.5px]', branch === b ? 'border-accent bg-accent-subtle/40' : 'border-border')}>
+                <input type="radio" name="move-branch" checked={branch === b} onChange={() => setBranch(b)} className="accent-[var(--accent)]" />
+                <GitBranch className="size-3.5 text-muted" />
+                <span className="font-mono">{b}</span>
+                <span className="ml-auto font-mono text-[11.5px] text-subtle">at {String(branchHead(md, b))}</span>
+              </label>
+            ))}
+          </fieldset>
+          {branch && (
+            <>
+              <SnapshotCompare from={from} to={target} fromLabel={`Current ${branch}`} toLabel="After the move" />
+              {rel === 'unrelated' ? (
+                <div role="note" className="flex items-start gap-2 rounded-[var(--radius-card)] border border-warning/40 bg-warning-subtle px-3 py-2.5 text-[12.5px] text-warning">
+                  <TriangleAlert className="mt-0.5 size-4 shrink-0" />
+                  <p>{moveEffect(branch, rel, behind)}</p>
+                </div>
+              ) : (
+                <p className="text-[12.5px] text-muted">{moveEffect(branch, rel, behind)}</p>
+              )}
+              <p className="text-[12px] text-muted">If someone commits to {branch} after you opened this page, the move is rejected rather than discarding their work.</p>
+            </>
+          )}
+        </DialogBody>
+        <DialogFooter className="block">
+          <CommitBar commit={commit} disabled={!branch} build={build} onDone={() => onOpenChange(false)} onCancel={() => onOpenChange(false)} applyLabel={branch ? `Move ${branch}` : 'Move'} />
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+/** Fast-forwards a branch to another reference; only references that descend from the branch head can be chosen. */
+export function FastForwardDialog({ md, id, commit, open, onOpenChange, branch }: Base & { branch: string | null }) {
+  const others = Object.entries(md.refs ?? {})
+    .filter(([n]) => n !== branch)
+    .sort(([a], [b]) => (a === 'main' ? -1 : b === 'main' ? 1 : a.localeCompare(b)))
+  const [target, setTarget] = useState('')
+  useEffect(() => {
+    if (!open || !branch) return
+    commit.reset()
+    setTarget(others.find(([n]) => !fastForwardBlocked(md, branch, n))?.[0] ?? '')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, branch])
+  if (!branch || !md.refs?.[branch]) return null
+  const possible = others.filter(([n]) => !fastForwardBlocked(md, branch, n)).length
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        title={`Fast-forward ${branch}`}
+        description={`Moves ${branch} to the snapshot of another branch or tag that descends from its head, so no commit of ${branch} is left behind.`}
+        wide
+      >
+        <DialogBody>
+          <fieldset className="flex flex-col gap-1.5">
+            <legend className="mb-1.5 text-[12.5px] font-medium">Fast-forward to</legend>
+            {others.map(([n, r]) => {
+              const why = fastForwardBlocked(md, branch, n)
+              const hint = `ff-why-${n}`
+              return (
+                <label
+                  key={n}
+                  className={cn(
+                    'flex items-start gap-2 rounded-[var(--radius-control)] border px-3 py-2 text-[12.5px]',
+                    why ? 'cursor-not-allowed border-border bg-bg-subtle' : 'cursor-pointer',
+                    !why && target === n ? 'border-accent bg-accent-subtle/40' : !why && 'border-border',
+                  )}
+                >
+                  <input type="radio" name="ff-target" disabled={!!why} checked={target === n} onChange={() => setTarget(n)} aria-describedby={why ? hint : undefined} className="mt-0.5 accent-[var(--accent)]" />
+                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <span className="flex items-center gap-1.5">
+                      {r.type === 'tag' ? <Tag className="size-3.5 text-muted" /> : <GitBranch className="size-3.5 text-muted" />}
+                      <span className="font-mono">{n}</span>
+                      <span className="ml-auto font-mono text-[11.5px] text-subtle">{String(r['snapshot-id'])}</span>
+                    </span>
+                    {why && (
+                      <span id={hint} className="text-muted">
+                        Not possible: {why}.
+                      </span>
+                    )}
+                  </span>
+                </label>
+              )
+            })}
+          </fieldset>
+          {possible === 0 && (
+            <p role="status" className="text-[12.5px] text-muted">
+              No branch or tag is ahead of {branch} on its line of history. To point {branch} at another snapshot anyway, use “Move a branch here” on that snapshot in the history.
+            </p>
+          )}
+        </DialogBody>
+        <DialogFooter className="block">
+          <CommitBar
+            commit={commit}
+            disabled={!target}
+            build={() => (target ? fastForwardChange(md, id, branch, target) : null)}
+            onDone={() => onOpenChange(false)}
+            onCancel={() => onOpenChange(false)}
+            applyLabel={target ? `Fast-forward to ${target}` : 'Fast-forward'}
+          />
         </DialogFooter>
       </DialogContent>
     </Dialog>

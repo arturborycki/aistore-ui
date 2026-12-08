@@ -411,6 +411,30 @@ func applyTableUpdates(md map[string]any, updates []any) error {
 			}
 			md["snapshots"] = drop(arr(md["snapshots"]))
 			md["snapshot-log"] = drop(arr(md["snapshot-log"]))
+		case "remove-schemas":
+			// As the Java TableMetadata.Builder: the current schema cannot
+			// be removed; ids that do not exist are ignored.
+			ids := arr(up["schema-ids"])
+			if ids == nil {
+				return bad("schema-ids is required")
+			}
+			for _, id := range ids {
+				if numEq(id, md["current-schema-id"]) {
+					return bad("Cannot remove current schema: %v", id)
+				}
+			}
+			md["schemas"] = withoutIDs(arr(md["schemas"]), "schema-id", ids)
+		case "remove-partition-specs":
+			ids := arr(up["spec-ids"])
+			if ids == nil {
+				return bad("spec-ids is required")
+			}
+			for _, id := range ids {
+				if numEq(id, md["default-spec-id"]) {
+					return bad("Cannot remove the default partition spec")
+				}
+			}
+			md["partition-specs"] = withoutIDs(arr(md["partition-specs"]), "spec-id", ids)
 		case "set-properties":
 			props := obj(md["properties"])
 			if props == nil {
@@ -433,6 +457,23 @@ func applyTableUpdates(md map[string]any, updates []any) error {
 }
 
 func mustNum(v any) int64 { n, _ := num(v); return n }
+
+// withoutIDs returns items whose key is not one of ids.
+func withoutIDs(items []any, key string, ids []any) []any {
+	out := []any{}
+	for _, it := range items {
+		keep := true
+		for _, id := range ids {
+			if numEq(obj(it)[key], id) {
+				keep = false
+			}
+		}
+		if keep {
+			out = append(out, it)
+		}
+	}
+	return out
+}
 
 func hasID(items []any, key string, id int64) bool {
 	for _, it := range items {
