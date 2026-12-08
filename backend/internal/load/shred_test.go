@@ -2,6 +2,7 @@ package load
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -223,12 +224,26 @@ func TestLoadShredVariants(t *testing.T) {
 	data := []byte(shredRows(0))
 
 	plan := Plan{Format: source.NDJSON, Mapping: shredMapping(), LoadID: uuid.NewString()}
-	if r := e.load("alice", "plain", plan, data); r.status != 200 || r.result.Rows != 1218 || r.result.DataFiles != 5 {
+	if r := e.load("alice", "plain", plan, data); r.status != 200 || r.result.Rows != 1218 || r.result.DataFiles != 5 || r.result.Variants != nil {
 		t.Fatalf("plain load: %s", r)
 	}
 	plan = Plan{Format: source.NDJSON, Mapping: shredMapping(), LoadID: uuid.NewString(), ShredVariants: true}
-	if r := e.load("alice", "shred", plan, data); r.status != 200 || r.result.Rows != 1218 || r.result.DataFiles != 5 {
+	r := e.load("alice", "shred", plan, data)
+	if r.status != 200 || r.result.Rows != 1218 || r.result.DataFiles != 5 {
 		t.Fatalf("shredded load: %s", r)
+	}
+	// The result says what each file holds: four of the five files shred
+	// doc (not c's), with eleven fields in all, each in one file; the first
+	// ten by name are listed.
+	if got, _ := json.Marshal(r.result.Variants); string(got) != `[{"column":"doc","files":5,"totalFiles":5,"shreddedFiles":4,"fields":["city","list","long","name","objs","ok","score","user","v","w"],"moreFields":1}]` {
+		t.Errorf("variants: %s", got)
+	}
+	for name, want := range map[string]any{"plain": nil, "shred": "true"} {
+		snaps := e.snapshots(name)
+		summary := snaps[len(snaps)-1].(map[string]any)["summary"].(map[string]any)
+		if summary[SummaryShredVariants] != want {
+			t.Errorf("%s summary: %v", name, summary)
+		}
 	}
 	if p, _ := e.metadata("shred")["properties"].(map[string]any); p["write.parquet.shred-variants"] != nil || p["write.parquet.variant-inference-buffer-size"] != nil {
 		t.Errorf("shredding properties committed: %v", p)

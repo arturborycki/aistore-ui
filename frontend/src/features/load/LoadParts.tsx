@@ -6,7 +6,7 @@ import { Checkbox } from '@/components/ui/switch'
 import { TagInput } from '@/components/ui/tag-input'
 import { cn } from '@/lib/cn'
 import { formatBytes, formatNumber } from '@/lib/format'
-import { acceptFor, formatLabel, formatOfName, GEO_ENCODINGS, type CsvOptions, type GeoEncoding, type LoadCapabilities, type LoadFailure, type LoadFormat, type LoadPlan, type LoadResult, type LoadWarning, type PreviewCell, type RowError, type XlsxOptions } from '@/lib/load'
+import { acceptFor, formatLabel, formatOfName, GEO_ENCODINGS, messageWithoutColumn, shreddingText, type CsvOptions, type GeoEncoding, type LoadCapabilities, type LoadFailure, type LoadFormat, type LoadPlan, type LoadResult, type LoadWarning, type PreviewCell, type RowError, type XlsxOptions } from '@/lib/load'
 import type { UploadState } from './useLoad'
 
 const selectCls = 'h-8 rounded-[var(--radius-control)] border border-border-control bg-bg px-2 text-[13px] disabled:opacity-60'
@@ -344,15 +344,32 @@ export function SkipBadRowsOption({ value, onChange, disabled }: { value: SkipFo
 export function ShredVariantsOption({ value, onChange, disabled }: { value: boolean; onChange: (v: boolean) => void; disabled?: boolean }) {
   const id = useId()
   return (
-    <div className="flex flex-col gap-1">
+    <div className="flex flex-col gap-1.5">
       <div className="flex items-center gap-2 text-[12.5px]">
-        <Checkbox id={`${id}-c`} checked={value} disabled={disabled} onCheckedChange={onChange} aria-describedby={`${id}-h`} />
-        <label htmlFor={`${id}-c`}>Shred variant columns</label>
+        <Checkbox id={`${id}-c`} checked={value} disabled={disabled} onCheckedChange={onChange} aria-describedby={`${id}-h ${id}-r`} />
+        <label htmlFor={`${id}-c`}>
+          Shred variant columns <span className="text-muted">(store common fields as typed columns)</span>
+        </label>
       </div>
       <p id={`${id}-h`} className="text-[11.5px] text-subtle">
-        Object fields found in at least 10% of the sampled values, always with one type, are also stored as typed Parquet columns, so engines can skip data by them. Each data file gets its own layout from its first
-        1,000 rows. Values read back the same; check that your query engines read shredded variants before turning this on.
+        Stores common fields of the values (such as <span className="font-mono">attributes.population</span>) as typed Parquet columns too, so engines can filter on them without decoding every value. Worth it for
+        large loads that you query by those fields. Applies to this load only; the table&apos;s <span className="font-mono">write.parquet.shred-variants</span> property is not used or changed.
       </p>
+      <p id={`${id}-r`} className={cn('flex items-start gap-1.5 text-[11.5px]', value ? 'rounded-[var(--radius-control)] bg-warning-subtle px-2 py-1.5 text-warning' : 'text-subtle')}>
+        {value && <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />}
+        <span>
+          Not every reader can read shredded files: AIStor&apos;s own preview and older engine versions may fail or show wrong values. Check the engines that read this table first. Leave it off if unsure; unshredded
+          files work with every v3 reader.
+        </span>
+      </p>
+      <details className="text-[11.5px] text-subtle">
+        <summary className="cursor-pointer select-none">How fields are chosen</summary>
+        <p className="mt-1">
+          Each data file is looked at on its own, from its first 1,000 rows. An object field found in at least 10% of those values, always with one type, gets a typed column; nested objects and arrays are handled
+          the same way, up to 300 fields per object. A file whose values mix kinds (such as objects and arrays) is not shredded, and values that do not fit stay in the variant&apos;s own column, so every value reads
+          back the same. After the load, the result lists the fields stored as typed columns.
+        </p>
+      </details>
     </div>
   )
 }
@@ -408,12 +425,12 @@ export function WarningList({ items, label }: { items: LoadWarning[] | null | un
       <h3 className="text-[11px] font-medium uppercase tracking-wide text-subtle">{label}</h3>
       <ul className="flex flex-col gap-1 text-[12.5px]" aria-label={label}>
         {items.map((w, i) => (
-          <li key={i} className={cn('flex items-start gap-2', w.blocking ? 'text-danger' : 'text-warning')}>
-            <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+          <li key={i} className={cn('flex items-start gap-2', w.blocking ? 'text-danger' : w.hint ? 'text-muted' : 'text-warning')}>
+            {w.hint ? <CircleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden /> : <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />}
             <span className="min-w-0 break-words">
               {w.blocking && <span className="sr-only">Blocking: </span>}
               {w.column && <span className="font-mono">{w.column}: </span>}
-              {w.message}
+              {messageWithoutColumn(w)}
             </span>
           </li>
         ))}
@@ -557,17 +574,19 @@ export function resultSummary(r: LoadResult): string {
   if (r.replaced) parts.push(`${count(r.removedRows ?? 0, 'row')} removed`)
   if (r.skippedRows) parts.push(`${count(r.skippedRows, 'row')} skipped`)
   if (r.addedColumns?.length) parts.push(`${r.addedColumns.length === 1 ? 'column' : 'columns'} ${r.addedColumns.join(', ')} added`)
+  for (const v of r.variants ?? []) parts.push(`${v.column} ${v.shreddedFiles === 0 ? 'not shredded' : v.shreddedFiles < v.files ? 'partly shredded' : 'shredded'}`)
   return parts.join(' · ')
 }
 
-/** Whether a result has more to show than its toast: skipped rows, a replace, added columns. */
+/** Whether a result has more to show than its toast: skipped rows, a replace, added columns, shredding. */
 export function resultHasReport(r: LoadResult): boolean {
-  return !!r.skippedRows || !!r.replaced || !!r.addedColumns?.length
+  return !!r.skippedRows || !!r.replaced || !!r.addedColumns?.length || !!r.variants?.length
 }
 
 /**
  * A successful load and what the Phase 2 options did: the rows a replace
- * removed, the columns added, and the rows skipped with a sample of why.
+ * removed, the columns added, how variant columns were shredded, and the
+ * rows skipped with a sample of why.
  */
 export function LoadResultPanel({ result, title, actions }: { result: LoadResult; title: string; actions?: ReactNode }) {
   const skipped = result.skippedRows ?? 0
@@ -601,6 +620,11 @@ export function LoadResultPanel({ result, title, actions }: { result: LoadResult
             to the table.
           </li>
         )}
+        {(result.variants ?? []).map((v) => (
+          <li key={v.column} className={cn(v.shreddedFiles === 0 && 'text-warning')}>
+            Shredding of <span className="font-mono">{v.column}</span>: {shreddingText(v)}
+          </li>
+        ))}
         {skipped > 0 && (
           <li className="font-medium text-warning">
             {count(skipped, 'row')} skipped

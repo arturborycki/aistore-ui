@@ -14,7 +14,7 @@ import { UnsavedChangesDialog, useUnsavedChanges } from '@/components/ui/unsaved
 import { cn } from '@/lib/cn'
 import { formatNumber } from '@/lib/format'
 import { typeLabel } from '@/lib/iceberg'
-import { canLoad, describeLoadError, formatOfName, hasFeature, loadsVariant, loadTypeProblem, newLoadId, unloadableKinds, v3LoadKind, type ExtraColumn, type LoadFormat, type LoadPlan, type LoadResult } from '@/lib/load'
+import { canLoad, describeLoadError, formatOfName, hasFeature, loadsVariant, loadTypeProblem, messageWithoutColumn, newLoadId, withoutV3Sources, unloadableKinds, v3LoadKind, type ExtraColumn, type LoadFormat, type LoadPlan, type LoadResult } from '@/lib/load'
 import { namespaceLabel, type Namespace } from '@/lib/namespace'
 import { qk } from '@/lib/queryKeys'
 import { invalidateCluster } from '@/features/warehouses/WarehouseDialogs'
@@ -296,12 +296,13 @@ export function LoadDataDialog({
                     {columns.length} file column{columns.length === 1 ? '' : 's'}
                     {data.rowCount >= 0 && <> · {formatNumber(data.rowCount)} rows</>}
                   </p>
-                  <WarningList items={data.warnings} label="Warnings" />
+                  <WarningList items={withoutV3Sources(data.warnings, view ? view.rows.filter((r) => r.file && v3LoadKind(r.type)).map((r) => r.file) : [])} label="Warnings" />
                   {view && tableSchema && (
                     <MappingTable
                       view={view}
                       columns={columns}
                       format={format}
+                      shredHint={canShred && formatVersion >= 3}
                       fileTypes={new Map((data.schema?.fields ?? []).map((f) => [f.name, typeLabel(f.type)]))}
                       encodings={encodings}
                       onChange={(col, file) => setOverrides((o) => ({ ...o, [col]: file }))}
@@ -514,6 +515,7 @@ function MappingTable({
   view,
   columns,
   format,
+  shredHint,
   fileTypes,
   encodings,
   onChange,
@@ -522,6 +524,8 @@ function MappingTable({
   view: NonNullable<ReturnType<typeof mappingView>>
   columns: string[]
   format: LoadFormat
+  /** point variant rows at the shredding option (offered for this table) */
+  shredHint: boolean
   fileTypes: Map<string, string>
   encodings: EncodingChoice
   onChange: (tableColumn: string, fileColumn: string) => void
@@ -567,13 +571,21 @@ function MappingTable({
                     )}
                     {r.changed && <Badge tone="accent">changed</Badge>}
                   </div>
-                  {r.file && v3Hint(r.type, format, r.fileType) && <p className="text-[12px] text-subtle">{v3Hint(r.type, format, r.fileType)}</p>}
-                  {r.notes.map((n, i) => (
-                    <p key={i} className={cn('text-[12px]', n.blocking ? 'text-danger' : 'text-warning')}>
-                      {n.blocking && <span className="sr-only">Blocking: </span>}
-                      {n.message}
+                  {r.file && v3Hint(r.type, format, r.fileType) && (
+                    <p className="text-[12px] text-subtle">
+                      {v3Hint(r.type, format, r.fileType)}
+                      {shredHint && v3LoadKind(r.type) === 'variant' && ' Shredding can be turned on under the options below.'}
                     </p>
-                  ))}
+                  )}
+                  {r.notes
+                    // The v3 hint above already says how values are read.
+                    .filter((n) => !(n.hint && r.file && v3Hint(r.type, format, r.fileType)))
+                    .map((n, i) => (
+                      <p key={i} className={cn('text-[12px]', n.blocking ? 'text-danger' : n.hint ? 'text-subtle' : 'text-warning')}>
+                        {n.blocking && <span className="sr-only">Blocking: </span>}
+                        {messageWithoutColumn(n)}
+                      </p>
+                    ))}
                 </div>
               </td>
             </tr>

@@ -16,7 +16,7 @@ import { cn } from '@/lib/cn'
 import { assignPartitionFieldIds, type SpecFieldDraft } from '@/lib/commits'
 import { formatNumber } from '@/lib/format'
 import type { SortField } from '@/lib/iceberg'
-import { canLoad, describeLoadError, hasFeature, loadTypeProblem, newLoadId, unloadableKinds, v3LoadKind, type GeoEncoding, type LoadFormat, type LoadPlan, type LoadResult, type PreviewResponse } from '@/lib/load'
+import { canLoad, describeLoadError, hasFeature, loadTypeProblem, withoutV3Sources, newLoadId, unloadableKinds, v3LoadKind, type GeoEncoding, type LoadFormat, type LoadPlan, type LoadResult, type PreviewResponse } from '@/lib/load'
 import { decodeNamespaceParam, namespaceLabel } from '@/lib/namespace'
 import { newField, toIcebergFields, validateFields } from '@/lib/schemaModel'
 import { paths } from '@/layout/paths'
@@ -369,7 +369,7 @@ export function CreateTablePage() {
                       {data.rowCount >= 0 && <> · {formatNumber(data.rowCount)} rows</>}
                       {data.rows.length > 0 && <> · showing {data.rows.length} sample rows</>}
                     </p>
-                    <WarningList items={data.warnings} label="Warnings" />
+                    <WarningList items={withoutV3Sources(data.warnings, v3Columns.map((c) => c.col))} label="Warnings" />
                     <SampleRows columns={data.columns} rows={data.rows} caption="Sample rows of the file" />
                   </div>
                 )}

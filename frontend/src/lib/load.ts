@@ -74,6 +74,33 @@ export interface LoadWarning {
   message: string
   /** a problem that prevents the load */
   blocking?: boolean
+  /** only says how values are read into a variant, geometry or geography column; not a problem */
+  hint?: boolean
+}
+
+/**
+ * Drops the "column `x`: " or "column `x` (from `y`): " that server messages
+ * start with, when the UI already shows the column next to the message.
+ */
+export function messageWithoutColumn(w: LoadWarning): string {
+  if (!w.column) return w.message
+  const prefix = 'column `' + w.column + '`'
+  if (!w.message.startsWith(prefix)) return w.message
+  const rest = w.message.slice(prefix.length).replace(/^ \(from `[^`]*`\)/, '')
+  return rest.startsWith(': ') ? rest.slice(2) : w.message
+}
+
+/**
+ * Leaves out the preview's inference warnings (mixed JSON types, no values
+ * in the sample...) about file columns read into variant, geometry or
+ * geography columns, nested paths included: those columns take the values
+ * as they are, so the inferred type does not matter.
+ */
+export function withoutV3Sources(warnings: LoadWarning[] | null | undefined, sources: string[]): LoadWarning[] {
+  return (warnings ?? []).filter((w) => {
+    const col = w.column
+    return !col || !sources.some((c) => col === c || col.startsWith(c + '.'))
+  })
 }
 
 /** source.ColumnMapping: one top-level table column and its file column ("" = null). */
@@ -261,6 +288,37 @@ export interface LoadResult {
   imported?: ImportedFile[] | null
   /** the commit added schema.name-mapping.default (files without field ids) */
   nameMappingSet?: boolean
+  /** shredVariants: how each variant column was written, read back from the data files' footers */
+  variants?: VariantShredding[] | null
+}
+
+/** load.VariantShredding: how a load wrote one variant column with shredVariants. */
+export interface VariantShredding {
+  column: string
+  /** data files checked (the first 64) of totalFiles, and how many of them shred the column */
+  files: number
+  totalFiles: number
+  shreddedFiles: number
+  /** top-level object fields stored as typed columns, those in the most files first (at most 10) */
+  fields?: string[] | null
+  moreFields?: number
+  /** layouts that type the value as a whole: "array", or a Parquet type such as "String" */
+  whole?: string[] | null
+}
+
+/** What a shredded load did to one variant column: a sentence to follow the column's name. */
+export function shreddingText(v: VariantShredding): string {
+  if (v.shreddedFiles === 0) {
+    return 'not shredded: in each data file its values mix kinds (such as objects and arrays), or no field has one type in enough of them. It is stored as with the option off.'
+  }
+  const parts: string[] = []
+  const fields = v.fields ?? []
+  if (fields.length) parts.push(`${fields.join(', ')}${v.moreFields ? ` and ${v.moreFields} more ${v.moreFields === 1 ? 'field' : 'fields'}` : ''} stored as typed columns`)
+  for (const w of v.whole ?? []) parts.push(w === 'array' ? 'arrays stored as typed lists' : `values stored as typed ${w.toLowerCase()}`)
+  let text = parts.join('; ')
+  if (v.shreddedFiles < v.files) text += ` in ${v.shreddedFiles} of ${v.files} data files (the others are not shredded)`
+  if (v.files < v.totalFiles) text += `; the first ${v.files} of ${v.totalFiles} data files were checked`
+  return text + '.'
 }
 
 // ---------------------------------------------------------------- Phase 3: add existing Parquet files

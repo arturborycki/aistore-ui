@@ -223,6 +223,12 @@ type Result struct {
 	// Created is true for the create-and-load route.
 	Created bool `json:"created,omitempty"`
 
+	// --- Phase 3 ---
+	// Variants (Plan.ShredVariants, when it applied): per shredded variant
+	// column, what the data files hold, read back from their footers. The
+	// snapshot summary then has aistor-ui.shred-variants=true.
+	Variants []VariantShredding `json:"variants,omitempty"`
+
 	// --- Phase 3 (import route) ---
 	// Imported lists the copies the import committed (source key -> key of
 	// the copy under the table's data location); DataFiles counts them.
@@ -230,6 +236,26 @@ type Result struct {
 	// NameMappingSet is true when the commit added schema.name-mapping.default
 	// (files without Iceberg field ids).
 	NameMappingSet bool `json:"nameMappingSet,omitempty"`
+}
+
+// VariantShredding is how a load wrote one variant column with
+// Plan.ShredVariants. iceberg-go picks each data file's layout from the
+// file's first rows (docs/DATA_LOADING.md §16), so a column can be shredded
+// in some files and not in others.
+type VariantShredding struct {
+	Column string `json:"column"`
+	// Files is how many data files were checked (the first 64), of
+	// TotalFiles; ShreddedFiles how many of them shred the column.
+	Files         int `json:"files"`
+	TotalFiles    int `json:"totalFiles"`
+	ShreddedFiles int `json:"shreddedFiles"`
+	// Fields are the top-level object fields stored as typed columns, those
+	// in the most files first (at most 10); MoreFields counts the others.
+	Fields     []string `json:"fields,omitempty"`
+	MoreFields int      `json:"moreFields,omitempty"`
+	// Whole lists layouts that type the value as a whole rather than as an
+	// object: "array", or a Parquet type such as "String".
+	Whole []string `json:"whole,omitempty"`
 }
 
 // ImportedFile is one Parquet object added to the table.

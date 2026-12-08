@@ -249,8 +249,11 @@ describe('variant, geometry and geography columns (Phase 3)', () => {
     expect(v3Hint('variant', 'csv')).toMatch(/read as JSON/)
     expect(v3Hint('variant', 'ndjson')).toMatch(/Each JSON value/)
     expect(v3Hint('variant', 'parquet', 'variant')).toMatch(/copied/)
-    expect(v3Hint('geometry(srid:3857)', 'csv')).toMatch(/CRS \(srid:3857\) apply/)
-    expect(v3Hint('geography(srid:4326, karney)', 'xlsx')).toMatch(/CRS and edges \(srid:4326, karney\)/)
+    expect(v3Hint('geometry(srid:3857)', 'csv')).toMatch(/^Text is read as WKT, hexadecimal WKB or GeoJSON.*The column's CRS \(srid:3857\) applies;/)
+    expect(v3Hint('geography(srid:4326, karney)', 'xlsx')).toMatch(/CRS and edges \(srid:4326, karney\) apply;/)
+    // NDJSON objects are GeoJSON; text is WKT or WKB.
+    expect(v3Hint('geometry', 'ndjson', { type: 'struct', fields: [] })).toMatch(/^Objects are read as GeoJSON geometries\. A row whose object is not a geometry fails the load\. Stored as WKB/)
+    expect(v3Hint('geometry', 'ndjson', 'string')).toMatch(/^Text is read as WKT or hexadecimal WKB;/)
     expect(v3Hint('geometry', 'parquet', 'geometry')).toMatch(/WKB values are checked and copied.*OGC:CRS84/)
     expect(v3Hint('long', 'csv')).toBeNull()
     expect(needsEncoding('csv', 'long')).toBe(true)

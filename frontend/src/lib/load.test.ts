@@ -11,6 +11,9 @@ import {
   formatOfName,
   hasFeature,
   loadsVariant,
+  messageWithoutColumn,
+  shreddingText,
+  withoutV3Sources,
   loadBody,
   loadCapabilities,
   LoadFileError,
@@ -105,6 +108,25 @@ describe('capabilities', () => {
     expect(loadsVariant(fields, [{ table: 'id', file: 'id' }])).toBe(false)
     expect(loadsVariant(fields, [{ table: 'id', file: 'id' }], [{ file: 'j', name: 'extra', type: 'variant' }])).toBe(true)
     expect(loadsVariant(fields, [], [{ file: 'j', name: 'extra', type: 'string' }])).toBe(false)
+  })
+
+  it('describes what shredding did', () => {
+    expect(shreddingText({ column: 'doc', files: 2, totalFiles: 2, shreddedFiles: 0 })).toMatch(/^not shredded: in each data file its values mix kinds/)
+    expect(shreddingText({ column: 'doc', files: 2, totalFiles: 2, shreddedFiles: 2, fields: ['a', 'b'] })).toBe('a, b stored as typed columns.')
+    expect(shreddingText({ column: 'doc', files: 3, totalFiles: 80, shreddedFiles: 2, fields: ['a'], moreFields: 1, whole: ['array'] })).toBe(
+      'a and 1 more field stored as typed columns; arrays stored as typed lists in 2 of 3 data files (the others are not shredded); the first 3 of 80 data files were checked.',
+    )
+    expect(shreddingText({ column: 'doc', files: 1, totalFiles: 1, shreddedFiles: 1, whole: ['String'] })).toBe('values stored as typed string.')
+  })
+
+  it('prints a column once, and leaves out inference warnings of variant and geometry sources', () => {
+    expect(messageWithoutColumn({ column: 'a', message: 'column `a`: no values' })).toBe('no values')
+    expect(messageWithoutColumn({ column: 'a', message: 'column `a` (from `b`): text is read as JSON' })).toBe('text is read as JSON')
+    expect(messageWithoutColumn({ column: 'a', message: 'column `ab`: x' })).toBe('column `ab`: x')
+    expect(messageWithoutColumn({ message: 'column `a`: x' })).toBe('column `a`: x')
+    const ws = [{ column: 'doc', message: 'm' }, { column: 'doc.x', message: 'm' }, { column: 'docs', message: 'm' }, { message: 'm' }]
+    expect(withoutV3Sources(ws, ['doc'])).toEqual([{ column: 'docs', message: 'm' }, { message: 'm' }])
+    expect(withoutV3Sources(null, ['doc'])).toEqual([])
   })
 
   it('guesses the format from the file name', () => {

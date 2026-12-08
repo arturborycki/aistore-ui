@@ -152,6 +152,10 @@ type Warning struct {
 	Message string `json:"message"`
 	// Blocking marks a problem that prevents the load (CheckMapping only).
 	Blocking bool `json:"blocking,omitempty"`
+	// Hint marks a note that only says how values are read into a variant,
+	// geometry or geography column (as JSON, WKT, GeoJSON...): what such a
+	// mapping is for, not a problem (CheckMapping only).
+	Hint bool `json:"hint,omitempty"`
 }
 
 // Preview is what a sample tells about a file (§3.1 step 3).

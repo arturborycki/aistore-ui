@@ -11,6 +11,10 @@ import (
 type conversion struct {
 	ok   bool   // false: impossible (blocking)
 	note string // set for lossy or checked-per-value conversions
+	// hint: the note only says how values are read (text as JSON, WKT,
+	// GeoJSON...) into a variant or geometry column, which is the point of
+	// such a mapping, not a problem (Warning.Hint).
+	hint bool
 }
 
 var okConv = conversion{ok: true}
@@ -21,6 +25,11 @@ func noConv(format string, a ...any) conversion {
 
 func lossy(format string, a ...any) conversion {
 	return conversion{ok: true, note: fmt.Sprintf(format, a...)}
+}
+
+// readAs is a conversion into a v3 type whose note says how values are read.
+func readAs(format string, a ...any) conversion {
+	return conversion{ok: true, note: fmt.Sprintf(format, a...), hint: true}
 }
 
 func isTimestamp(t iceberg.Type) (tz, nanos, ok bool) {
@@ -218,7 +227,7 @@ func toVariant(from iceberg.Type) conversion {
 	case iceberg.VariantType:
 		return okConv
 	case iceberg.StringType, iceberg.UnknownType:
-		return lossy(jsonTextNote)
+		return readAs(jsonTextNote)
 	}
 	return noConv("%s values cannot be loaded into a variant column; only variant columns and JSON text can", from)
 }
@@ -234,9 +243,9 @@ func toGeo(from, to iceberg.Type) conversion {
 		}
 		return noConv("the file's %s differs from the column's %s; values are not reprojected", from, to)
 	case iceberg.BinaryType:
-		return lossy("bytes are read as WKB; values that are not WKB fail the load")
+		return readAs("bytes are read as WKB; values that are not WKB fail the load")
 	case iceberg.StringType, iceberg.UnknownType:
-		return lossy(geoTextNote)
+		return readAs(geoTextNote)
 	}
 	return noConv("%s values cannot be loaded into a %s column; only WKB bytes and WKT, hex WKB or GeoJSON text can", from, to)
 }
@@ -372,9 +381,9 @@ func jsonConvertible(from, to iceberg.Type) conversion {
 			// No preview schema: the table's own types stand for the file's.
 			return convertible(from, to)
 		case *iceberg.StructType:
-			return lossy("objects are read as GeoJSON geometries; ones that are not fail the load")
+			return readAs("objects are read as GeoJSON geometries; a row whose object is not a geometry fails the load")
 		case iceberg.StringType, iceberg.UnknownType:
-			return lossy("text is read as WKT or hexadecimal WKB; values that do not parse fail the load")
+			return readAs("text is read as WKT or hexadecimal WKB; values that do not parse fail the load")
 		}
 		return noConv("%s values cannot be loaded into a %s column; only WKT or hex WKB text and GeoJSON objects can", from, to)
 	}
@@ -464,6 +473,7 @@ func checkMappingWith(target, fileTypes *iceberg.Schema, fileColumns []string, m
 			block(f.Name, "column `%s` (from `%s`): %s", f.Name, src, c.note)
 		case c.note != "":
 			note(f.Name, "column `%s` (from `%s`): %s", f.Name, src, c.note)
+			out[len(out)-1].Hint = c.hint
 		}
 	}
 	cols := fileColumns
