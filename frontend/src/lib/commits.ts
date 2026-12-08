@@ -5,7 +5,7 @@
  * with 409 instead of silently overwriting it.
  */
 import type { Int64 } from './json'
-import type { NestedField, PartitionField, SortField, TableIdentifier, TableMetadata } from './iceberg'
+import type { NestedField, PartitionField, SortField, TableIdentifier, TableMetadata, ViewMetadata } from './iceberg'
 import { currentSchema, fieldNames, fieldsWithDefaults, summaryNumber, transformLabel } from './iceberg'
 import { formatNumber } from './format'
 
@@ -160,15 +160,135 @@ export function sortChange(md: TableMetadata, id: TableIdentifier, fields: SortF
 
 // ---------------------------------------------------------------- snapshots & refs
 
-export function rollbackChange(md: TableMetadata, id: TableIdentifier, snapshotId: Int64): TableChange {
-  const main = md.refs?.main
+// Ancestry follows parent-snapshot-id, as Iceberg's SnapshotUtil does. An
+// expired parent ends the walk: what lies beyond it is unknown.
+
+/** Ids of a snapshot and its known ancestors, newest first. */
+export function ancestorIds(md: TableMetadata, snapshotId: Int64 | null | undefined): string[] {
+  const byId = new Map((md.snapshots ?? []).map((s) => [String(s['snapshot-id']), s]))
+  const out: string[] = []
+  const seen = new Set<string>()
+  let s = snapshotId != null ? byId.get(String(snapshotId)) : undefined
+  while (s && !seen.has(String(s['snapshot-id']))) {
+    seen.add(String(s['snapshot-id']))
+    out.push(String(s['snapshot-id']))
+    s = s['parent-snapshot-id'] != null ? byId.get(String(s['parent-snapshot-id'])) : undefined
+  }
+  return out
+}
+
+/** True when `ancestor` is `of` itself or one of its ancestors. */
+export function isAncestorOf(md: TableMetadata, ancestor: Int64, of: Int64 | null | undefined): boolean {
+  return ancestorIds(md, of).includes(String(ancestor))
+}
+
+/** How a snapshot relates to a branch head: the head itself, older on its line, newer on its line, or on another line. */
+export type Lineage = 'same' | 'ancestor' | 'descendant' | 'unrelated'
+
+export function lineage(md: TableMetadata, snapshotId: Int64, head: Int64 | null | undefined): Lineage {
+  if (head == null) return 'unrelated'
+  if (String(head) === String(snapshotId)) return 'same'
+  if (isAncestorOf(md, snapshotId, head)) return 'ancestor'
+  if (isAncestorOf(md, head, snapshotId)) return 'descendant'
+  return 'unrelated'
+}
+
+/** current-snapshot-id, or null when there is none (writers use -1 for "no snapshot"). */
+function currentSnapshotId(md: TableMetadata): Int64 | null {
+  const cur = md['current-snapshot-id']
+  return cur == null || String(cur) === '-1' ? null : cur
+}
+
+/** The snapshot a branch points at (main falls back to current-snapshot-id for tables without refs). */
+export function branchHead(md: TableMetadata, branch: string): Int64 | null {
+  const ref = md.refs?.[branch]
+  if (ref) return ref.type === 'branch' ? ref['snapshot-id'] : null
+  return branch === 'main' ? currentSnapshotId(md) : null
+}
+
+/** Branches of the table, main first (main included whenever the table has a current snapshot). */
+export function branchNames(md: TableMetadata): string[] {
+  const names = Object.entries(md.refs ?? {})
+    .filter(([, r]) => r.type === 'branch')
+    .map(([n]) => n)
+  if (!names.includes('main') && currentSnapshotId(md) != null) names.push('main')
+  return names.sort((a, b) => (a === 'main' ? -1 : b === 'main' ? 1 : a.localeCompare(b)))
+}
+
+/**
+ * Points a branch at an existing snapshot (set-snapshot-ref), keeping its
+ * retention. The requirement asserts the head the user saw, so a concurrent
+ * commit to the branch fails with 409 instead of being discarded.
+ */
+function moveRef(md: TableMetadata, id: TableIdentifier, branch: string, snapshotId: Int64, summary: string): TableChange {
+  if (!md.snapshots?.some((s) => String(s['snapshot-id']) === String(snapshotId))) throw new Error(`Snapshot ${snapshotId} does not exist`)
+  const ref = md.refs?.[branch]
+  if (ref && ref.type !== 'branch') throw new Error(`${branch} is a tag; only branches can be moved`)
+  const head = branchHead(md, branch)
+  if (head == null && branch !== 'main') throw new Error(`unknown branch ${branch}`)
+  if (head != null && String(head) === String(snapshotId)) throw new Error(`${branch} already points at snapshot ${snapshotId}`)
   return {
     identifier: id,
-    kind: 'ref:main',
-    summary: `Roll back main to snapshot ${snapshotId}`,
-    requirements: [uuidReq(md), { type: 'assert-ref-snapshot-id', ref: 'main', 'snapshot-id': main?.['snapshot-id'] ?? md['current-snapshot-id'] ?? null }],
-    updates: [{ action: 'set-snapshot-ref', 'ref-name': 'main', type: 'branch', 'snapshot-id': snapshotId, ...retention(main) }],
+    kind: `ref:${branch}`,
+    summary,
+    requirements: [uuidReq(md), { type: 'assert-ref-snapshot-id', ref: branch, 'snapshot-id': head }],
+    updates: [{ action: 'set-snapshot-ref', 'ref-name': branch, type: 'branch', 'snapshot-id': snapshotId, ...retention(ref) }],
   }
+}
+
+/**
+ * Iceberg rollback: points main at an ancestor of its current snapshot. The
+ * newer snapshots stay in the history (no longer on main) until they expire.
+ */
+export function rollbackChange(md: TableMetadata, id: TableIdentifier, snapshotId: Int64): TableChange {
+  if (lineage(md, snapshotId, branchHead(md, 'main')) !== 'ancestor') {
+    throw new Error(`Snapshot ${snapshotId} is not an ancestor of the current snapshot, so main cannot be rolled back to it. Set it as the current snapshot instead.`)
+  }
+  return moveRef(md, id, 'main', snapshotId, `Roll back main to snapshot ${snapshotId}`)
+}
+
+/** Makes any other snapshot current (Iceberg's setCurrentSnapshot), including one that is not an ancestor of the current one. */
+export function setCurrentSnapshotChange(md: TableMetadata, id: TableIdentifier, snapshotId: Int64): TableChange {
+  return moveRef(md, id, 'main', snapshotId, `Set current snapshot of main to ${snapshotId}`)
+}
+
+/** Points any branch at any existing snapshot. */
+export function moveBranchChange(md: TableMetadata, id: TableIdentifier, branch: string, snapshotId: Int64): TableChange {
+  return moveRef(md, id, branch, snapshotId, `Move branch ${branch} to snapshot ${snapshotId}`)
+}
+
+function refSnapshot(md: TableMetadata, name: string): Int64 | null {
+  return md.refs?.[name]?.['snapshot-id'] ?? (name === 'main' ? currentSnapshotId(md) : null)
+}
+
+/**
+ * Why `branch` cannot be fast-forwarded to `target` (a branch or tag), or
+ * null. A fast-forward is only possible when the target's snapshot descends
+ * from the branch head, so no commit of the branch is left behind.
+ */
+export function fastForwardBlocked(md: TableMetadata, branch: string, target: string): string | null {
+  const head = branchHead(md, branch)
+  const to = refSnapshot(md, target)
+  if (head == null) return `${branch} is not a branch`
+  if (to == null) return `${target} does not exist`
+  switch (lineage(md, to, head)) {
+    case 'same':
+      return `${branch} already points at the snapshot of ${target}`
+    case 'descendant':
+      return null
+    case 'ancestor':
+      return `${target} is behind ${branch}: its snapshot is an ancestor of ${branch}'s head, so moving ${branch} there would be a rollback`
+    default:
+      return `${branch} and ${target} have diverged: ${branch}'s head is not an ancestor of ${target}'s snapshot, so the commits on ${branch} would be left behind`
+  }
+}
+
+/** Fast-forwards a branch to the snapshot of another reference that descends from its head. */
+export function fastForwardChange(md: TableMetadata, id: TableIdentifier, branch: string, target: string): TableChange {
+  const blocked = fastForwardBlocked(md, branch, target)
+  if (blocked) throw new Error(`Cannot fast-forward ${branch} to ${target}: ${blocked}`)
+  const to = refSnapshot(md, target)!
+  return moveRef(md, id, branch, to, `Fast-forward ${branch} to ${target} (${to})`)
 }
 
 /**
@@ -275,6 +395,113 @@ export function removeRefChange(md: TableMetadata, id: TableIdentifier, name: st
     summary: `Remove ${ref.type} ${name}`,
     requirements: [uuidReq(md), { type: 'assert-ref-snapshot-id', ref: name, 'snapshot-id': ref['snapshot-id'] }],
     updates: [{ action: 'remove-snapshot-ref', 'ref-name': name }],
+  }
+}
+
+// ---------------------------------------------------------------- metadata hygiene
+
+/**
+ * Asserts every branch head, as Iceberg's UpdateRequirements does for
+ * remove-schemas and remove-partition-specs: a snapshot committed meanwhile
+ * may use a schema or spec that this change considered unused.
+ */
+function branchAsserts(md: TableMetadata): Requirement[] {
+  return branchNames(md).map((b) => ({ type: 'assert-ref-snapshot-id', ref: b, 'snapshot-id': branchHead(md, b) }))
+}
+
+export interface UnusedSchemas {
+  /** schemas that are neither current nor the schema of any snapshot */
+  ids: number[]
+  /** why no schema can be offered for removal, when the metadata cannot tell */
+  blocked?: string
+}
+
+/**
+ * Schemas that can be removed: not the current schema and not the schema-id
+ * of any snapshot in the metadata. Snapshots that do not record a schema-id
+ * (written by old v1 writers) could use any older schema, so then none is offered.
+ */
+export function unusedSchemas(md: TableMetadata): UnusedSchemas {
+  const snaps = md.snapshots ?? []
+  const unknown = snaps.filter((s) => s['schema-id'] == null)
+  if (unknown.length) {
+    return { ids: [], blocked: `${unknown.length} snapshot${unknown.length === 1 ? ' does' : 's do'} not record which schema ${unknown.length === 1 ? 'it was' : 'they were'} written with, so no schema can safely be considered unused.` }
+  }
+  const used = new Set(snaps.map((s) => s['schema-id']!))
+  used.add(md['current-schema-id'])
+  return { ids: md.schemas.map((s) => s['schema-id']).filter((i) => !used.has(i)).sort((a, b) => a - b) }
+}
+
+export function removeSchemasChange(md: TableMetadata, id: TableIdentifier, schemaIds: number[]): TableChange {
+  if (schemaIds.length === 0) throw new Error('Select at least one schema')
+  const unused = new Set(unusedSchemas(md).ids)
+  const bad = schemaIds.filter((i) => !unused.has(i))
+  if (bad.length) throw new Error(`Schema ${bad.join(', ')} is current, used by a snapshot or unknown`)
+  const ids = [...schemaIds].sort((a, b) => a - b)
+  return {
+    identifier: id,
+    kind: 'schema',
+    summary: `Remove unused schema${ids.length === 1 ? '' : 's'} ${ids.join(', ')}`,
+    requirements: [uuidReq(md), { type: 'assert-current-schema-id', 'current-schema-id': md['current-schema-id'] }, ...branchAsserts(md)],
+    updates: [{ action: 'remove-schemas', 'schema-ids': ids }],
+  }
+}
+
+/**
+ * Whether the partition specs of a table can be checked from the manifest
+ * lists alone: every snapshot needs one (v1 snapshots may embed their
+ * manifests instead), and checking reads one manifest list per snapshot.
+ */
+export function specUsageBlocked(md: TableMetadata, maxSnapshots: number): string | null {
+  const snaps = md.snapshots ?? []
+  const embedded = snaps.filter((s) => !s['manifest-list']).length
+  if (embedded) return `${embedded} snapshot${embedded === 1 ? ' has' : 's have'} no manifest list (old v1 metadata), so the partition specs in use cannot be determined here.`
+  if (snaps.length > maxSnapshots) return `Checking would read the manifests of all ${snaps.length} snapshots (at most ${maxSnapshots} here). Expire old snapshots first, or use an engine's RemoveUnusedSpecs action.`
+  return null
+}
+
+/**
+ * Partition specs that can be removed: not the default spec and not the spec
+ * of any manifest of any snapshot (`usedSpecIds`, read from the manifest
+ * lists of every snapshot in the metadata).
+ */
+export function unusedSpecs(md: TableMetadata, usedSpecIds: Iterable<number>): number[] {
+  const used = new Set(usedSpecIds)
+  used.add(md['default-spec-id'])
+  return md['partition-specs'].map((s) => s['spec-id']).filter((i) => !used.has(i)).sort((a, b) => a - b)
+}
+
+export function removeSpecsChange(md: TableMetadata, id: TableIdentifier, specIds: number[], usedSpecIds: Iterable<number>): TableChange {
+  if (specIds.length === 0) throw new Error('Select at least one partition spec')
+  const unused = new Set(unusedSpecs(md, usedSpecIds))
+  const bad = specIds.filter((i) => !unused.has(i))
+  if (bad.length) throw new Error(`Partition spec ${bad.join(', ')} is the default, used by a manifest or unknown`)
+  const ids = [...specIds].sort((a, b) => a - b)
+  return {
+    identifier: id,
+    kind: 'spec',
+    summary: `Remove unused partition spec${ids.length === 1 ? '' : 's'} ${ids.join(', ')}`,
+    requirements: [uuidReq(md), { type: 'assert-default-spec-id', 'default-spec-id': md['default-spec-id'] }, ...branchAsserts(md)],
+    updates: [{ action: 'remove-partition-specs', 'spec-ids': ids }],
+  }
+}
+
+// ---------------------------------------------------------------- views
+
+export interface ViewCommit {
+  summary: string
+  requirements: Requirement[]
+  updates: Update[]
+}
+
+/** Makes an existing, earlier (or later) version of a view current again. */
+export function revertViewChange(md: ViewMetadata, versionId: number): ViewCommit {
+  if (!md.versions.some((v) => v['version-id'] === versionId)) throw new Error(`View version ${versionId} does not exist`)
+  if (versionId === md['current-version-id']) throw new Error(`Version ${versionId} is already current`)
+  return {
+    summary: `Make version ${versionId} current`,
+    requirements: [{ type: 'assert-view-uuid', uuid: md['view-uuid'] }],
+    updates: [{ action: 'set-current-view-version', 'view-version-id': versionId }],
   }
 }
 

@@ -1,7 +1,8 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Eye, ChevronRight, Ellipsis, GitBranch, History, Pencil, Plus, Tag, Trash2, X } from 'lucide-react'
+import { Eye, ChevronRight, CircleDot, Ellipsis, FastForward, GitBranch, History, MoveRight, Pencil, Plus, Tag, Trash2, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Menu, MenuContent, MenuItem, MenuTrigger } from '@/components/ui/dropdown'
+import { ancestorIds, branchHead, branchNames } from '@/lib/commits'
 import type { Int64 } from '@/lib/json'
 import { Badge, type Tone } from '@/components/ui/badge'
 import { CopyButton } from '@/components/ui/copy-button'
@@ -122,7 +123,11 @@ function RefBadge({ name, r }: { name: string; r: SnapshotRef }) {
 }
 
 export interface SnapshotActions {
+  /** roll main back to an ancestor, or make any other snapshot current */
   onRollback: (id: Int64) => void
+  /** point a branch at this snapshot */
+  onMoveBranch: (id: Int64) => void
+  onFastForward: (branch: string) => void
   onCreateRef: (id: Int64) => void
   onEditRef: (name: string) => void
   onRemoveRef: (name: string) => void
@@ -153,6 +158,10 @@ export function SnapshotsTab({ md, actions }: { md: TableMetadata; actions?: Sna
     [timeline],
   )
   const refs = Object.entries(md.refs ?? {}).sort(([a], [b]) => (a === 'main' ? -1 : b === 'main' ? 1 : a.localeCompare(b)))
+  // Rolling back is only possible to an ancestor of main's head; anything else is "set as current".
+  const mainHead = branchHead(md, 'main')
+  const onMain = useMemo(() => new Set(ancestorIds(md, branchHead(md, 'main'))), [md])
+  const otherBranches = useMemo(() => branchNames(md).filter((b) => b !== 'main'), [md])
 
   if (timeline.length === 0) {
     return (
@@ -196,6 +205,11 @@ export function SnapshotsTab({ md, actions }: { md: TableMetadata; actions?: Sna
                         </MenuTrigger>
                         <MenuContent>
                           <MenuItem icon={<Pencil />} onSelect={() => actions.onEditRef(name)}>Edit retention…</MenuItem>
+                          {r.type === 'branch' && refs.length > 1 && (
+                            <MenuItem icon={<FastForward />} onSelect={() => actions.onFastForward(name)}>
+                              Fast-forward {name}…
+                            </MenuItem>
+                          )}
                           {name !== 'main' && (
                             <MenuItem icon={<Trash2 />} danger onSelect={() => actions.onRemoveRef(name)}>
                               Remove {r.type}…
@@ -316,9 +330,21 @@ export function SnapshotsTab({ md, actions }: { md: TableMetadata; actions?: Sna
                   <div className="mb-2 ml-12 mr-4 rounded-[var(--radius-control)] border border-border bg-bg-subtle p-3 animate-slide-in">
                     {actions && (
                       <div className="mb-3 flex flex-wrap gap-2">
-                        {String(md['current-snapshot-id']) !== id && (
-                          <Button size="sm" variant="outline" onClick={() => actions.onRollback(s['snapshot-id'])}>
-                            <History /> Roll back main to here
+                        {String(mainHead) !== id &&
+                          (onMain.has(id) ? (
+                            <Button size="sm" variant="outline" onClick={() => actions.onRollback(s['snapshot-id'])}>
+                              <History /> Roll back to this snapshot
+                            </Button>
+                          ) : (
+                            <Tooltip content="This snapshot is not an ancestor of main's current snapshot, so this is not a rollback">
+                              <Button size="sm" variant="outline" onClick={() => actions.onRollback(s['snapshot-id'])}>
+                                <CircleDot /> Set as current snapshot
+                              </Button>
+                            </Tooltip>
+                          ))}
+                        {otherBranches.some((b) => String(branchHead(md, b)) !== id) && (
+                          <Button size="sm" variant="outline" onClick={() => actions.onMoveBranch(s['snapshot-id'])}>
+                            <MoveRight /> Move a branch here
                           </Button>
                         )}
                         <Button size="sm" variant="outline" onClick={() => actions.onCreateRef(s['snapshot-id'])}>

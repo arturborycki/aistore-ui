@@ -1,15 +1,19 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router'
-import { FileInput, Plus, Trash2 } from 'lucide-react'
+import { FileInput, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogBody, DialogContent, DialogFooter } from '@/components/ui/dialog'
 import { Field, Input, Label, Textarea } from '@/components/ui/input'
 import { InlineError } from '@/components/ui/states'
 import { Checkbox } from '@/components/ui/switch'
 import { useToast } from '@/components/ui/toast'
+import { ApiError } from '@/lib/api'
 import { commitView, createView, registerTable, registerView } from '@/lib/catalog'
-import type { LoadViewResult, ViewMetadata } from '@/lib/iceberg'
+import { cn } from '@/lib/cn'
+import { revertViewChange } from '@/lib/commits'
+import { diffLines } from '@/lib/diff'
+import type { LoadViewResult, ViewMetadata, ViewVersion } from '@/lib/iceberg'
 import { currentViewVersion } from '@/lib/iceberg'
 import { namespaceLabel, validateLevel, type Namespace } from '@/lib/namespace'
 import { qk } from '@/lib/queryKeys'
@@ -278,6 +282,142 @@ export function EditViewDialog({ cluster, wh, ns, view, md, open, onOpenChange }
           <Button variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button variant="primary" disabled={!sqlChanged && !schemaChanged} loading={m.isPending} onClick={() => { setTouched(true); if (problems.length === 0) m.mutate() }}>
             Publish version {Math.max(...md.versions.map((v) => v['version-id'])) + 1}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+// ---------------------------------------------------------------- revert to another version
+
+/** Line diff of two SQL texts: old line number, new line number and a +/− marker per line. */
+export function SqlDiff({ before, after, label }: { before: string; after: string; label?: string }) {
+  const diff = useMemo(() => diffLines(before, after), [before, after])
+  return (
+    <pre className="overflow-auto py-2 font-mono text-[12.5px] leading-6" aria-label={label}>
+      {diff.map((d, i) => (
+        <div key={i} className={cn('flex', d.kind === 'add' && 'bg-success-subtle', d.kind === 'del' && 'bg-danger-subtle')}>
+          <span className="w-10 shrink-0 select-none pr-2 text-right text-subtle">{d.a ?? ''}</span>
+          <span className="w-10 shrink-0 select-none pr-2 text-right text-subtle">{d.b ?? ''}</span>
+          <span className={cn('w-5 shrink-0 select-none text-center', d.kind === 'add' ? 'text-success' : d.kind === 'del' ? 'text-danger' : 'text-subtle')}>
+            {d.kind === 'add' ? '+' : d.kind === 'del' ? '−' : ' '}
+          </span>
+          <code className="whitespace-pre pr-4">{d.text}</code>
+        </div>
+      ))}
+    </pre>
+  )
+}
+
+/**
+ * Makes an existing version current again (set-current-view-version), after
+ * previewing what changes from the current version: the SQL of each dialect
+ * and the output columns. Nothing is deleted; the current version stays in the history.
+ */
+export function RevertViewDialog({
+  cluster,
+  wh,
+  ns,
+  view,
+  md,
+  versionId,
+  open,
+  onOpenChange,
+}: {
+  cluster: string
+  wh: string
+  ns: Namespace
+  view: string
+  md: ViewMetadata
+  versionId: number
+  open: boolean
+  onOpenChange: (v: boolean) => void
+}) {
+  const qc = useQueryClient()
+  const toast = useToast()
+  const key = qk.view(cluster, wh, ns, view)
+  const cur = currentViewVersion(md)
+  const target = md.versions.find((v) => v['version-id'] === versionId)
+  const m = useMutation({
+    mutationFn: () => {
+      const c = revertViewChange(md, versionId)
+      return commitView(cluster, wh, ns, view, c.requirements, c.updates)
+    },
+    onSuccess: (r) => {
+      qc.setQueryData(key, (old: LoadViewResult | undefined) => (old ? { ...old, ...r } : r))
+      toast.success('View reverted', `Version ${versionId} is current again. Version ${cur?.['version-id'] ?? ''} stays in the history.`)
+      onOpenChange(false)
+    },
+  })
+  const conflict = m.error instanceof ApiError && m.error.isConflict
+  if (!target) return null
+  const sql = (v: ViewVersion | undefined, d: string) => v?.representations.find((r) => r.type === 'sql' && r.dialect === d)?.sql
+  const dialects = [...new Set([...(cur?.representations ?? []), ...target.representations].filter((r) => r.type === 'sql').map((r) => r.dialect))]
+  const schemaOf = (v?: ViewVersion) => md.schemas.find((s) => s['schema-id'] === v?.['schema-id'])
+  const from = schemaOf(cur)
+  const to = schemaOf(target)
+  const columns = (s?: { fields: { name: string }[] }) => s?.fields.map((f) => f.name).join(', ') ?? '—'
+  return (
+    <Dialog open={open} onOpenChange={(v) => { onOpenChange(v); if (!v) m.reset() }}>
+      <DialogContent
+        title={`Make version ${versionId} current`}
+        description={`Readers of the view get the definition of version ${versionId} again. Version ${cur?.['version-id'] ?? '?'} is not deleted and can be made current later.`}
+        className="max-w-4xl"
+        wide
+      >
+        <DialogBody className="max-h-[70vh]">
+          {dialects.map((d) => {
+            const a = sql(cur, d)
+            const b = sql(target, d)
+            return (
+              <div key={d} className="flex flex-col gap-1">
+                <Label>
+                  SQL ({d}): {a == null ? 'added' : b == null ? 'removed' : a === b ? 'unchanged' : `v${cur?.['version-id']} → v${versionId}`}
+                </Label>
+                <div className="rounded-[var(--radius-card)] border border-border">
+                  <SqlDiff before={a ?? ''} after={b ?? ''} label={`Changes to the ${d} SQL`} />
+                </div>
+              </div>
+            )
+          })}
+          <div className="flex flex-col gap-1 text-[12.5px]">
+            <Label>Output columns</Label>
+            {from?.['schema-id'] === to?.['schema-id'] ? (
+              <p className="text-muted">Unchanged (schema {to?.['schema-id']}).</p>
+            ) : (
+              <p>
+                <span className="text-muted">Schema {from?.['schema-id']}:</span> <span className="font-mono text-[12px]">{columns(from)}</span>
+                <br />
+                <span className="text-muted">becomes schema {to?.['schema-id']}:</span> <span className="font-mono text-[12px]">{columns(to)}</span>
+              </p>
+            )}
+          </div>
+          {conflict ? (
+            <div role="alert" className="flex items-center gap-3 rounded-[var(--radius-control)] bg-warning-subtle px-3 py-2 text-[12.5px] text-warning">
+              <span className="flex-1">Someone changed this view after you opened it, so nothing was committed ({(m.error as Error).message}). Reload to see the latest version.</span>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  m.reset()
+                  void qc.invalidateQueries({ queryKey: key })
+                  onOpenChange(false)
+                }}
+              >
+                <RefreshCw /> Reload
+              </Button>
+            </div>
+          ) : (
+            <InlineError error={m.error} />
+          )}
+        </DialogBody>
+        <DialogFooter>
+          <Button variant="ghost" onClick={() => onOpenChange(false)}>
+            Cancel
+          </Button>
+          <Button variant="primary" loading={m.isPending} onClick={() => m.mutate()}>
+            Make v{versionId} current
           </Button>
         </DialogFooter>
       </DialogContent>

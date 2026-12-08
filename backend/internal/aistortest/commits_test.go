@@ -137,6 +137,17 @@ func TestViewsAndSettings(t *testing.T) {
 	if code != 200 || mustNum(obj(out["metadata"])["current-version-id"]) != 2 {
 		t.Fatalf("replace view: %d %v", code, out)
 	}
+	// Revert to version 1: it becomes current again and the version log records it.
+	code, out = call(t, c, "POST", "/wh1/namespaces/ns/views/v1", `{"requirements":[{"type":"assert-view-uuid","uuid":"`+uuid+`"}],"updates":[{"action":"set-current-view-version","view-version-id":1}]}`)
+	if vmd := obj(out["metadata"]); code != 200 || mustNum(vmd["current-version-id"]) != 1 || len(arr(vmd["versions"])) != 2 || len(arr(vmd["version-log"])) != 3 {
+		t.Fatalf("revert view: %d %v", code, out)
+	}
+	if code, _ := call(t, c, "POST", "/wh1/namespaces/ns/views/v1", `{"requirements":[{"type":"assert-view-uuid","uuid":"`+uuid+`"}],"updates":[{"action":"set-current-view-version","view-version-id":7}]}`); code != 400 {
+		t.Fatalf("unknown view version accepted: %d", code)
+	}
+	if code, _ := call(t, c, "POST", "/wh1/namespaces/ns/views/v1", `{"requirements":[{"type":"assert-view-uuid","uuid":"other"}],"updates":[{"action":"set-current-view-version","view-version-id":2}]}`); code != 409 {
+		t.Fatalf("wrong view uuid accepted: %d", code)
+	}
 	if code, _ := call(t, c, "PUT", "/warehouses/wh1/encryption", `{"encryptionConfiguration":{"sseAlgorithm":"aws:kms"}}`); code != 400 {
 		t.Fatalf("kms without key accepted")
 	}
@@ -234,5 +245,37 @@ func TestAddSnapshotRowLineage(t *testing.T) {
 	}
 	if md := mdOf(t, c, "t3"); mustNum(md["next-row-id"]) != 105 {
 		t.Fatalf("next-row-id %v", md["next-row-id"])
+	}
+}
+
+func TestRemoveSchemasAndSpecs(t *testing.T) {
+	c := newTestCatalog(t)
+	code, out := call(t, c, "POST", "/wh1/namespaces/ns/tables", `{"name":"t4","schema":{"type":"struct","fields":[{"id":1,"name":"id","type":"long","required":true}]},
+		"partition-spec":{"fields":[{"name":"id_bucket","transform":"bucket[8]","source-id":1}]}}`)
+	if code != 200 {
+		t.Fatalf("create: %d %v", code, out)
+	}
+	commit := func(body string) (int, map[string]any) {
+		return call(t, c, "POST", "/wh1/namespaces/ns/tables/t4", body)
+	}
+	// A second schema and spec, so schema 0 and spec 0 are no longer current.
+	if code, out := commit(`{"requirements":[],"updates":[{"action":"add-schema","schema":{"type":"struct","schema-id":1,"fields":[{"id":1,"name":"id","type":"long","required":true},{"id":2,"name":"n","type":"int","required":false}]}},
+		{"action":"set-current-schema","schema-id":-1},{"action":"add-spec","spec":{"spec-id":1,"fields":[]}},{"action":"set-default-spec","spec-id":-1}]}`); code != 200 {
+		t.Fatalf("evolve: %d %v", code, out)
+	}
+	if code, _ := commit(`{"requirements":[],"updates":[{"action":"remove-schemas","schema-ids":[1]}]}`); code != 400 {
+		t.Fatalf("removing the current schema accepted: %d", code)
+	}
+	if code, _ := commit(`{"requirements":[],"updates":[{"action":"remove-partition-specs","spec-ids":[1]}]}`); code != 400 {
+		t.Fatalf("removing the default spec accepted: %d", code)
+	}
+	if code, _ := commit(`{"requirements":[{"type":"assert-current-schema-id","current-schema-id":0}],"updates":[{"action":"remove-schemas","schema-ids":[0]}]}`); code != 409 {
+		t.Fatalf("stale requirement accepted: %d", code)
+	}
+	code, out = commit(`{"requirements":[{"type":"assert-current-schema-id","current-schema-id":1},{"type":"assert-default-spec-id","default-spec-id":1}],
+		"updates":[{"action":"remove-schemas","schema-ids":[0]},{"action":"remove-partition-specs","spec-ids":[0]}]}`)
+	md := obj(out["metadata"])
+	if code != 200 || len(arr(md["schemas"])) != 1 || len(arr(md["partition-specs"])) != 1 || mustNum(md["last-column-id"]) != 2 || mustNum(md["last-partition-id"]) != 1000 {
+		t.Fatalf("remove: %d %v", code, out)
 	}
 }

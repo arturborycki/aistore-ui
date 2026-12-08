@@ -143,8 +143,8 @@ test('time travel, tag, rollback and expire on the new table', async ({ page }) 
 
   // Roll main back to the middle snapshot; the newest becomes unreferenced.
   await history.nth(1).locator('button').first().click()
-  await page.getByRole('button', { name: 'Roll back main to here' }).click()
-  await page.getByRole('dialog', { name: 'Roll back table' }).getByRole('button', { name: 'Roll back main' }).click()
+  await page.getByRole('button', { name: 'Roll back to this snapshot' }).click()
+  await page.getByRole('dialog', { name: 'Roll back to snapshot' }).getByRole('button', { name: 'Roll back main' }).click()
   await toast(page, /Roll back main/)
   await expect(history.nth(1).getByText('main', { exact: true })).toBeVisible()
 
