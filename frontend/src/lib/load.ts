@@ -1,12 +1,14 @@
 /**
- * Loading a CSV, Parquet or NDJSON file into a table (docs/DATA_LOADING.md,
- * Phases 1 and 2).
+ * Loading a CSV, Parquet, NDJSON or Excel file into a table
+ * (docs/DATA_LOADING.md, Phases 1 to 3).
  *
  * Types mirror the HTTP contract in backend/internal/load/api.go and
  * backend/internal/load/source/api.go; the JSON tags there are authoritative.
  *
  * - preview: a small multipart request (options JSON + a sample of the file):
- *   the first 4 MiB of a CSV file, or only the footer of a Parquet file.
+ *   the first 4 MiB of a CSV file, or only the footer of a Parquet file. An
+ *   Excel workbook is sent whole up to 16 MiB; a larger one as byte ranges
+ *   (its zip directory, small parts and the start of its sheets).
  * - upload: one streaming multipart request, `plan` first, then `file`, sent
  *   with XMLHttpRequest because fetch has no upload progress events.
  * - create and load (Phase 2, feature "createAndLoad"): the same, with the
@@ -23,7 +25,7 @@ import { encodeNamespace, type Namespace } from './namespace'
 import type { IcebergType, Schema } from './iceberg'
 import type { Me } from './session'
 
-export type LoadFormat = 'csv' | 'parquet' | 'ndjson'
+export type LoadFormat = 'csv' | 'parquet' | 'ndjson' | 'xlsx'
 
 /** Phase 2 options a server may support (load.Capabilities.features). */
 export type LoadFeature = 'skipBadRows' | 'replace' | 'addColumns' | 'createAndLoad' | 'bucketTruncate' | 'sortOrder'
@@ -40,6 +42,21 @@ export interface CsvOptions {
   dateFormat?: string
   /** Go layout; empty = ISO 8601 */
   timestampFormat?: string
+}
+
+/** source.XLSXOptions. Absent values mean the defaults: the first sheet, a header row, error cells fail the load. */
+export interface XlsxOptions {
+  /** worksheet name; absent = the first in tab order */
+  sheet?: string
+  header?: boolean
+  /** cells holding Excel errors (#N/A, #DIV/0!…) load as null instead of failing the row */
+  errorsAsNull?: boolean
+}
+
+/** source.ByteRange: part of a file in a preview sample. */
+export interface ByteRange {
+  offset: number
+  length: number
 }
 
 /** load.Capabilities, reported by /auth/me as features.load. */
@@ -82,6 +99,10 @@ export interface PreviewOptions {
   table?: string
   /** for a new table; ignored with `table` */
   formatVersion?: number
+  /** Excel settings (format "xlsx") */
+  xlsx?: XlsxOptions
+  /** Excel: the sample is these ranges of the file, concatenated; absent = the whole file */
+  ranges?: ByteRange[]
 }
 
 /** load.ExtraColumn: a file column the table does not have (appends), with its inferred type. */
@@ -123,12 +144,17 @@ export interface PreviewResponse {
   problems?: LoadWarning[] | null
   /** file columns the table does not have (Phase 2, "addColumns") */
   extraColumns?: ExtraColumn[] | null
+  /** Excel: the workbook's worksheets in tab order, and the one previewed */
+  sheets?: string[] | null
+  sheet?: string
 }
 
 /** load.Plan: the first part of a data request. */
 export interface LoadPlan {
   format: LoadFormat
   csv: CsvOptions
+  /** Excel settings (format "xlsx") */
+  xlsx?: XlsxOptions
   schemaId: number
   mapping: ColumnMapping[]
   loadId: string
@@ -205,12 +231,14 @@ export function formatOfName(name: string): LoadFormat | null {
   if (/\.parquet$|\.parq$/.test(n)) return 'parquet'
   if (/\.(csv|tsv|txt)(\.gz)?$/.test(n)) return 'csv'
   if (/\.(ndjson|jsonl|json)(\.gz)?$/.test(n)) return 'ndjson'
+  // .xls (the old binary format) too, so the preview can say it is not supported
+  if (/\.(xlsx|xlsm|xls)$/.test(n)) return 'xlsx'
   return null
 }
 
 /** The format's name for people. */
 export function formatLabel(f: LoadFormat | string): string {
-  return f === 'csv' ? 'CSV' : f === 'parquet' ? 'Parquet' : f === 'ndjson' ? 'NDJSON' : f
+  return f === 'csv' ? 'CSV' : f === 'parquet' ? 'Parquet' : f === 'ndjson' ? 'NDJSON' : f === 'xlsx' ? 'Excel' : f
 }
 
 /** Accept attribute for a file input limited to the allowed formats. */
@@ -220,6 +248,7 @@ export function acceptFor(caps: LoadCapabilities): string {
   if (caps.formats.includes('parquet')) out.push('.parquet', '.parq')
   if (caps.formats.includes('ndjson')) out.push('.ndjson', '.jsonl', '.json', 'application/x-ndjson', 'application/json')
   if (!out.includes('.gz') && caps.formats.includes('ndjson')) out.push('.gz')
+  if (caps.formats.includes('xlsx')) out.push('.xlsx', '.xlsm', '.xls', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
   return out.join(',')
 }
 
@@ -267,9 +296,147 @@ export async function parquetFooter(file: Blob): Promise<Blob> {
   return file.slice(size - 8 - len)
 }
 
-/** The part of a file the preview needs. */
+/** The part of a file the preview needs (Excel: see xlsxSample, which may also need ranges). */
 export async function sampleOf(file: Blob, format: LoadFormat): Promise<Blob> {
+  if (format === 'xlsx') return (await xlsxSample(file)).sample
   return format === 'parquet' ? parquetFooter(file) : file.slice(0, CSV_SAMPLE_BYTES)
+}
+
+/** The preview sample, and for a large workbook the ranges of the file it holds. */
+export async function previewSampleOf(file: Blob, format: LoadFormat): Promise<{ sample: Blob; ranges?: ByteRange[] }> {
+  return format === 'xlsx' ? xlsxSample(file) : { sample: await sampleOf(file, format) }
+}
+
+// ---------------------------------------------------------------- Excel samples
+
+/** The server's cap on an Excel preview sample. */
+export const XLSX_SAMPLE_MAX = 16 << 20
+
+const NOT_XLSX = 'This is not an Excel workbook (.xlsx).'
+const OLD_XLS = 'This is an old .xls workbook, or a password-protected one. Save it in Excel as an unprotected .xlsx workbook.'
+
+interface ZipEntry {
+  name: string
+  compressed: number
+  local: number
+}
+
+const u16 = (d: DataView, at: number) => d.getUint16(at, true)
+const u32 = (d: DataView, at: number) => d.getUint32(at, true)
+const u64 = (d: DataView, at: number) => Number(d.getBigUint64(at, true))
+const view = (b: Uint8Array) => new DataView(b.buffer, b.byteOffset, b.byteLength)
+
+/** The zip directory's entries (name, compressed size, local header offset) and where it starts. */
+async function zipEntries(file: Blob, budget: number): Promise<{ entries: ZipEntry[]; dirStart: number }> {
+  const size = file.size
+  const tailLen = Math.min(size, 22 + 0xffff + 20)
+  const tail = await bytesOf(file.slice(size - tailLen))
+  const t = view(tail)
+  let e = -1
+  for (let i = tail.length - 22; i >= 0; i--) {
+    if (u32(t, i) === 0x06054b50) {
+      e = i
+      break
+    }
+  }
+  if (e < 0) throw new LoadFileError(NOT_XLSX)
+  let count = u16(t, e + 10)
+  let dirSize = u32(t, e + 12)
+  let dirStart = u32(t, e + 16)
+  if ((count === 0xffff || dirSize === 0xffffffff || dirStart === 0xffffffff) && e >= 20 && u32(t, e - 20) === 0x07064b50) {
+    const at = u64(t, e - 12)
+    const z = view(await bytesOf(file.slice(at, at + 56)))
+    if (z.byteLength < 56 || u32(z, 0) !== 0x06064b50) throw new LoadFileError(NOT_XLSX)
+    count = u64(z, 32)
+    dirSize = u64(z, 40)
+    dirStart = u64(z, 48)
+  }
+  if (count > 10000 || dirSize > budget / 2) throw new LoadFileError('The workbook has too many parts to preview.')
+  if (dirStart + dirSize > size) throw new LoadFileError('The workbook is damaged: its zip directory does not fit the file.')
+  const dir = view(await bytesOf(file.slice(dirStart, dirStart + dirSize)))
+  const names = new TextDecoder()
+  const entries: ZipEntry[] = []
+  for (let p = 0; p + 46 <= dir.byteLength && u32(dir, p) === 0x02014b50; ) {
+    let compressed = u32(dir, p + 20)
+    const uncompressed = u32(dir, p + 24)
+    const n = u16(dir, p + 28)
+    const x = u16(dir, p + 30)
+    const c = u16(dir, p + 32)
+    let local = u32(dir, p + 42)
+    const name = names.decode(new Uint8Array(dir.buffer, dir.byteOffset + p + 46, Math.min(n, dir.byteLength - p - 46)))
+    // zip64: the sizes and offset that do not fit 32 bits are in extra field 0x0001, in this order.
+    for (let q = p + 46 + n; q + 4 <= Math.min(p + 46 + n + x, dir.byteLength); ) {
+      const len = u16(dir, q + 2)
+      if (u16(dir, q) === 0x0001) {
+        let r = q + 4
+        if (uncompressed === 0xffffffff) r += 8
+        if (compressed === 0xffffffff && r + 8 <= dir.byteLength) {
+          compressed = u64(dir, r)
+          r += 8
+        }
+        if (local === 0xffffffff && r + 8 <= dir.byteLength) local = u64(dir, r)
+      }
+      q += 4 + len
+    }
+    entries.push({ name, compressed, local })
+    p += 46 + n + x + c
+  }
+  return { entries, dirStart }
+}
+
+/**
+ * The sample an Excel preview needs. A workbook up to 16 MiB is sent whole.
+ * A larger one is read from its zip directory (at the end of the file): the
+ * sample is the first bytes, the directory, the relationships, workbook and
+ * styles parts whole, and the start of the shared strings and of every
+ * worksheet, within 16 MiB. The server reads the sheet's first rows from it
+ * and stops where the sample ends.
+ */
+export async function xlsxSample(file: Blob, budget = XLSX_SAMPLE_MAX): Promise<{ sample: Blob; ranges?: ByteRange[] }> {
+  const size = file.size
+  const head = await bytesOf(file.slice(0, 4))
+  if (head.length === 4 && head[0] === 0xd0 && head[1] === 0xcf && head[2] === 0x11 && head[3] === 0xe0) throw new LoadFileError(OLD_XLS)
+  if (size < 22 || head[0] !== 0x50 || head[1] !== 0x4b || head[2] !== 3 || head[3] !== 4) throw new LoadFileError(NOT_XLSX)
+  if (size <= budget) return { sample: file }
+
+  const { entries, dirStart } = await zipEntries(file, budget)
+  const ranges: { from: number; to: number }[] = [
+    { from: 0, to: Math.min(size, 1024) },
+    // The directory, and the last 66 KiB, where readers look for its end record.
+    { from: Math.max(0, Math.min(dirStart, size - (66 << 10))), to: size },
+  ]
+  let left = budget - ranges.reduce((n, r) => n + r.to - r.from, 0)
+  const lower = (e: ZipEntry) => e.name.toLowerCase()
+  const small = entries.filter((e) => /\.rels$|(^|\/)workbook\.xml$|(^|\/)styles\.xml$/.test(lower(e)))
+  const strings = entries.filter((e) => /(^|\/)sharedstrings\.xml$/.test(lower(e)))
+  const sheets = entries.filter((e) => /(^|\/)worksheets\/[^/]+\.xml$/.test(lower(e)))
+  const take = async (e: ZipEntry, max: number) => {
+    const h = view(await bytesOf(file.slice(e.local, e.local + 30)))
+    if (h.byteLength < 30 || u32(h, 0) !== 0x04034b50) throw new LoadFileError('The workbook is damaged: a part does not start where its zip directory says.')
+    const dataStart = e.local + 30 + u16(h, 26) + u16(h, 28)
+    const to = Math.min(size, dataStart + Math.min(e.compressed, Math.max(0, max)))
+    ranges.push({ from: e.local, to })
+    left -= to - e.local
+  }
+  for (const e of small) {
+    if (e.compressed + 1024 > left) throw new LoadFileError('The workbook is too large to preview: its styles and relationships alone exceed the preview limit.')
+    await take(e, e.compressed)
+  }
+  for (const e of strings) await take(e, Math.floor(left * 0.4))
+  const per = Math.floor((left - sheets.length * 1024) / Math.max(1, sheets.length))
+  for (const e of sheets) if (left > 4096) await take(e, Math.min(per, left - 1024))
+
+  ranges.sort((a, b) => a.from - b.from)
+  const merged: { from: number; to: number }[] = []
+  for (const r of ranges) {
+    const last = merged[merged.length - 1]
+    if (last && r.from <= last.to) last.to = Math.max(last.to, r.to)
+    else if (r.to > r.from) merged.push({ ...r })
+  }
+  return {
+    sample: new Blob(merged.map((r) => file.slice(r.from, r.to))),
+    ranges: merged.map((r) => ({ offset: r.from, length: r.to - r.from })),
+  }
 }
 
 // ---------------------------------------------------------------- requests

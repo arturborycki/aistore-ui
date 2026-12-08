@@ -22,6 +22,7 @@ import { TypePicker } from '@/features/tables/SchemaEditor'
 import {
   CsvOptionsPanel,
   csvFormFor,
+  DEFAULT_XLSX,
   DEFAULT_SKIP,
   FilePicker,
   LoadFailurePanel,
@@ -35,8 +36,11 @@ import {
   skipPlan,
   skipProblem,
   toCsvOptions,
+  toXlsxOptions,
+  XlsxOptionsPanel,
   WarningList,
   type CsvForm,
+  type XlsxForm,
   type SkipForm,
 } from './LoadParts'
 import { addChoicesFor, addColumnProblems, initialMapping, mappingView, toAddColumns, toPlanMapping, type AddColumnChoice, type AddColumnChoices, type MappingChoice } from './mapping'
@@ -66,6 +70,7 @@ export function LoadDataDialog({
   onOpenChange,
   initialFile = null,
   initialCsv,
+  initialXlsx,
   guard = true,
   onRunningChange,
   onLoaded,
@@ -77,6 +82,7 @@ export function LoadDataDialog({
   onOpenChange: (open: boolean) => void
   initialFile?: File | null
   initialCsv?: CsvForm
+  initialXlsx?: XlsxForm
   /** guard navigation while a load runs (off when the page guards it) */
   guard?: boolean
   onRunningChange?: (running: boolean) => void
@@ -91,6 +97,7 @@ export function LoadDataDialog({
   const [file, setFile] = useState<File | null>(initialFile)
   const [format, setFormat] = useState<LoadFormat | null>(() => (initialFile ? (formatOfName(initialFile.name) ?? 'csv') : null))
   const [csv, setCsv] = useState<CsvForm>(initialCsv ?? csvFormFor(initialFile?.name))
+  const [xlsx, setXlsx] = useState<XlsxForm>(initialXlsx ?? DEFAULT_XLSX)
   const [overrides, setOverrides] = useState<MappingChoice>({})
   const [notice, setNotice] = useState<string | null>(null)
   const [skip, setSkip] = useState<SkipForm>(DEFAULT_SKIP)
@@ -99,7 +106,7 @@ export function LoadDataDialog({
   const [addEdits, setAddEdits] = useState<AddColumnChoices>({})
   const [done, setDone] = useState<LoadResult | null>(null)
   const upload = useLoadUpload()
-  const preview = useLoadPreview({ cluster, wh, ns, file, format, csv: toCsvOptions(csv), table })
+  const preview = useLoadPreview({ cluster, wh, ns, file, format, csv: toCsvOptions(csv), xlsx: toXlsxOptions(xlsx), table })
   const leave = useUnsavedChanges(guard && upload.running)
 
   useEffect(() => onRunningChange?.(upload.running), [upload.running, onRunningChange])
@@ -149,6 +156,7 @@ export function LoadDataDialog({
     const plan: LoadPlan = {
       format,
       csv: format === 'csv' ? toCsvOptions(csv) : {},
+      ...(format === 'xlsx' ? { xlsx: toXlsxOptions(xlsx) } : {}),
       schemaId: data?.schemaId ?? tableSchema['schema-id'],
       mapping: toPlanMapping(tableSchema.fields, choice),
       loadId: newLoadId(),
@@ -214,6 +222,7 @@ export function LoadDataDialog({
                   setAddEdits({})
                   setNotice(null)
                   if (f) setCsv(csvFormFor(f.name))
+                  setXlsx(DEFAULT_XLSX)
                   upload.reset()
                 }}
                 onFormat={(f) => setFormat(f)}
@@ -223,6 +232,25 @@ export function LoadDataDialog({
                   <summary className="cursor-pointer px-3 py-2 text-[12.5px] font-medium">CSV options</summary>
                   <div className="border-t border-border p-3">
                     <CsvOptionsPanel value={csv} onChange={setCsv} />
+                  </div>
+                </details>
+              )}
+              {file && format === 'xlsx' && (
+                <details className="rounded-[var(--radius-card)] border border-border" open>
+                  <summary className="cursor-pointer px-3 py-2 text-[12.5px] font-medium">Excel options</summary>
+                  <div className="border-t border-border p-3">
+                    <XlsxOptionsPanel
+                      value={xlsx}
+                      onChange={(v) => {
+                        if (v.sheet !== xlsx.sheet || v.header !== xlsx.header) {
+                          // Other columns: the mapping starts again from the name match.
+                          setOverrides({})
+                          setAddEdits({})
+                        }
+                        setXlsx(v)
+                      }}
+                      sheets={data?.sheets}
+                    />
                   </div>
                 </details>
               )}

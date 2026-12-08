@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useAuth } from '@/auth/AuthContext'
-import { isAbort, loadCapabilities, previewLoad, sampleOf, uploadCreateLoad, uploadLoad, type CsvOptions, type LoadCapabilities, type LoadFormat, type LoadPlan, type LoadResult, type UploadCallbacks, type UploadHandle } from '@/lib/load'
+import { isAbort, loadCapabilities, previewLoad, previewSampleOf, uploadCreateLoad, uploadLoad, type CsvOptions, type LoadCapabilities, type LoadFormat, type LoadPlan, type LoadResult, type UploadCallbacks, type UploadHandle, type XlsxOptions } from '@/lib/load'
 import type { Namespace } from '@/lib/namespace'
 
 /** What loading the server allows (off when /auth/me does not report it). */
@@ -40,15 +40,23 @@ export function useDebounced<T>(value: T, ms: number): T {
  * mapping). Runs again when the file or an option changes; text options are
  * debounced. The last answer for the same file stays shown meanwhile.
  */
-export function useLoadPreview(args: { cluster: string; wh: string; ns: Namespace; file: File | null; format: LoadFormat | null; csv: CsvOptions; table?: string; formatVersion?: number }) {
+export function useLoadPreview(args: { cluster: string; wh: string; ns: Namespace; file: File | null; format: LoadFormat | null; csv: CsvOptions; xlsx?: XlsxOptions; table?: string; formatVersion?: number }) {
   const { cluster, wh, ns, file, format, table, formatVersion } = args
   const csv = useDebounced(args.csv, 350)
+  const xlsx = format === 'xlsx' ? (args.xlsx ?? {}) : null
   const id = fileKey(file)
   return useQuery({
-    queryKey: ['load-preview', cluster, wh, ns.join('\u001f'), id, format, format === 'csv' ? csv : null, table ?? '', table ? 0 : (formatVersion ?? 0)],
+    queryKey: ['load-preview', cluster, wh, ns.join('\u001f'), id, format, format === 'csv' ? csv : xlsx, table ?? '', table ? 0 : (formatVersion ?? 0)],
     queryFn: async ({ signal }) => {
-      const sample = await sampleOf(file!, format!)
-      return previewLoad(cluster, wh, ns, { format: format!, csv: format === 'csv' ? csv : {}, fileSize: file!.size, table, formatVersion: table ? undefined : formatVersion }, sample, signal)
+      const { sample, ranges } = await previewSampleOf(file!, format!)
+      return previewLoad(
+        cluster,
+        wh,
+        ns,
+        { format: format!, csv: format === 'csv' ? csv : {}, fileSize: file!.size, table, formatVersion: table ? undefined : formatVersion, ...(xlsx ? { xlsx } : {}), ...(ranges ? { ranges } : {}) },
+        sample,
+        signal,
+      )
     },
     enabled: !!file && !!format,
     retry: false,
