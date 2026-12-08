@@ -36,7 +36,8 @@ func TestPreviewGeoColumnsReadLocally(t *testing.T) {
 			t.Fatalf("create %s: %d %v", name, resp.StatusCode, out)
 		}
 	}
-	create("plain", `{"id":2,"name":"v","type":"variant","required":false}`)
+	create("plain", `{"id":2,"name":"s","type":"string","required":false}`)
+	create("vari", `{"id":2,"name":"v","type":"variant","required":false}`)
 	create("geo", `{"id":2,"name":"g","type":"geometry(srid:4326)","required":false}`)
 	create("broken", `{"id":2,"name":"n","type":"string","required":false}`)
 	create("nested", `{"id":2,"name":"s","type":{"type":"list","element-id":3,"element-required":false,"element":{"type":"struct","fields":[{"id":4,"name":"area","type":"geography(srid:4326, karney)","required":false}]}},"required":false}`)
@@ -47,7 +48,7 @@ func TestPreviewGeoColumnsReadLocally(t *testing.T) {
 	if n := upstream["/_iceberg/v1/shop/namespaces/sales/tables/plain/preview"]; n != 1 {
 		t.Fatalf("plain preview reached AIStor %d times, want 1 (paths: %v)", n, upstream)
 	}
-	for name, want := range map[string]string{"geo": `geometry columns (column "g")`, "nested": `geography columns (column "s.element.area")`, "broken": `could not read this table (read batch: not implemented: only parquet format is implemented, got parquet)`} {
+	for name, want := range map[string]string{"geo": `geometry columns (column "g")`, "nested": `geography columns (column "s.element.area")`, "vari": `variant values exactly (column "v")`, "broken": `could not read this table (read batch: not implemented: only parquet format is implemented, got parquet)`} {
 		resp, out := alice.do("GET", "/api/c/dev/wh/shop/ns/sales/t/"+name+"/preview?limit=5", "")
 		if resp.StatusCode != 200 || out["source"] != "ui-server" || resp.Header.Get("X-Preview-Source") != "ui-server" || resp.Header.Get("Cache-Control") != "no-store" {
 			t.Fatalf("%s preview: %d %v %v", name, resp.StatusCode, out, resp.Header)

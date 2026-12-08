@@ -57,8 +57,9 @@ type Route struct {
 }
 
 // LocalRead hands a request to Deps.LocalRead, which answers it from the
-// table's files instead of AIStor. Reason is shown to the user; Refusal is
-// answered instead when the server has no local reader.
+// table's files instead of AIStor. Reason is shown to the user. Refusal is
+// answered instead when the server has no local reader; without one, the
+// request goes to AIStor as usual.
 type LocalRead struct {
 	Reason  string
 	Refusal *GuardError

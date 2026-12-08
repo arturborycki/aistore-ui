@@ -141,7 +141,9 @@ All notable changes to this project are documented here. Versions follow
   other values have the same forms as AIStor's preview. The Preview tab
   says the UI server read the rows, and why. Files without Iceberg field
   ids are matched by column name when the table has no name mapping.
-- docs/AISTOR_ISSUES.md: the two AIStor preview bugs, written up to file
+- Tables with `variant` columns are previewed by the UI server as well:
+  AIStor's preview shows an empty array in a shredded variant as null.
+- docs/AISTOR_ISSUES.md: three AIStor preview bugs, written up to file
   with MinIO.
 
 ### Development
