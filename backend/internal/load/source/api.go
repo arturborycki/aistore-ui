@@ -245,6 +245,17 @@ func CheckMapping(target *iceberg.Schema, fileTypes *iceberg.Schema, mapping []C
 	return checkMapping(target, fileTypes, nil, mapping)
 }
 
+// CheckMappingFormat is CheckMapping with the rules of one input format:
+// for NDJSON, a file column of objects or arrays may also load into a
+// string table column (as JSON text), which Open supports. For CSV and
+// Parquet it is CheckMapping.
+func CheckMappingFormat(format Format, target *iceberg.Schema, fileTypes *iceberg.Schema, mapping []ColumnMapping, formatVersion int) []Warning {
+	if format == NDJSON {
+		return checkMappingWith(target, fileTypes, nil, mapping, jsonConvertible)
+	}
+	return CheckMapping(target, fileTypes, mapping, formatVersion)
+}
+
 // DefaultMapping matches file columns to table columns by name,
 // case-insensitively.
 func DefaultMapping(target *iceberg.Schema, fileColumns []string) []ColumnMapping {

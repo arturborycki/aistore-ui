@@ -477,6 +477,23 @@ func TestNDJSONMapping(t *testing.T) {
 	if blocking(CheckMapping(bad, p.Schema, DefaultMapping(bad, p.Columns), 2)) == nil {
 		t.Fatal("list into long should block")
 	}
+	// A struct or list into a string column: JSON text, for NDJSON only.
+	asText := schemaOf(opt("Tags", iceberg.PrimitiveTypes.String), opt("o", iceberg.PrimitiveTypes.String))
+	m = DefaultMapping(asText, p.Columns)
+	if blocking(CheckMapping(asText, p.Schema, m, 2)) == nil {
+		t.Fatal("CheckMapping: nested into string should block")
+	}
+	ws := CheckMappingFormat(NDJSON, asText, p.Schema, m, 2)
+	if blocking(ws) != nil || !hasWarning(ws, "loaded as JSON text") {
+		t.Fatalf("CheckMappingFormat: %v", ws)
+	}
+	if blocking(CheckMappingFormat(Parquet, asText, p.Schema, m, 2)) == nil {
+		t.Fatal("CheckMappingFormat(Parquet): nested into string should block")
+	}
+	rows, _, err = openJSON(t, text, asText, m, Options{}, Limits{}, 0)
+	if err != nil || rows[0] != `["a"]|{"x":1}` {
+		t.Fatalf("rows %v err %v", rows, err)
+	}
 }
 
 func BenchmarkOpenNDJSON(b *testing.B) {
