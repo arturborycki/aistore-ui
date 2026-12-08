@@ -1,8 +1,11 @@
 package source
 
 import (
+	"cmp"
 	"fmt"
 	"math"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -15,18 +18,47 @@ import (
 	"github.com/apache/iceberg-go"
 )
 
-// errSink collects row errors up to MaxRowErrors.
+// errSink collects row errors up to MaxRowErrors. In skip mode (skip.go)
+// it keeps instead the first error of every bad row of the current batch.
 type errSink struct {
 	errs []RowError
+	skip bool
+	bad  map[int64]RowError // skip mode: by Row
 }
 
 func (s *errSink) add(e RowError) {
+	if s.skip {
+		if s.bad == nil {
+			s.bad = map[int64]RowError{}
+		}
+		if _, seen := s.bad[e.Row]; !seen {
+			s.bad[e.Row] = e
+		}
+		return
+	}
 	if len(s.errs) < MaxRowErrors {
 		s.errs = append(s.errs, e)
 	}
 }
 
-func (s *errSink) full() bool { return len(s.errs) >= MaxRowErrors }
+// full reports that the failing load has enough errors to report (never
+// in skip mode, where every bad row must be found).
+func (s *errSink) full() bool { return !s.skip && len(s.errs) >= MaxRowErrors }
+
+// takeBad returns the current batch's bad rows in file order and forgets
+// them (skip mode).
+func (s *errSink) takeBad() []RowError {
+	if len(s.bad) == 0 {
+		return nil
+	}
+	out := make([]RowError, 0, len(s.bad))
+	for _, e := range s.bad {
+		out = append(out, e)
+	}
+	slices.SortFunc(out, func(a, b RowError) int { return cmp.Compare(a.Row, b.Row) })
+	clear(s.bad)
+	return out
+}
 
 // arrConv converts Arrow arrays read from a Parquet file into the target
 // column's Arrow type. Values it cannot convert become row errors.
@@ -34,10 +66,28 @@ type arrConv struct {
 	mem  memory.Allocator
 	sink *errSink
 	base int64 // rows before this batch
+	// row maps an index into the array being converted to the batch row
+	// holding it (nil: the same; set for list elements and map entries).
+	row func(int) int
 }
 
-func (c *arrConv) fail(row int, col, msg string) {
-	c.sink.add(RowError{Row: c.base + int64(row) + 1, Column: col, Message: msg})
+func (c *arrConv) fail(i int, col, msg string) {
+	if c.row != nil {
+		i = c.row(i)
+	}
+	c.sink.add(RowError{Row: c.base + int64(i) + 1, Column: col, Message: msg})
+}
+
+// child is the converter for the values of a list-like array whose
+// offsets (as built by listParts) are off.
+func (c *arrConv) child(off *memory.Buffer, n int) *arrConv {
+	return &arrConv{mem: c.mem, sink: c.sink, base: c.base, row: func(k int) int {
+		r := rowOf(off, n, k)
+		if c.row != nil {
+			r = c.row(r)
+		}
+		return r
+	}}
 }
 
 // convert returns a new reference: the caller releases it.
@@ -446,12 +496,8 @@ func (c *arrConv) listParts(src array.ListLike) (*memory.Buffer, arrow.Array, er
 // rowOf finds the row holding element k (offsets as built by listParts).
 func rowOf(off *memory.Buffer, n, k int) int {
 	offs := arrow.Int32Traits.CastFromBytes(off.Bytes())
-	for i := range n {
-		if int(offs[i+1]) > k {
-			return i
-		}
-	}
-	return n - 1
+	i := sort.Search(n, func(i int) bool { return int(offs[i+1]) > k })
+	return min(i, n-1)
 }
 
 func (c *arrConv) convertList(src arrow.Array, to *iceberg.ListType, dt *arrow.ListType, col string) (arrow.Array, error) {
@@ -467,7 +513,7 @@ func (c *arrConv) convertList(src arrow.Array, to *iceberg.ListType, dt *arrow.L
 	defer off.Release()
 	defer vals.Release()
 	path := col + ".element"
-	elem, err := c.convert(vals, to.Element, dt.Elem(), path)
+	elem, err := c.child(off, n).convert(vals, to.Element, dt.Elem(), path)
 	if err != nil {
 		return nil, err
 	}
@@ -503,12 +549,13 @@ func (c *arrConv) convertMap(src arrow.Array, to *iceberg.MapType, dt *arrow.Map
 	defer entries.Release()
 	es := entries.(*array.Struct)
 	keyPath, valPath := col+".key", col+".value"
-	keys, err := c.convert(es.Field(0), to.KeyType, dt.KeyType(), keyPath)
+	ec := c.child(off, n)
+	keys, err := ec.convert(es.Field(0), to.KeyType, dt.KeyType(), keyPath)
 	if err != nil {
 		return nil, err
 	}
 	defer keys.Release()
-	vals, err := c.convert(es.Field(1), to.ValueType, dt.ItemType(), valPath)
+	vals, err := ec.convert(es.Field(1), to.ValueType, dt.ItemType(), valPath)
 	if err != nil {
 		return nil, err
 	}
@@ -516,14 +563,18 @@ func (c *arrConv) convertMap(src arrow.Array, to *iceberg.MapType, dt *arrow.Map
 	for k := range keys.Len() {
 		if keys.IsNull(k) {
 			c.fail(rowOf(off, n, k), keyPath, "map key is null")
-			break
+			if !c.sink.skip { // one is enough to fail
+				break
+			}
 		}
 	}
 	if to.ValueRequired && vals.NullN() > 0 {
 		for k := range vals.Len() {
 			if vals.IsNull(k) {
 				c.fail(rowOf(off, n, k), valPath, "required map value is null")
-				break
+				if !c.sink.skip { // one is enough to fail
+					break
+				}
 			}
 		}
 	}

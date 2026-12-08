@@ -291,6 +291,19 @@ func findField(fields []iceberg.NestedField, name string) (iceberg.NestedField, 
 }
 
 func checkMapping(target, fileTypes *iceberg.Schema, fileColumns []string, mapping []ColumnMapping) []Warning {
+	return checkMappingWith(target, fileTypes, fileColumns, mapping, convertible)
+}
+
+// jsonConvertible is convertible for NDJSON input, where an object or an
+// array also loads into a string column, as JSON text.
+func jsonConvertible(from, to iceberg.Type) conversion {
+	if _, ok := to.(iceberg.StringType); ok && isNested(from) {
+		return lossy("objects and arrays are loaded as JSON text")
+	}
+	return convertible(from, to)
+}
+
+func checkMappingWith(target, fileTypes *iceberg.Schema, fileColumns []string, mapping []ColumnMapping, convertible func(from, to iceberg.Type) conversion) []Warning {
 	var out []Warning
 	block := func(col, format string, a ...any) {
 		out = append(out, Warning{Column: col, Message: fmt.Sprintf(format, a...), Blocking: true})
