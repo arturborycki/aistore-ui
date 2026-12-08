@@ -244,11 +244,14 @@ type Result struct {
 // in some files and not in others.
 type VariantShredding struct {
 	Column string `json:"column"`
-	// Files is how many data files were checked (the first 64), of
-	// TotalFiles; ShreddedFiles how many of them shred the column.
+	// Files is how many data files were checked, of TotalFiles (the first
+	// 64 are read back); ShreddedFiles how many of the checked ones shred
+	// the column. Unchecked counts files among the first 64 whose footer
+	// could not be read in time.
 	Files         int `json:"files"`
 	TotalFiles    int `json:"totalFiles"`
 	ShreddedFiles int `json:"shreddedFiles"`
+	Unchecked     int `json:"unchecked,omitempty"`
 	// Fields are the top-level object fields stored as typed columns, those
 	// in the most files first (at most 10); MoreFields counts the others.
 	Fields     []string `json:"fields,omitempty"`

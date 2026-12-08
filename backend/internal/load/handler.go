@@ -1036,6 +1036,10 @@ func replayed(s *table.Snapshot, loadID string) *Result {
 		res.DataFiles = n
 		res.BytesWritten, _ = strconv.ParseInt(s.Summary.Properties["added-files-size"], 10, 64)
 		res.SkippedRows, _ = strconv.ParseInt(s.Summary.Properties[SummarySkippedRows], 10, 64)
+		if s.Summary.Properties[SummaryShredVariants] == "true" {
+			// The report (Result.Variants) comes from the write, not the summary.
+			res.Warnings = append(res.Warnings, source.Warning{Message: "the variant columns were written shredded; what was shredded is reported only by the load that wrote the files, not by a repeated one"})
+		}
 	}
 	return res
 }

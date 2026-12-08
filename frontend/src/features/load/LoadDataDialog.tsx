@@ -302,7 +302,7 @@ export function LoadDataDialog({
                       view={view}
                       columns={columns}
                       format={format}
-                      shredHint={canShred && formatVersion >= 3}
+                      shredHint={canShred && formatVersion >= 3 ? (shred ? 'on' : 'off') : null}
                       fileTypes={new Map((data.schema?.fields ?? []).map((f) => [f.name, typeLabel(f.type)]))}
                       encodings={encodings}
                       onChange={(col, file) => setOverrides((o) => ({ ...o, [col]: file }))}
@@ -524,8 +524,8 @@ function MappingTable({
   view: NonNullable<ReturnType<typeof mappingView>>
   columns: string[]
   format: LoadFormat
-  /** point variant rows at the shredding option (offered for this table) */
-  shredHint: boolean
+  /** variant rows point at the shredding option: null when it is not offered, else whether it is ticked */
+  shredHint: 'on' | 'off' | null
   fileTypes: Map<string, string>
   encodings: EncodingChoice
   onChange: (tableColumn: string, fileColumn: string) => void
@@ -574,11 +574,13 @@ function MappingTable({
                   {r.file && v3Hint(r.type, format, r.fileType) && (
                     <p className="text-[12px] text-subtle">
                       {v3Hint(r.type, format, r.fileType)}
-                      {shredHint && v3LoadKind(r.type) === 'variant' && ' Shredding can be turned on under the options below.'}
+                      {shredHint && v3LoadKind(r.type) === 'variant' && (shredHint === 'on' ? ' Shredding is on for this load.' : ' Shredding can be turned on under the options below.')}
                     </p>
                   )}
                   {r.notes
-                    // The v3 hint above already says how values are read.
+                    // The v3 hint above already says how values are read, failure
+                    // and quoting rules included, for every source format and
+                    // target the server sends a hint for (mapping.test.ts).
                     .filter((n) => !(n.hint && r.file && v3Hint(r.type, format, r.fileType)))
                     .map((n, i) => (
                       <p key={i} className={cn('text-[12px]', n.blocking ? 'text-danger' : n.hint ? 'text-subtle' : 'text-warning')}>

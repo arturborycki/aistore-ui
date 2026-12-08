@@ -242,6 +242,14 @@ func TestXLSXCells(t *testing.T) {
 		!strings.Contains(ws, "column `n`: 1 sampled cells hold Excel errors (such as #N/A)") {
 		t.Fatalf("warnings %s", ws)
 	}
+	// Error cells and formulas matter whatever the column loads into: they
+	// are not inference warnings (the UI hides only those for variant and
+	// geometry targets).
+	for _, w := range p.Warnings {
+		if w.Inference && (strings.Contains(w.Message, "Excel errors") || strings.Contains(w.Message, "formulas")) {
+			t.Errorf("marked as inference: %+v", w)
+		}
+	}
 
 	sc := schemaOf(opt("name", iceberg.PrimitiveTypes.String), opt("n", iceberg.PrimitiveTypes.Int64),
 		opt("when", iceberg.PrimitiveTypes.String), opt("flag", iceberg.PrimitiveTypes.Bool))

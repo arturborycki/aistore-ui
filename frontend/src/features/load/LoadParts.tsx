@@ -6,7 +6,7 @@ import { Checkbox } from '@/components/ui/switch'
 import { TagInput } from '@/components/ui/tag-input'
 import { cn } from '@/lib/cn'
 import { formatBytes, formatNumber } from '@/lib/format'
-import { acceptFor, formatLabel, formatOfName, GEO_ENCODINGS, messageWithoutColumn, shreddingText, type CsvOptions, type GeoEncoding, type LoadCapabilities, type LoadFailure, type LoadFormat, type LoadPlan, type LoadResult, type LoadWarning, type PreviewCell, type RowError, type XlsxOptions } from '@/lib/load'
+import { acceptFor, formatLabel, formatOfName, GEO_ENCODINGS, messageWithoutColumn, shreddingSummary, shreddingText, type CsvOptions, type GeoEncoding, type LoadCapabilities, type LoadFailure, type LoadFormat, type LoadPlan, type LoadResult, type LoadWarning, type PreviewCell, type RowError, type XlsxOptions } from '@/lib/load'
 import type { UploadState } from './useLoad'
 
 const selectCls = 'h-8 rounded-[var(--radius-control)] border border-border-control bg-bg px-2 text-[13px] disabled:opacity-60'
@@ -574,7 +574,7 @@ export function resultSummary(r: LoadResult): string {
   if (r.replaced) parts.push(`${count(r.removedRows ?? 0, 'row')} removed`)
   if (r.skippedRows) parts.push(`${count(r.skippedRows, 'row')} skipped`)
   if (r.addedColumns?.length) parts.push(`${r.addedColumns.length === 1 ? 'column' : 'columns'} ${r.addedColumns.join(', ')} added`)
-  for (const v of r.variants ?? []) parts.push(`${v.column} ${v.shreddedFiles === 0 ? 'not shredded' : v.shreddedFiles < v.files ? 'partly shredded' : 'shredded'}`)
+  for (const v of r.variants ?? []) parts.push(shreddingSummary(v))
   return parts.join(' · ')
 }
 
@@ -621,7 +621,7 @@ export function LoadResultPanel({ result, title, actions }: { result: LoadResult
           </li>
         )}
         {(result.variants ?? []).map((v) => (
-          <li key={v.column} className={cn(v.shreddedFiles === 0 && 'text-warning')}>
+          <li key={v.column} className={cn(v.files > 0 && v.shreddedFiles === 0 && 'text-warning')}>
             Shredding of <span className="font-mono">{v.column}</span>: {shreddingText(v)}
           </li>
         ))}

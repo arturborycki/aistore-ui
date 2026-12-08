@@ -116,12 +116,15 @@ export function v3Hint(type: IcebergType | undefined, format: LoadFormat, fileTy
   if (!k) return null
   if (k === 'variant') {
     if (format === 'ndjson') return 'Each JSON value is stored as a variant value.'
-    if (format === 'parquet') return fileType === 'variant' ? 'Variant values are copied.' : 'Values are read as JSON text.'
+    if (format === 'parquet') return fileType === 'variant' ? 'Variant values are copied.' : 'Text is read as JSON: objects, arrays, numbers, true/false and "quoted" text. Text that is not valid JSON fails the load.'
     return 'Values are read as JSON: objects, arrays, numbers, true/false and "quoted" text. Other text fails the row.'
   }
   const params = typeof type === 'string' ? /\((.*)\)/.exec(type)?.[1] : undefined
   const crs = params ? (k === 'geography' ? `The column's CRS and edges (${params}) apply` : `The column's CRS (${params}) applies`) : `The column's default CRS (OGC:CRS84) applies`
-  if (format === 'parquet' && fileType !== 'string') return `WKB values are checked and copied. ${crs}; values are not reprojected.`
+  if (format === 'parquet' && fileType !== 'string') {
+    const copy = fileType === 'binary' ? 'Bytes are read as WKB; a value that is not WKB fails the load.' : 'WKB values are checked and copied.'
+    return `${copy} ${crs}; values are not reprojected.`
+  }
   // How values are read (the server's hint notes say the same).
   let read = 'Text is read as WKT, hexadecimal WKB or GeoJSON; a value that does not parse fails the load.'
   if (format === 'ndjson') {

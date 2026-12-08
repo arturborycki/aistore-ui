@@ -101,6 +101,12 @@ func TestInferNDJSONTypes(t *testing.T) {
 				if tc.warn != "" && !hasWarning(p.Warnings, tc.warn) && !(fv == 3 && tc.v3 != "" && tc.warn == "truncated") {
 					t.Fatalf("no warning %q in %v", tc.warn, p.Warnings)
 				}
+				// Warnings about the inferred type are marked as such.
+				for _, w := range p.Warnings {
+					if !w.Inference {
+						t.Errorf("warning not marked as inference: %+v", w)
+					}
+				}
 				if f := p.Schema.Field(1); f.Required {
 					t.Fatal("inferred columns are optional")
 				}

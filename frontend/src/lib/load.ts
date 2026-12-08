@@ -76,6 +76,8 @@ export interface LoadWarning {
   blocking?: boolean
   /** only says how values are read into a variant, geometry or geography column; not a problem */
   hint?: boolean
+  /** preview: only about the type inferred for the column (mixed JSON types, no values...) */
+  inference?: boolean
 }
 
 /**
@@ -91,15 +93,17 @@ export function messageWithoutColumn(w: LoadWarning): string {
 }
 
 /**
- * Leaves out the preview's inference warnings (mixed JSON types, no values
- * in the sample...) about file columns read into variant, geometry or
- * geography columns, nested paths included: those columns take the values
- * as they are, so the inferred type does not matter.
+ * Leaves out the preview's type-inference warnings (those the server marks
+ * `inference`: mixed JSON types, no values in the sample...) about file
+ * columns read into variant, geometry or geography columns, nested paths
+ * included: those columns take the values as they are, so the inferred type
+ * does not matter. Every other warning stays (Excel error cells, formulas
+ * without a result, renamed or dropped columns...): it still applies.
  */
 export function withoutV3Sources(warnings: LoadWarning[] | null | undefined, sources: string[]): LoadWarning[] {
   return (warnings ?? []).filter((w) => {
     const col = w.column
-    return !col || !sources.some((c) => col === c || col.startsWith(c + '.'))
+    return !w.inference || !col || !sources.some((c) => col === c || col.startsWith(c + '.'))
   })
 }
 
@@ -295,30 +299,47 @@ export interface LoadResult {
 /** load.VariantShredding: how a load wrote one variant column with shredVariants. */
 export interface VariantShredding {
   column: string
-  /** data files checked (the first 64) of totalFiles, and how many of them shred the column */
+  /** data files checked of totalFiles (the first 64 are read back), and how many of the checked ones shred the column */
   files: number
   totalFiles: number
   shreddedFiles: number
+  /** files among the first 64 whose footer could not be read in time */
+  unchecked?: number
   /** top-level object fields stored as typed columns, those in the most files first (at most 10) */
   fields?: string[] | null
   moreFields?: number
-  /** layouts that type the value as a whole: "array", or a Parquet type such as "String" */
+  /** layouts that type the value as a whole: "array", or a type such as "string" or "decimal(9,2)" */
   whole?: string[] | null
 }
 
 /** What a shredded load did to one variant column: a sentence to follow the column's name. */
 export function shreddingText(v: VariantShredding): string {
+  if (v.files === 0) return 'unknown: the data files could not be checked.'
   if (v.shreddedFiles === 0) {
-    return 'not shredded: in each data file its values mix kinds (such as objects and arrays), or no field has one type in enough of them. It is stored as with the option off.'
+    return `not shredded: in each data file checked, its values mix kinds (such as objects and arrays), or no field has one type in enough of them. It is stored as with the option off.${checkedText(v)}`
   }
   const parts: string[] = []
   const fields = v.fields ?? []
   if (fields.length) parts.push(`${fields.join(', ')}${v.moreFields ? ` and ${v.moreFields} more ${v.moreFields === 1 ? 'field' : 'fields'}` : ''} stored as typed columns`)
-  for (const w of v.whole ?? []) parts.push(w === 'array' ? 'arrays stored as typed lists' : `values stored as typed ${w.toLowerCase()}`)
-  let text = parts.join('; ')
-  if (v.shreddedFiles < v.files) text += ` in ${v.shreddedFiles} of ${v.files} data files (the others are not shredded)`
-  if (v.files < v.totalFiles) text += `; the first ${v.files} of ${v.totalFiles} data files were checked`
-  return text + '.'
+  for (const w of v.whole ?? []) parts.push(w === 'array' ? 'arrays stored as typed lists' : `values stored as typed ${w}`)
+  // The file count comes first, so it is read as applying to all of it.
+  let text = v.shreddedFiles < v.files ? `in ${v.shreddedFiles} of ${v.files} data files, ${parts.join('; ')}. The others are not shredded.` : `${parts.join('; ')}.`
+  text += checkedText(v)
+  return text
+}
+
+/** " Of N data files, M were checked." and " K could not be checked." when not all were. */
+function checkedText(v: VariantShredding): string {
+  let text = ''
+  if (v.files + (v.unchecked ?? 0) < v.totalFiles) text += ` Of ${v.totalFiles} data files, the first ${v.files + (v.unchecked ?? 0)} were checked.`
+  if (v.unchecked) text += ` ${v.unchecked} ${v.unchecked === 1 ? 'file' : 'files'} could not be checked.`
+  return text
+}
+
+/** For a toast: "doc shredded", "doc not shredded (64 of 200 files checked)". */
+export function shreddingSummary(v: VariantShredding): string {
+  const state = v.files === 0 ? 'shredding not checked' : v.shreddedFiles === 0 ? 'not shredded' : v.shreddedFiles < v.files ? 'partly shredded' : 'shredded'
+  return `${v.column} ${state}${v.files < v.totalFiles ? ` (${v.files} of ${v.totalFiles} files checked)` : ''}`
 }
 
 // ---------------------------------------------------------------- Phase 3: add existing Parquet files

@@ -134,13 +134,7 @@ func (j *job) writeData(ctx context.Context, cancelWrite context.CancelFunc, tbl
 			j.summary = map[string]string{}
 		}
 		j.summary[SummaryShredVariants] = "true"
-		vs, err := j.shredReport(ctx, out.files, j.shredColumns)
-		if err != nil {
-			// The files are written; only the report is missing.
-			out.warnings = append(out.warnings, source.Warning{Message: "could not read back how the variant columns were shredded: " + err.Error()})
-		} else {
-			out.variants = vs
-		}
+		out.variants = j.shredReport(ctx, out.files, j.shredColumns)
 	}
 	return out, nil
 }

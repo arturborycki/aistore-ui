@@ -812,8 +812,11 @@ describe('Phase 3: variant and geometry columns', () => {
     expect(screen.queryByRole('checkbox', { name: /^Shred variant columns/ })).toBeNull()
     await userEvent.selectOptions(screen.getByLabelText('File column for doc'), 'doc')
     await userEvent.click(screen.getByRole('checkbox', { name: /^Shred variant columns/ }))
-    // Once ticked, the risk reads as a warning.
+    // Once ticked, the risk reads as a warning, and the row no longer
+    // points at the option.
     expect(screen.getByText(/Not every reader can read shredded files/).closest('p')).toHaveClass('text-warning')
+    expect(screen.queryByText(/Shredding can be turned on/)).toBeNull()
+    expect(screen.getByText(/Shredding is on for this load\./)).toBeVisible()
     await userEvent.click(screen.getByRole('button', { name: 'Load' }))
     await waitFor(() => expect(FakeXHR.last).not.toBeNull())
     expect(sentPlan()).toMatchObject({ shredVariants: true })
@@ -833,7 +836,7 @@ describe('Phase 3: variant and geometry columns', () => {
     await userEvent.click(await screen.findByRole('checkbox', { name: /^Shred variant columns/ }))
     await userEvent.click(screen.getByRole('button', { name: 'Load' }))
     const result = await screen.findByRole('region', { name: 'Data loaded' })
-    expect(within(result).getByText(/not shredded: in each data file its values mix kinds/)).toHaveClass('text-warning')
+    expect(within(result).getByText(/not shredded: in each data file checked, its values mix kinds/)).toHaveClass('text-warning')
     expect(within(screen.getByRole('region', { name: 'Notifications', hidden: true })).getByText(/doc not shredded/)).toBeInTheDocument()
   })
 
@@ -844,9 +847,12 @@ describe('Phase 3: variant and geometry columns', () => {
         ...appendV3,
         mapping: [...appendV3.mapping.slice(0, 2), { table: 'shape', file: 'wkt' }],
         warnings: [
-          { column: 'doc', message: 'column `doc`: values have different JSON types (object, array); typed as string, holding objects and arrays as JSON text' },
-          { column: 'doc.tags', message: 'column `doc.tags`: values have different JSON types (string, number); typed as string' },
-          { column: 'id', message: 'column `id`: integers above 2^53 lose precision' },
+          { column: 'doc', message: 'column `doc`: values have different JSON types (object, array); typed as string, holding objects and arrays as JSON text', inference: true },
+          { column: 'doc.tags', message: 'column `doc.tags`: values have different JSON types (string, number); typed as string', inference: true },
+          { column: 'wkt', message: 'column `wkt`: 2 of 3 sampled values are not dates; typed as string', inference: true },
+          // Not about the inferred type: it stays, though wkt feeds a geometry column.
+          { column: 'wkt', message: 'column `wkt`: 1 sampled cells hold Excel errors (such as #N/A); the load fails on them unless error cells load as null or bad rows are skipped' },
+          { column: 'id', message: 'column `id`: integers above 2^53 lose precision', inference: true },
         ],
         problems: [
           { column: 'doc', message: 'column `doc` (from `doc`): text is read as JSON; values that are not valid JSON fail the load', hint: true },
@@ -857,17 +863,20 @@ describe('Phase 3: variant and geometry columns', () => {
     openDialog()
     await userEvent.upload(await screen.findByLabelText('File to load'), placesFile())
     const warnings = await screen.findByRole('list', { name: 'Warnings' })
-    expect(within(warnings).getAllByRole('listitem')).toHaveLength(1)
+    const items = within(warnings).getAllByRole('listitem')
+    expect(items).toHaveLength(2)
     // The column is printed once.
-    expect(warnings).toHaveTextContent(/^id: integers above 2\^53 lose precision$/)
+    expect(items[0]).toHaveTextContent(/^wkt: 1 sampled cells hold Excel errors \(such as #N\/A\); the load fails on them/)
+    expect(items[1]).toHaveTextContent(/^id: integers above 2\^53 lose precision$/)
     expect(screen.queryByText(/different JSON types/)).toBeNull()
+    expect(screen.queryByText(/not dates/)).toBeNull()
     // The row hint says how values are read; the server's note is not repeated.
     expect(screen.getByText(/^Text is read as WKT, hexadecimal WKB or GeoJSON; a value that does not parse fails the load\. Stored as WKB/)).toBeVisible()
     expect(screen.queryByText(/text is read as WKT, hexadecimal WKB or GeoJSON; values that do not parse/)).toBeNull()
     expect(screen.queryByText(/text is read as JSON; values that are not valid JSON/)).toBeNull()
     // Without a file column, the inference warnings come back.
     await userEvent.selectOptions(screen.getByLabelText('File column for doc'), '')
-    expect(within(screen.getByRole('list', { name: 'Warnings' })).getAllByRole('listitem')).toHaveLength(3)
+    expect(within(screen.getByRole('list', { name: 'Warnings' })).getAllByRole('listitem')).toHaveLength(4)
   })
 
   it('leaves shredding out on servers without the feature', async () => {
