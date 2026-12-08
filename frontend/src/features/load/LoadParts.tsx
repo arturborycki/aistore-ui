@@ -6,7 +6,7 @@ import { Checkbox } from '@/components/ui/switch'
 import { TagInput } from '@/components/ui/tag-input'
 import { cn } from '@/lib/cn'
 import { formatBytes, formatNumber } from '@/lib/format'
-import { acceptFor, formatLabel, formatOfName, type CsvOptions, type LoadCapabilities, type LoadFailure, type LoadFormat, type LoadPlan, type LoadResult, type LoadWarning, type PreviewCell, type RowError, type XlsxOptions } from '@/lib/load'
+import { acceptFor, formatLabel, formatOfName, GEO_ENCODINGS, type CsvOptions, type GeoEncoding, type LoadCapabilities, type LoadFailure, type LoadFormat, type LoadPlan, type LoadResult, type LoadWarning, type PreviewCell, type RowError, type XlsxOptions } from '@/lib/load'
 import type { UploadState } from './useLoad'
 
 const selectCls = 'h-8 rounded-[var(--radius-control)] border border-border-control bg-bg px-2 text-[13px] disabled:opacity-60'
@@ -332,6 +332,28 @@ export function SkipBadRowsOption({ value, onChange, disabled }: { value: SkipFo
         {problem ?? 'Rows with a value that does not convert are left out and listed after the load; one more than this fails it. A damaged file still fails.'}
       </p>
     </div>
+  )
+}
+
+// ---------------------------------------------------------------- geometry encoding
+
+/** How a file column's text holds geometries (ColumnMapping.encoding). */
+export function GeoEncodingSelect({ label, value, onChange, disabled }: { label: string; value: GeoEncoding; onChange: (v: GeoEncoding) => void; disabled?: boolean }) {
+  return (
+    <select
+      aria-label={label}
+      title="How the file writes geometries: Detect reads GeoJSON objects, hexadecimal WKB (or PostGIS EWKB) and WKT"
+      value={value}
+      disabled={disabled}
+      onChange={(e) => onChange(e.target.value as GeoEncoding)}
+      className="h-7 rounded-[var(--radius-control)] border border-border-control bg-bg px-1.5 text-[12px] disabled:opacity-60"
+    >
+      {GEO_ENCODINGS.map((o) => (
+        <option key={o.value} value={o.value}>
+          {o.label}
+        </option>
+      ))}
+    </select>
   )
 }
 
