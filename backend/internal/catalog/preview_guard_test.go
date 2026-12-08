@@ -54,6 +54,7 @@ func TestPreviewFallback(t *testing.T) {
 	}{
 		{500, "We encountered an internal error, please try again.: cause(read batch: not implemented: only parquet format is implemented, got parquet)", "could not read this table (read batch: not implemented: only parquet format is implemented, got parquet), so"},
 		{500, "scan table: delete files", "could not read this table (scan table: delete files)"},
+		{500, "x: cause(read batch: not implemented) request-id=abc", "could not read this table (read batch: not implemented), so"},
 		{500, "disk full", ""},
 		{403, "not implemented", ""},
 		{404, "no such table", ""},
@@ -61,6 +62,24 @@ func TestPreviewFallback(t *testing.T) {
 		got := previewFallback(c.status, c.msg)
 		if c.want == "" && got != "" || c.want != "" && !strings.Contains(got, c.want) {
 			t.Errorf("previewFallback(%d, %q) = %q, want %q", c.status, c.msg, got, c.want)
+		}
+	}
+}
+
+// When the schema cannot be checked, the preview never goes to AIStor.
+func TestGuardPreviewUncheckedSchema(t *testing.T) {
+	p := &Params{Warehouse: "w", Namespace: []string{"n"}, Name: "t"}
+	for name, body := range map[string]string{
+		"no current schema": `{"metadata":{"current-schema-id":3,"schemas":[{"schema-id":0,"fields":[]}]}}`,
+		"bad fields":        `{"metadata":{"current-schema-id":0,"schemas":[{"schema-id":0,"fields":{"x":1}}]}}`,
+		"not JSON":          `{"metadata":`,
+	} {
+		err := guardPreview(p, func(*aistor.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})
+		var lr *LocalRead
+		if !errors.As(err, &lr) || lr.Refusal == nil || lr.Refusal.Status != http.StatusBadGateway {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 }
