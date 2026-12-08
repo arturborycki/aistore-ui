@@ -69,9 +69,19 @@ func guardPreview(p *Params, do func(*aistor.Request) (*http.Response, error)) e
 			Schemas         []json.RawMessage `json:"schemas"`
 		} `json:"metadata"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxGuardMetadata)).Decode(&lt); err != nil {
-		return &GuardError{Status: http.StatusBadGateway, Code: "UpstreamError", Msg: "the table metadata could not be read"}
+	// When the schema cannot be checked, AIStor must not be asked (the
+	// table may have a geometry column): the local reader answers, or the
+	// preview is refused.
+	unchecked := func(why string) error {
+		return &LocalRead{
+			Reason:  "The UI server read these rows because it could not check the table's columns before asking AIStor (" + why + ").",
+			Refusal: &GuardError{Status: http.StatusBadGateway, Code: "UpstreamError", Msg: "the table metadata could not be read (" + why + ")"},
+		}
 	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxGuardMetadata)).Decode(&lt); err != nil {
+		return unchecked("the metadata is unreadable or larger than 64 MiB")
+	}
+	found := false
 	for _, raw := range lt.Metadata.Schemas {
 		var s struct {
 			ID     int             `json:"schema-id"`
@@ -80,6 +90,11 @@ func guardPreview(p *Params, do func(*aistor.Request) (*http.Response, error)) e
 		if json.Unmarshal(raw, &s) != nil || s.ID != lt.Metadata.CurrentSchemaID {
 			continue
 		}
+		var fields []json.RawMessage
+		if json.Unmarshal(s.Fields, &fields) != nil {
+			return unchecked("the current schema has no readable fields")
+		}
+		found = true
 		if col, typ := unsupportedPreviewColumn(s.Fields, "", previewUnsupportedTypes); col != "" {
 			return &LocalRead{
 				Reason: fmt.Sprintf("AIStor's preview cannot read %s columns (column %q), so the UI server read these rows from the table's data files.", typ, col),
@@ -90,6 +105,9 @@ func guardPreview(p *Params, do func(*aistor.Request) (*http.Response, error)) e
 		if col, typ := unsupportedPreviewColumn(s.Fields, "", previewInexactTypes); col != "" {
 			return &LocalRead{Reason: fmt.Sprintf("AIStor's preview does not always show %s values exactly (column %q), so the UI server read these rows from the table's data files.", typ, col)}
 		}
+	}
+	if !found {
+		return unchecked("the current schema is not in the metadata")
 	}
 	return nil
 }
@@ -159,7 +177,10 @@ func previewFallback(status int, msg string) string {
 	// "We encountered an internal error, please try again.: cause(read
 	// batch: ...)": the cause is the useful part.
 	if i := strings.Index(msg, "cause("); i >= 0 {
-		msg = strings.TrimSuffix(msg[i+len("cause("):], ")")
+		msg = msg[i+len("cause("):]
+		if j := strings.LastIndexByte(msg, ')'); j >= 0 {
+			msg = msg[:j] // drop the closing parenthesis and anything after it
+		}
 	}
 	return "AIStor's preview could not read this table (" + strings.TrimSpace(msg) + "), so the UI server read these rows from the table's data files."
 }
