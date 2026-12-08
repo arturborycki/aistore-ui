@@ -261,6 +261,7 @@ What real AIStor does that the test server does not model:
 - **The `minio` warehouse** is a reserved, read-only system warehouse. Its namespaces mirror buckets, and it lists placeholder `namespace` tables that cannot be loaded. The UI labels it and hides write actions.
 - **Missing maintenance or encryption configuration** is answered with 404. The UI shows it as "not configured" or "not yet run".
 - **Preview** is read by AIStor itself, which cannot read some layouts (for example, tables with delete files). The UI explains this instead of showing a generic error.
+- **No preview for tables with `geometry` or `geography` columns.** AIStor's preview stops the AIStor server on a geometry column (seen 2026-12-07), so the server refuses to forward such a preview (422 `PreviewUnsupported`) and the Preview tab says why. Read those tables with DuckDB or Spark.
 - **Registering** a metadata file that a live table already uses is refused ("Table already exists"). Register restores tables whose catalog entry was dropped.
 - **New tables** get a table-level compaction configuration with status "disabled".
 - **Snapshot summaries** often omit `total-*` counts (they are optional in Iceberg), so the records, files and size figures show "—" with a note.

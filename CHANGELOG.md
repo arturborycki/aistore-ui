@@ -114,6 +114,13 @@ All notable changes to this project are documented here. Versions follow
     tables to Iceberg v3" (10,000 tables), semantic table pickers (1,000
     tables), activity CSV export (100,000 records).
 
+### Fixed
+- **The UI no longer asks AIStor to preview tables with `geometry` or
+  `geography` columns.** AIStor's preview stops the AIStor server on a
+  geometry column (the connection closes and the server restarts). The
+  server refuses such previews (422 `PreviewUnsupported`), checking the
+  current schema at any depth, and the Preview tab explains why.
+
 ### Development
 - The test catalog supports `remove-schemas` and `remove-partition-specs`.
 - The test server's v3 tables carry statistics files, partition
