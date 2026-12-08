@@ -183,6 +183,9 @@ func (c *Catalog) WriteManifests(objs *ObjectStore) error {
 				if err := writeTableManifests(objs, whName, t); err != nil {
 					return fmt.Errorf("%s: %w", t.name, err)
 				}
+				for path, b := range t.extra {
+					objs.Put(whName, strings.TrimPrefix(path, "s3://"+whName+"/"), b)
+				}
 			}
 		}
 	}

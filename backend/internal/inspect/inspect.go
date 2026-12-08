@@ -98,6 +98,9 @@ type Summary struct {
 	EntriesScanned    int   `json:"entriesScanned"`
 	ManifestsScanned  int   `json:"manifestsScanned"`
 	FilesWithoutStats int   `json:"filesWithoutStats"`
+	// KeyMetadataFiles counts data and delete files (and deletion vectors)
+	// that carry encryption key_metadata.
+	KeyMetadataFiles int `json:"filesWithKeyMetadata,omitempty"`
 }
 
 type Manifest struct {
@@ -116,6 +119,9 @@ type Manifest struct {
 	// FirstRowID is the v3 row-lineage base of a data manifest (manifest
 	// list field 520); null for delete manifests and pre-v3 snapshots.
 	FirstRowID *int64 `json:"firstRowId,omitempty"`
+	// KeyMetadataSize is the length of the manifest's encryption
+	// key_metadata (manifest list field 519); the bytes are never returned.
+	KeyMetadataSize int `json:"keyMetadataSize,omitempty"`
 }
 
 // PartitionValue is one partition field's value, in spec order.
@@ -148,6 +154,9 @@ type File struct {
 	// marks a value assigned from the manifest's first_row_id at read time.
 	FirstRowID          *int64 `json:"firstRowId,omitempty"`
 	FirstRowIDInherited bool   `json:"firstRowIdInherited,omitempty"`
+	// KeyMetadataSize is the length of the file's encryption key_metadata
+	// (field 131). The bytes themselves are opaque and never returned.
+	KeyMetadataSize int `json:"keyMetadataSize,omitempty"`
 }
 
 type Partition struct {
@@ -173,6 +182,12 @@ type Column struct {
 	// BoundsTruncated: writers truncate string/binary bounds (16 characters
 	// by default), so lower/upper are prefixes rather than exact values.
 	BoundsTruncated bool `json:"boundsTruncated,omitempty"`
+	// BBox: geometry/geography bounds, the box covering every file's
+	// bounding box (Lower and Upper are its corners as WKT points).
+	BBox *BBox `json:"bbox,omitempty"`
+	// VariantBounds: variant bounds per normalized JSON path (Lower and
+	// Upper summarise the first few).
+	VariantBounds []VariantBound `json:"variantBounds,omitempty"`
 }
 
 // ---------------------------------------------------------------- metadata
@@ -183,18 +198,33 @@ type tableMeta struct {
 	CurrentSchemaID int          `json:"current-schema-id"`
 	Schemas         []schemaJSON `json:"schemas"`
 	Specs           []struct {
-		SpecID int `json:"spec-id"`
-		Fields []struct {
-			Name      string `json:"name"`
-			Transform string `json:"transform"`
-			SourceID  int    `json:"source-id"`
-		} `json:"fields"`
+		SpecID int             `json:"spec-id"`
+		Fields []specFieldJSON `json:"fields"`
 	} `json:"partition-specs"`
 	Snapshots []struct {
 		ID           json.Number `json:"snapshot-id"`
 		ManifestList string      `json:"manifest-list"`
 		SchemaID     *int        `json:"schema-id"`
 	} `json:"snapshots"`
+}
+
+// specFieldJSON is a partition field. Format v3 multi-argument transforms
+// write source-ids instead of source-id (spec: "For partition fields with a
+// transform with a single argument, only source-id is written. In case of a
+// multi-argument transform, only source-ids is written.").
+type specFieldJSON struct {
+	Name      string `json:"name"`
+	Transform string `json:"transform"`
+	SourceID  *int   `json:"source-id"`
+	SourceIDs []int  `json:"source-ids"`
+}
+
+// Sources returns the field's source column ids, whichever key holds them.
+func (f specFieldJSON) Sources() []int {
+	if f.SourceID != nil {
+		return []int{*f.SourceID}
+	}
+	return f.SourceIDs
 }
 
 type schemaJSON struct {
@@ -327,6 +357,14 @@ func optNum(v any) (int64, bool) {
 	return 0, false
 }
 
+// bytesLen is the length of an optional binary field (0 when null or absent).
+func bytesLen(v any) int {
+	if b, ok := unwrap(v).([]byte); ok {
+		return len(b)
+	}
+	return 0
+}
+
 func optPtr(v any) *int64 {
 	if n, ok := optNum(v); ok {
 		return &n
@@ -404,6 +442,8 @@ type colAgg struct {
 	lower, upper              *Value
 	files                     int
 	truncated                 bool
+	geo                       *geoAgg    // geometry / geography
+	variant                   variantAgg // variant
 }
 
 // Inspect summarises snapshot (empty = current) of a table given its
@@ -465,7 +505,13 @@ func Inspect(ctx context.Context, loadResult []byte, snapshot string, fetch Fetc
 	specs := map[int][]specField{}
 	for _, sp := range md.Specs {
 		for _, f := range sp.Fields {
-			specs[sp.SpecID] = append(specs[sp.SpecID], specField{f.Name, f.Transform, cols[f.SourceID].typ})
+			// The value of a multi-argument transform is shown as is: its
+			// type is not one of the source columns' types.
+			var source string
+			if ids := f.Sources(); len(ids) == 1 {
+				source = cols[ids[0]].typ
+			}
+			specs[sp.SpecID] = append(specs[sp.SpecID], specField{f.Name, f.Transform, source})
 		}
 	}
 
@@ -484,6 +530,7 @@ func Inspect(ctx context.Context, loadResult []byte, snapshot string, fetch Fetc
 			AddedFiles: num(m["added_files_count"]) + num(m["added_data_files_count"]), ExistingFiles: num(m["existing_files_count"]) + num(m["existing_data_files_count"]),
 			DeletedFiles: num(m["deleted_files_count"]) + num(m["deleted_data_files_count"]), AddedRows: num(m["added_rows_count"]), ExistingRows: num(m["existing_rows_count"]),
 			DeletedRows: num(m["deleted_rows_count"]), SequenceNumber: num(m["sequence_number"]), FirstRowID: optPtr(m["first_row_id"]),
+			KeyMetadataSize: bytesLen(m["key_metadata"]),
 		}
 		if id := unwrap(m["added_snapshot_id"]); id != nil {
 			mf.AddedSnapshotID = fmt.Sprint(id)
@@ -586,6 +633,9 @@ func Inspect(ctx context.Context, loadResult []byte, snapshot string, fetch Fetc
 					parts[key] = p
 				}
 				s := &res.Summary
+				if f.KeyMetadataSize > 0 {
+					s.KeyMetadataFiles++
+				}
 				if f.Content == "data" {
 					p.Files++
 					p.Records += f.Records
@@ -736,6 +786,13 @@ func Inspect(ctx context.Context, loadResult []byte, snapshot string, fetch Fetc
 			if a.upper != nil {
 				c.Upper = a.upper.String()
 			}
+			if a.geo != nil {
+				c.BBox, c.Lower, c.Upper = a.geo.result()
+			}
+			if a.variant != nil {
+				c.VariantBounds = a.variant.result()
+				c.Lower, c.Upper = variantBoundsSummary(c.VariantBounds, false), variantBoundsSummary(c.VariantBounds, true)
+			}
 			c.BoundsTruncated = a.truncated
 		}
 		res.Columns = append(res.Columns, c)
@@ -785,6 +842,7 @@ func fileOf(location string, mf Manifest, e, df map[string]any) File {
 		f.ReferencedDataFile = fmt.Sprint(ref)
 	}
 	f.ContentOffset, f.ContentSize = optPtr(df["content_offset"]), optPtr(df["content_size_in_bytes"])
+	f.KeyMetadataSize = bytesLen(df["key_metadata"])
 	if ids, ok := unwrap(df["equality_ids"]).([]any); ok {
 		for _, id := range ids {
 			f.EqualityIDs = append(f.EqualityIDs, int(num(id)))
@@ -838,12 +896,49 @@ func aggregate(aggs map[int]*colAgg, cols map[int]colInfo, df map[string]any, su
 		a.size += num(v)
 		a.hasS = true
 	}
+	// Geometry/geography and variant bounds are merged per dimension or path.
+	mergeV3 := func(id int) {
+		typ := cols[id].typ
+		if !isGeo(typ) && typ != "variant" {
+			return
+		}
+		lb, _ := lowers[id].([]byte)
+		ub, _ := uppers[id].([]byte)
+		lo, okL := DecodeBound(typ, lb)
+		hi, okU := DecodeBound(typ, ub)
+		a := get(id)
+		switch {
+		case isGeo(typ) && okL && okU:
+			if a.geo == nil {
+				a.geo = &geoAgg{}
+			}
+			a.geo.add(strings.HasPrefix(typ, "geography"), lo.pt, hi.pt)
+		case typ == "variant":
+			if a.variant == nil {
+				a.variant = variantAgg{}
+			}
+			if okL {
+				a.variant.add(lo.vb, false)
+			}
+			if okU {
+				a.variant.add(hi.vb, true)
+			}
+		}
+	}
+	for id := range lowers {
+		mergeV3(id)
+	}
+	for id := range uppers {
+		if _, seen := lowers[id]; !seen {
+			mergeV3(id)
+		}
+	}
 	for id, v := range lowers {
 		b, ok := v.([]byte)
 		if !ok {
 			continue
 		}
-		if val, ok := DecodeBound(cols[id].typ, b); ok {
+		if val, ok := DecodeBound(cols[id].typ, b); ok && val.kind != kGeo && val.kind != kVariant {
 			a := get(id)
 			if a.lower == nil || val.Less(*a.lower) {
 				a.lower = &val
@@ -858,7 +953,7 @@ func aggregate(aggs map[int]*colAgg, cols map[int]colInfo, df map[string]any, su
 		if !ok {
 			continue
 		}
-		if val, ok := DecodeBound(cols[id].typ, b); ok {
+		if val, ok := DecodeBound(cols[id].typ, b); ok && val.kind != kGeo && val.kind != kVariant {
 			a := get(id)
 			if a.upper == nil || a.upper.Less(val) {
 				a.upper = &val

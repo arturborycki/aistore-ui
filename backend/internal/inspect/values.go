@@ -22,6 +22,8 @@ type Value struct {
 	scale int
 	b     bool
 	typ   string
+	pt    GeoPoint       // kGeo
+	vb    []VariantField // kVariant
 }
 
 type kind int
@@ -33,16 +35,31 @@ const (
 	kBytes
 	kDecimal
 	kBool
+	kGeo     // a geometry/geography bound: one corner of a bounding box
+	kVariant // a variant bound: one bound per normalized JSON path
 )
 
 var decimalRe = regexp.MustCompile(`^decimal\((\d+),\s*(\d+)\)$`)
 
 // DecodeBound decodes Iceberg's single-value binary serialization (used for
-// lower/upper bounds) for a primitive type. ok is false for unsupported
-// types or malformed input.
+// lower/upper bounds) for a primitive type, a geometry/geography bounding-box
+// corner, or a variant bounds object. ok is false for unsupported types or
+// malformed input.
 func DecodeBound(typ string, b []byte) (Value, bool) {
 	v := Value{typ: typ}
 	switch {
+	case isGeo(typ):
+		p, ok := DecodeGeoPoint(b)
+		if !ok {
+			return v, false
+		}
+		v.kind, v.pt = kGeo, p
+	case typ == "variant":
+		fs, ok := DecodeVariantBounds(b)
+		if !ok {
+			return v, false
+		}
+		v.kind, v.vb = kVariant, fs
 	case typ == "boolean":
 		if len(b) != 1 {
 			return v, false
@@ -117,6 +134,8 @@ func (v Value) Less(o Value) bool {
 	case kBool:
 		return !v.b && o.b
 	}
+	// Geo corners and variant bounds have no single order: aggregate merges
+	// them per dimension or per path instead.
 	return false
 }
 
@@ -142,6 +161,10 @@ func (v Value) String() string {
 		return "0x" + h
 	case kDecimal:
 		return formatDecimal(v.d, v.scale)
+	case kGeo:
+		return v.pt.String()
+	case kVariant:
+		return variantSummary(v.vb)
 	}
 	return formatInt(v.typ, v.i)
 }
