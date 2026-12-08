@@ -80,6 +80,7 @@ func (j *job) writeData(ctx context.Context, cancelWrite context.CancelFunc, tbl
 				batches = countPartitions(pc, batches, j.io.markTooManyPartitions)
 			}
 		}
+		batches = guardShredEmptyArrays(j.shredColumns, batches)
 		st, err := shreddingTable(writeTbl, j.io, j.cat, rows)
 		if err != nil {
 			return nil, fmt.Errorf("preparing the shredded write: %w", err)

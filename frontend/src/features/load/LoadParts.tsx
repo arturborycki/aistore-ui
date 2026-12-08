@@ -353,7 +353,8 @@ export function ShredVariantsOption({ value, onChange, disabled }: { value: bool
       </div>
       <p id={`${id}-h`} className="text-[11.5px] text-subtle">
         Stores common fields of the values (such as <span className="font-mono">attributes.population</span>) as typed Parquet columns too, so engines can filter on them without decoding every value. Worth it for
-        large loads that you query by those fields. Applies to this load only; the table&apos;s <span className="font-mono">write.parquet.shred-variants</span> property is not used or changed.
+        large loads that you query by those fields. Applies to this load only; the table&apos;s <span className="font-mono">write.parquet.shred-variants</span> property is not used or changed. Values that hold
+        an empty array (<span className="font-mono">[]</span>) cannot be shredded yet: such a load is refused and nothing is written.
       </p>
       <p id={`${id}-r`} className={cn('flex items-start gap-1.5 text-[11.5px]', value ? 'rounded-[var(--radius-control)] bg-warning-subtle px-2 py-1.5 text-warning' : 'text-subtle')}>
         {value && <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />}

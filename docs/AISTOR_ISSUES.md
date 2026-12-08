@@ -1,6 +1,7 @@
 # AIStor issues found while building this UI
 
-Bugs in AIStor's Iceberg catalog that this UI works around. Each entry is
+Bugs in AIStor's Iceberg catalog that this UI works around, and two in
+arrow-go (the Go Arrow library) found on the way. Each AIStor entry is
 written so it can be filed with MinIO as it is. **File §1 privately through
 SUBNET**, not on a public tracker: it lets any user who may read a table's
 data restart the server. Endpoints and credentials are placeholders:
@@ -118,35 +119,84 @@ the UI server matches columns by name for previews.
 
 ---
 
-## 3. PreviewTable shows an empty array in a shredded variant as null
+## 3. PreviewTable shows an empty array in a variant value as null
 
 **Severity:** low, but the preview shows a wrong value.
 
-**What happens.** In a table whose data files store a `variant` column
-shredded (parquet-format VariantShredding.md), a field holding an empty
-array (`"tags": []`) is shown as `"tags": null` by the preview. Fields
-with elements (`["a"]`) are shown correctly.
+**What happens.** In a table with a `variant` column, an empty array is
+shown as `null`: a field `"tags": []` comes back as `"tags": null`, and a
+value that is itself `[]` as `null`. Arrays with elements are shown
+correctly. It happens with unshredded and shredded files alike.
 
-**The file is right.** In the Parquet file the field's `typed_value` is a
-non-null empty list and its `value` is null, which is the spec's encoding of
-`[]`. pyarrow reads it as `[]`, and DuckDB 2.0 reads the whole variant as
-`{"tags": []}`.
+**The file is right.** DuckDB 2.0 reads the same data file as
+`{"kind":"a","tags":[]}` and `[]`. The variant bytes of `[]` are `03 00 00`
+(array, no elements), as the spec encodes it.
 
-**Reproduce.** Load NDJSON such as `{"id": 1, "payload": {"tags": [],
-"kind": "a"}}` into a v3 table whose `payload` column is `variant`, with
-shredding on (iceberg-go `write.parquet.shred-variants`, Java Iceberg's
-variant shredding, or this UI's "Shred variant columns"). A few rows are
-enough; the writer infers the layout from the rows it has. Then call
-`…/preview`. To see what the file holds:
+**Likely cause.** arrow-go's variant JSON encoding (v18.9.0, the current
+release) does exactly this: `ArrayValue.MarshalJSON` is
+`json.Marshal(slices.Collect(v.Values()))`, and collecting no elements
+gives a nil slice, which `encoding/json` writes as `null`. If AIStor
+formats variant values with arrow-go, that is the bug (see "arrow-go"
+below).
+
+**Reproduce.** Load NDJSON such as
 ```
-python3 -c "import pyarrow.parquet as pq, sys; t = pq.read_table(sys.argv[1]);
-print(t.column('payload').combine_chunks().field('typed_value').field('tags')[0])" data.parquet
+{"id": 1, "payload": {"tags": [], "kind": "a"}}
+{"id": 2, "payload": {"tags": ["x"], "kind": "b"}}
+{"id": 3, "payload": []}
+```
+into a v3 table whose `payload` column is `variant` (unshredded; for
+example with this UI's Load data), then call `…/preview`. Seen on the lab:
+```
+{"rows":[[1,{"kind":"a","tags":null}],[2,{"kind":"b","tags":["x"]}],[3,null]], …}
+```
+To see what the file holds:
+```
+duckdb -c "SELECT id, payload::json FROM read_parquet('data.parquet')"
 ```
 
-**Expected:** `"tags": []`.
+**Expected:** `"tags": []` and `[]`.
 
 **Workaround in this UI:** tables with `variant` columns are previewed by
-the UI server, which reassembles shredded values with arrow-go.
+the UI server, which writes variant values as JSON with its own encoder.
+
+---
+
+## arrow-go (used by this UI, and possibly by AIStor)
+
+Two bugs in `github.com/apache/arrow-go/v18` v18.9.0, the current release.
+Neither is fixed on `main` as of 2026-12-08, and we found no issue
+for either. They belong on apache/arrow-go's tracker, not with MinIO.
+
+**a. Shredding writes empty arrays wrongly (data corruption).**
+`arrow/extensions/variant.go`, `shreddedArrayBuilder.tryTyped`:
+```go
+b.listBldr.Append(true)
+arr := v.Value().(variant.ArrayValue)
+if arr.Len() == 0 {
+    b.listBldr.AppendEmptyValue()   // a second list entry
+    return nil
+}
+```
+`Append(true)` already starts the row's (empty) list; `AppendEmptyValue`
+adds another, so every empty array shifts the lists of all later rows by
+one. The struct around them keeps its length, so the file is written
+without an error. iceberg-go 0.8's `write.parquet.shred-variants` goes
+through this builder. Seen with 1,500 rows whose `tags` alternate `[]`,
+`["a"]`, `["a"]`: the file holds 750 of the 1,000 elements, in the wrong
+rows (DuckDB and pyarrow agree). Minimal reproduction: an
+`extensions.NewVariantBuilder` for
+`NewShreddedVariantType(arrow.ListOf(<value, typed_value string>))`, append
+`[]`, `["a"]`, `["a"]`, and read the array back. The fix is to drop the
+`AppendEmptyValue` call. This UI refuses shredded loads of values that hold
+an empty array (`load/shredguard.go`); its test
+`TestArrowGoShredsEmptyArraysWrongly` fails once arrow-go is fixed.
+
+**b. Variant JSON writes empty arrays as null.** `parquet/variant/variant.go`,
+`ArrayValue.MarshalJSON`, as in §3. `Value.MarshalJSON` also formats
+timestamps without a time zone, and times, in the process's local time
+zone (`In(time.Local)`), so the same value prints differently on servers
+in different zones. This UI uses its own encoder (`load/variantjson.go`).
 
 ---
 

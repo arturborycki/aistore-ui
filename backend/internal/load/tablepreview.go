@@ -378,7 +378,7 @@ func previewValue(arr arrow.Array, i int, t iceberg.Type) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		b, err := v.MarshalJSON()
+		b, err := variantJSON(v)
 		if err != nil {
 			return nil, err
 		}
