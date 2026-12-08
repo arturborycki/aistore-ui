@@ -44,6 +44,15 @@ func (r *ObjectRequest) paths() (raw, decoded string) {
 	return rb.String(), db.String()
 }
 
+// CopySource is the X-Amz-Copy-Source header value naming an object for a
+// server-side CopyObject: /<bucket>/<key>, each segment percent-encoded as
+// in a request path, so the key cannot add a version id or change the
+// bucket. The header is signed with the request like any x-amz-* header.
+func CopySource(bucket, key string) string {
+	raw, _ := (&ObjectRequest{Bucket: bucket, Key: key}).paths()
+	return raw
+}
+
 // DoObject sends a signed S3 request with the caller's credentials.
 // The caller must close the response body.
 func (c *Client) DoObject(ctx context.Context, creds *session.Credentials, r *ObjectRequest) (*http.Response, error) {

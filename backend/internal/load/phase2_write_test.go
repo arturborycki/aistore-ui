@@ -614,7 +614,7 @@ func TestCapabilities(t *testing.T) {
 	if !c.Enabled || !slices.Equal(c.Formats, []string{"csv", "parquet", "ndjson"}) {
 		t.Fatalf("formats: %+v", c)
 	}
-	for _, f := range []string{"skipBadRows", "bucketTruncate", "sortOrder"} {
+	for _, f := range []string{"skipBadRows", "bucketTruncate", "sortOrder", "importParquet"} {
 		if !slices.Contains(c.Features, f) {
 			t.Errorf("feature %s missing: %v", f, c.Features)
 		}

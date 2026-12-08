@@ -22,6 +22,22 @@ import (
 //	                                                      created and loaded in one commit, a staged create;
 //	                                                      nothing exists if the load fails)
 //
+// Phase 3, adding existing Parquet files (feature "importParquet"; JSON
+// bodies, no file upload):
+//
+//	GET  /api/c/{cluster}/wh/{wh}/ns/{ns}/t/{table}/import/list?bucket=&prefix=&token=
+//	                                                      one level of a bucket the user can list
+//	                                                      (ImportListResponse)
+//	POST /api/c/{cluster}/wh/{wh}/ns/{ns}/t/{table}/import/check
+//	                                                      ImportRequest (bucket, keys): reads each
+//	                                                      file's footer and checks it against the
+//	                                                      table (ImportCheckResponse)
+//	POST /api/c/{cluster}/wh/{wh}/ns/{ns}/t/{table}/import
+//	                                                      ImportRequest (bucket, keys, schemaId,
+//	                                                      loadId): copies the files into the table's
+//	                                                      data location (server-side CopyObject) and
+//	                                                      commits them in one append (Result)
+//
 // Errors use the apierr shape. Codes specific to loading:
 //
 //	400 BadRequest      malformed options/plan, wrong part order
@@ -49,7 +65,8 @@ type Capabilities struct {
 	Formats  []string `json:"formats"` // "csv", "parquet", "ndjson"
 	// Features lists the Phase 2 options this server supports, so the UI
 	// shows only those: "skipBadRows", "replace", "addColumns",
-	// "createAndLoad", "bucketTruncate", "sortOrder".
+	// "createAndLoad", "bucketTruncate", "sortOrder"; Phase 3:
+	// "importParquet" (add existing Parquet files, the import routes).
 	Features []string `json:"features,omitempty"`
 }
 
@@ -178,6 +195,21 @@ type Result struct {
 	RemovedFiles int   `json:"removedFiles,omitempty"`
 	// Created is true for the create-and-load route.
 	Created bool `json:"created,omitempty"`
+
+	// --- Phase 3 (import route) ---
+	// Imported lists the copies the import committed (source key -> key of
+	// the copy under the table's data location); DataFiles counts them.
+	Imported []ImportedFile `json:"imported,omitempty"`
+	// NameMappingSet is true when the commit added schema.name-mapping.default
+	// (files without Iceberg field ids).
+	NameMappingSet bool `json:"nameMappingSet,omitempty"`
+}
+
+// ImportedFile is one Parquet object added to the table.
+type ImportedFile struct {
+	Source string `json:"source"` // s3://bucket/key of the original (unchanged)
+	Path   string `json:"path"`   // s3://... of the copy the table references
+	Rows   int64  `json:"rows"`
 }
 
 // MappingProblemsBody is the `details` of a 422 LoadRejected caused by the
@@ -192,4 +224,81 @@ type MappingProblemsBody struct {
 // (apierr gains a way to add details; other errors keep the plain shape).
 type RowErrorsBody struct {
 	Errors []source.RowError `json:"errors"`
+}
+
+// ---------------------------------------------------------------- Phase 3: add existing Parquet files
+
+// ImportListResponse is one level of a bucket under a prefix (ListObjectsV2
+// with delimiter "/"), Parquet objects only.
+type ImportListResponse struct {
+	Bucket string `json:"bucket"`
+	Prefix string `json:"prefix"`
+	// Folders are the common prefixes one level down (each ends with "/").
+	Folders []string `json:"folders"`
+	// Objects are the *.parquet objects at this level.
+	Objects []ImportObject `json:"objects"`
+	// Other counts the objects at this level that are not *.parquet.
+	Other int `json:"other"`
+	// NextToken, when set, lists more of this level (pass it as token).
+	NextToken string `json:"nextToken,omitempty"`
+}
+
+// ImportObject is a listed Parquet object.
+type ImportObject struct {
+	Key          string `json:"key"`
+	Size         int64  `json:"size"`
+	LastModified string `json:"lastModified,omitempty"`
+}
+
+// ImportRequest is the body of the check and import routes.
+type ImportRequest struct {
+	Bucket string   `json:"bucket"`
+	Keys   []string `json:"keys"`
+	// SchemaID (import, required) is the schema the check was made against;
+	// 409 SchemaChanged if the table moved on.
+	SchemaID *int `json:"schemaId,omitempty"`
+	// LoadID (import, required): a client-generated UUID recorded in the
+	// snapshot summary as aistor-ui.load-id; a repeated id is answered from
+	// the committed snapshot (Result.Replayed), as for loads.
+	LoadID string `json:"loadId,omitempty"`
+}
+
+// ImportCheckResponse answers a check.
+type ImportCheckResponse struct {
+	SchemaID      int  `json:"schemaId"`
+	FormatVersion int  `json:"formatVersion"`
+	Partitioned   bool `json:"partitioned"`
+	// Files, in the order of the request's keys.
+	Files []ImportFileCheck `json:"files"`
+	// NameMapping: "present" when the table has schema.name-mapping.default,
+	// "set" when files without field ids need it and the import will add it,
+	// "" when no file needs it.
+	NameMapping string `json:"nameMapping,omitempty"`
+	// OK is true when every file can be imported.
+	OK bool `json:"ok"`
+}
+
+// ImportFileCheck is the check of one object.
+type ImportFileCheck struct {
+	Key  string `json:"key"`
+	Size int64  `json:"size"`
+	Rows int64  `json:"rows"`
+	// MatchedBy is how the file's columns were matched to the table's:
+	// "id" (Iceberg field ids in the file) or "name" (through the table's
+	// name mapping); "" when the footer could not be read.
+	MatchedBy string `json:"matchedBy,omitempty"`
+	// Partition is the file's partition (partition field name -> value as
+	// text, null for a null value) on a partitioned table.
+	Partition map[string]*string `json:"partition,omitempty"`
+	// Problems block the import (column = the file column, or "" for the
+	// file as a whole); Warnings do not.
+	Problems []source.Warning `json:"problems"`
+	Warnings []source.Warning `json:"warnings"`
+	OK       bool             `json:"ok"`
+}
+
+// ImportProblemsBody is the `details` of a 422 LoadRejected from the import
+// route: the checks of the files that cannot be imported.
+type ImportProblemsBody struct {
+	Files []ImportFileCheck `json:"files"`
 }

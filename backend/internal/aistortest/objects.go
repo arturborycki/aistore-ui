@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,13 +17,31 @@ import (
 )
 
 // ObjectStore is a minimal versioned S3 object store: path-style GET (with a
-// single Range), HEAD, PUT (with If-Match / If-None-Match), multipart upload,
-// DELETE, ListObjectsV2 and ListObjectVersions.
+// single Range and If-Match), HEAD, PUT (with If-Match / If-None-Match),
+// CopyObject (with X-Amz-Copy-Source-If-Match), multipart upload, DELETE,
+// ListObjectsV2 (prefix, delimiter, max-keys, continuation-token) and
+// ListObjectVersions.
 type ObjectStore struct {
 	mu      sync.Mutex
 	buckets map[string]*bucket
 	seq     int
 	uploads map[string]*upload
+	// Copies counts successful CopyObject requests.
+	Copies int
+}
+
+// HasBucket reports whether a bucket exists.
+func (s *ObjectStore) HasBucket(name string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buckets[name] != nil
+}
+
+// CopyCount returns Copies (safe while the server runs).
+func (s *ObjectStore) CopyCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.Copies
 }
 
 // upload is an open multipart upload.
@@ -184,6 +203,10 @@ func (f *Fake) serveObjects(w http.ResponseWriter, r *http.Request) {
 			s3Error(w, http.StatusNotFound, "NoSuchKey", "The specified key does not exist.")
 			return
 		}
+		if im := r.Header.Get("If-Match"); im != "" && strings.Trim(im, `"`) != v.etag {
+			s3Error(w, http.StatusPreconditionFailed, "PreconditionFailed", "At least one of the pre-conditions you specified did not hold")
+			return
+		}
 		for k, x := range v.meta {
 			w.Header()[k] = x
 		}
@@ -205,6 +228,8 @@ func (f *Fake) serveObjects(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			_, _ = w.Write(data)
 		}
+	case key != "" && r.Method == http.MethodPut && r.Header.Get("X-Amz-Copy-Source") != "":
+		s.copyObject(w, r, b, key, func(srcBucket, srcKey string) bool { return allowed(u, "GET s3://"+srcBucket+"/"+srcKey) })
 	case key != "" && r.Method == http.MethodPut:
 		vs := b.objects[key]
 		var cur *objVersion
@@ -364,6 +389,61 @@ func (s *ObjectStore) Object(bucketName, key string) ([]byte, bool) {
 	}
 	v := b.objects[key][len(b.objects[key])-1]
 	return v.body, !v.marker
+}
+
+// copyObject serves CopyObject (PUT with X-Amz-Copy-Source: /bucket/key,
+// percent-encoded, optionally ?versionId=) into key of b. The caller holds
+// s.mu and checked PUT on the destination; canRead checks GET on the source.
+// X-Amz-Copy-Source-If-Match and If-None-Match: * are honoured. Copies counts
+// successful copies (test assertions).
+func (s *ObjectStore) copyObject(w http.ResponseWriter, r *http.Request, b *bucket, key string, canRead func(bucket, key string) bool) {
+	src := r.Header.Get("X-Amz-Copy-Source")
+	src, version, _ := strings.Cut(src, "?")
+	src, err := url.PathUnescape(strings.TrimPrefix(src, "/"))
+	srcBucket, srcKey, ok := strings.Cut(src, "/")
+	if err != nil || !ok || srcBucket == "" || srcKey == "" {
+		s3Error(w, http.StatusBadRequest, "InvalidArgument", "Copy Source must mention the source bucket and key: sourcebucket/sourcekey")
+		return
+	}
+	if !canRead(srcBucket, srcKey) {
+		s3Error(w, http.StatusForbidden, "AccessDenied", "Access Denied.")
+		return
+	}
+	sb := s.buckets[srcBucket]
+	if sb == nil {
+		s3Error(w, http.StatusNotFound, "NoSuchBucket", "The specified bucket does not exist")
+		return
+	}
+	vs := sb.objects[srcKey]
+	var v *objVersion
+	if id, ok := strings.CutPrefix(version, "versionId="); ok {
+		for _, x := range vs {
+			if x.id == id {
+				v = x
+			}
+		}
+	} else if len(vs) > 0 {
+		v = vs[len(vs)-1]
+	}
+	if v == nil || v.marker {
+		s3Error(w, http.StatusNotFound, "NoSuchKey", "The specified key does not exist.")
+		return
+	}
+	if im := r.Header.Get("X-Amz-Copy-Source-If-Match"); im != "" && strings.Trim(im, `"`) != v.etag {
+		s3Error(w, http.StatusPreconditionFailed, "PreconditionFailed", "At least one of the pre-conditions you specified did not hold")
+		return
+	}
+	if r.Header.Get("If-None-Match") == "*" {
+		if cur := b.objects[key]; len(cur) > 0 && !cur[len(cur)-1].marker {
+			s3Error(w, http.StatusPreconditionFailed, "PreconditionFailed", "At least one of the pre-conditions you specified did not hold")
+			return
+		}
+	}
+	nv := s.put(b, key, v.body, v.meta)
+	s.Copies++
+	w.Header().Set("Content-Type", "application/xml")
+	w.Header().Set("X-Amz-Version-Id", nv.id)
+	fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><CopyObjectResult><LastModified>%s</LastModified><ETag>"%s"</ETag></CopyObjectResult>`, nv.modified.Format(time.RFC3339), nv.etag)
 }
 
 // parseRange parses a single "bytes=a-b" or "bytes=a-" range.

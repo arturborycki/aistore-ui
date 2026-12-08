@@ -416,6 +416,12 @@ func (j *job) stageChanges(ctx context.Context, txn *table.Transaction, tbl *tab
 			return txn.ReplaceFiles(ctx, data, dfs, deletes, props, table.WithoutAutoNameMapping())
 		}
 	}
+	if j.nameMapping {
+		// An import of files without field ids: iceberg-go sets
+		// schema.name-mapping.default from the current schema when the table
+		// has none (set-properties in the same commit).
+		return txn.AddDataFiles(ctx, dfs, props, table.WithoutDuplicateCheck())
+	}
 	return txn.AddDataFiles(ctx, dfs, props, table.WithoutAutoNameMapping(), table.WithoutDuplicateCheck())
 }
 
