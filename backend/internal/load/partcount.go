@@ -2,8 +2,8 @@ package load
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
-	"math"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
@@ -24,9 +24,13 @@ import (
 // the limit, with at most maxPartitions x shredInferenceRows rows buffered.
 //
 // The partition of a row is computed as iceberg-go v0.8.0 computes it
-// (table/partitioned_fanout_writer.go: getArrowValueAsIcebergValue and
-// bindPartitionTransform), with the same exported transformers, so the
-// count matches the partition writers it opens (TestPartitionCounterExact).
+// (table/partitioned_fanout_writer.go: leafColumnAt, getArrowValueAsIcebergValue
+// and bindPartitionTransform), with the same exported transformers, and two
+// rows count as one partition when iceberg-go gives them one writer: it keys
+// writers by the partition path (table/partition_path.go), each value
+// rendered by Transform.ToHumanString, so the key here is those strings (a
+// null and the string "null" share a writer, so they share a key). The count
+// matches the writers it opens (TestPartitionCounterExact).
 // A spec or column type it does not handle makes newPartitionCounter fail;
 // the write then shreds with a one-row inference buffer instead, which opens
 // every file at its first row like an unshredded write.
@@ -38,12 +42,20 @@ type partitionCounter struct {
 }
 
 type partitionKeyField struct {
-	path  []int // column indices from the record down to the source column
-	value func(arr arrow.Array, row int) any
+	path []int // column indices from the record down to the source column
+	// value is the partition value of a row whose source value is not null
+	// (nor any struct above it).
+	value func(leaf arrow.Array, row int) any
+	// human renders a partition value as in the partition path.
+	human func(v any) string
 }
 
 func newPartitionCounter(spec iceberg.PartitionSpec, sc *iceberg.Schema, rs *arrow.Schema, max int) (*partitionCounter, error) {
 	c := &partitionCounter{seen: map[string]struct{}{}, max: max}
+	resultTypes := map[int]iceberg.Type{}
+	for _, f := range spec.PartitionType(sc).Fields() {
+		resultTypes[f.ID] = f.Type
+	}
 	for _, pf := range spec.Fields() {
 		if len(pf.SourceIDs) != 1 {
 			return nil, fmt.Errorf("partition field %s has %d source columns", pf.Name, len(pf.SourceIDs))
@@ -64,12 +76,16 @@ func newPartitionCounter(spec iceberg.PartitionSpec, sc *iceberg.Schema, rs *arr
 		if !ok {
 			return nil, fmt.Errorf("partition transform %s not handled", pf.Transform)
 		}
-		c.fields = append(c.fields, partitionKeyField{path: path, value: func(arr arrow.Array, row int) any {
-			if arr.IsNull(row) {
-				return nil
-			}
-			return tf(conv(arr, row))
-		}})
+		rt, ok := resultTypes[pf.FieldID]
+		if !ok {
+			return nil, fmt.Errorf("partition field %s has no result type", pf.Name)
+		}
+		transform := pf.Transform
+		c.fields = append(c.fields, partitionKeyField{
+			path:  path,
+			value: func(leaf arrow.Array, row int) any { return tf(conv(leaf, row)) },
+			human: func(v any) string { return transform.ToHumanString(rt, v) },
+		})
 	}
 	return c, nil
 }
@@ -221,18 +237,29 @@ func (c *partitionCounter) add(rec arrow.RecordBatch) (err error) {
 			err = fmt.Errorf("computing the partition of a row: %v", r)
 		}
 	}()
-	cols := make([]arrow.Array, len(c.fields))
+	// The arrays from the record column down to the source column: a null
+	// struct on the way makes the value null, whatever its child holds at
+	// that slot (iceberg-go's leafColumnAt).
+	chains := make([][]arrow.Array, len(c.fields))
 	for k, f := range c.fields {
 		a := rec.Column(f.path[0])
+		chain := []arrow.Array{a}
 		for _, i := range f.path[1:] {
 			a = a.(*array.Struct).Field(i)
+			chain = append(chain, a)
 		}
-		cols[k] = a
+		chains[k] = chain
 	}
 	for row := range int(rec.NumRows()) {
 		c.key = c.key[:0]
 		for k, f := range c.fields {
-			c.key = appendKey(c.key, f.value(cols[k], row))
+			var v any
+			if !anyNull(chains[k], row) {
+				v = f.value(chains[k][len(chains[k])-1], row)
+			}
+			h := f.human(v)
+			c.key = binary.AppendUvarint(c.key, uint64(len(h)))
+			c.key = append(c.key, h...)
 		}
 		if _, ok := c.seen[string(c.key)]; ok {
 			continue
@@ -245,62 +272,31 @@ func (c *partitionCounter) add(rec arrow.RecordBatch) (err error) {
 	return nil
 }
 
-// appendKey appends a partition value to a key, tagged with its kind and
-// length-prefixed, so distinct tuples give distinct keys. iceberg-go keys its
-// partition writers by the partition path, so values with one path share a
-// writer: every NaN of a float column is one key (0.0 and -0.0 are not).
-func appendKey(b []byte, v any) []byte {
-	switch x := v.(type) {
-	case nil:
-		return append(b, 'n')
-	case bool:
-		if x {
-			return append(b, 't')
+// anyNull reports whether any array of a column chain is null at row.
+func anyNull(chain []arrow.Array, row int) bool {
+	for _, a := range chain {
+		if a.IsNull(row) {
+			return true
 		}
-		return append(b, 'f')
-	case int32:
-		return binary.LittleEndian.AppendUint32(append(b, 'i'), uint32(x))
-	case int64:
-		return binary.LittleEndian.AppendUint64(append(b, 'l'), uint64(x))
-	case iceberg.Date:
-		return binary.LittleEndian.AppendUint32(append(b, 'd'), uint32(x))
-	case iceberg.Time:
-		return binary.LittleEndian.AppendUint64(append(b, 'T'), uint64(x))
-	case iceberg.Timestamp:
-		return binary.LittleEndian.AppendUint64(append(b, 's'), uint64(x))
-	case iceberg.TimestampNano:
-		return binary.LittleEndian.AppendUint64(append(b, 'N'), uint64(x))
-	case float32:
-		if x != x {
-			return append(b, 'Z')
-		}
-		return binary.LittleEndian.AppendUint32(append(b, 'F'), math.Float32bits(x))
-	case float64:
-		if x != x {
-			return append(b, 'Z')
-		}
-		return binary.LittleEndian.AppendUint64(append(b, 'D'), math.Float64bits(x))
-	case string:
-		b = binary.AppendUvarint(append(b, 'S'), uint64(len(x)))
-		return append(b, x...)
-	case []byte:
-		b = binary.AppendUvarint(append(b, 'B'), uint64(len(x)))
-		return append(b, x...)
 	}
-	s := fmt.Sprintf("%T:%v", v, v)
-	b = binary.AppendUvarint(append(b, 'x'), uint64(len(s)))
-	return append(b, s...)
+	return false
 }
 
 // countPartitions yields batches, counting their partitions first; past
-// the limit it yields the error and stops.
+// the limit it yields the error and stops. Any other error of the counter
+// (a value it cannot compute a partition for) is passed on as it is and
+// also stops the load: counting cannot go on without it, and going on
+// uncounted would give up the memory bound. iceberg-go computes the same
+// partitions, so it would fail on such a value too.
 func countPartitions(c *partitionCounter, batches func(func(arrow.RecordBatch, error) bool), over func()) func(func(arrow.RecordBatch, error) bool) {
 	return func(yield func(arrow.RecordBatch, error) bool) {
 		for rec, err := range batches {
 			if err == nil {
 				if err = c.add(rec); err != nil {
 					rec.Release()
-					over()
+					if errors.Is(err, errTooManyPartitions) {
+						over()
+					}
 					yield(nil, err)
 					return
 				}
