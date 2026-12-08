@@ -73,7 +73,8 @@ export function PreviewTab({ cluster, wh, ns, table, currentSnapshot }: { cluste
         <div className="flex-1" />
         {q.data && (
           <span className="text-[12px] text-muted tabular">
-            {q.data.row_count.toLocaleString()} rows{currentSnapshot ? ` · current snapshot ${currentSnapshot}` : ''}
+            {q.data.truncated ? `${q.data.row_count.toLocaleString()} of ${limit.toLocaleString()} rows` : `${q.data.row_count.toLocaleString()} rows`}
+            {currentSnapshot ? ` · current snapshot ${currentSnapshot}` : ''}
           </span>
         )}
         <Button size="sm" variant="outline" onClick={download} disabled={!q.data?.rows.length}>
@@ -81,21 +82,34 @@ export function PreviewTab({ cluster, wh, ns, table, currentSnapshot }: { cluste
         </Button>
       </div>
 
-      {q.data?.source === 'ui-server' && (
+      {q.data?.source === 'ui-server' && q.data.rows.length > 0 && (
         <p role="status" className="flex items-start gap-2 text-[12.5px] text-muted">
           <Info className="mt-0.5 size-3.5 shrink-0" />
           <span>
-            {q.data.reason || 'The UI server read these rows from the table’s data files.'}
-            {q.data.truncated && ' Some rows were left out to keep the preview small.'}
+            {q.data.reason || 'Read by this UI’s server from the table’s data files, not by AIStor.'}
+            {q.data.truncated &&
+              ` Showing the first ${q.data.row_count.toLocaleString()} rows instead of ${limit.toLocaleString()}: the rows are large and the preview is capped in size.`}
           </span>
         </p>
       )}
       {q.isPending && <Skeleton className="h-72 w-full" />}
       {q.isError &&
-        (previewUnsupported(q.error) ? (
-          <EmptyState title="This table cannot be previewed here" className="py-10">
-            Neither AIStor nor the UI server could read this table&rsquo;s preview. Query the table with Spark, Trino or another engine instead.
-            <span className="mt-2 block font-mono text-[11.5px] text-subtle">{(q.error as Error).message}</span>
+        (previewFailed(q.error) ? (
+          <EmptyState
+            title={q.error.type === 'PreviewFailed' ? 'The preview could not be read' : 'This table cannot be previewed here'}
+            className="py-10"
+            action={
+              q.error.type === 'PreviewFailed' ? (
+                <Button size="sm" variant="outline" onClick={() => q.refetch()} disabled={q.isFetching}>
+                  <RefreshCw className={cn(q.isFetching && 'animate-spin')} /> Try again
+                </Button>
+              ) : undefined
+            }
+          >
+            {q.error.type === 'PreviewFailed'
+              ? 'Neither AIStor nor the UI server could read sample rows of this table just now. The table itself is not affected. Try again; if it keeps failing, query it with Spark, Trino or DuckDB.'
+              : 'Neither AIStor nor the UI server can read sample rows of this table. The table itself is not affected; query it with Spark, Trino or DuckDB instead.'}
+            <FailureDetails error={q.error} />
           </EmptyState>
         ) : (
           <ErrorState error={q.error} onRetry={() => q.refetch()} />
@@ -162,13 +176,35 @@ export function PreviewTab({ cluster, wh, ns, table, currentSnapshot }: { cluste
   )
 }
 
+/** Why each reader failed, as labelled lines (details from the UI server), or the message. */
+function FailureDetails({ error }: { error: ApiError }) {
+  const details = (error.body?.error as { details?: { notUsed?: string; readFailed?: string } } | undefined)?.details
+  const line = (label: string, text: string) => (
+    <span className="block">
+      <span className="font-sans font-medium text-muted">{label}</span> {text}
+    </span>
+  )
+  return (
+    <span className="mt-3 block space-y-1 text-left font-mono text-[11.5px] text-subtle">
+      {details?.notUsed && details.readFailed ? (
+        <>
+          {line('Why AIStor’s preview was not used:', details.notUsed)}
+          {line('Why the UI server’s read failed:', details.readFailed)}
+        </>
+      ) : (
+        error.message
+      )}
+    </span>
+  )
+}
+
 /**
  * A preview neither reader could do: AIStor reports reader limitations as a
  * 500 with "not implemented" or a read-batch cause; PreviewUnsupported and
  * PreviewFailed come from the UI server's own reader (its message keeps why
  * AIStor's preview was not used).
  */
-function previewUnsupported(e: unknown): boolean {
+function previewFailed(e: unknown): e is ApiError {
   if (!(e instanceof ApiError)) return false
   return e.type === 'PreviewUnsupported' || e.type === 'PreviewFailed' || (e.status === 500 && /not implemented|read batch|scan table/i.test(e.message))
 }

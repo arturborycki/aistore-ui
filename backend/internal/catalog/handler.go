@@ -60,7 +60,8 @@ type Deps struct {
 	Extra func(r chi.Router, d *Deps)
 	// LocalRead answers a request a route hands over (Route.Guard returning a
 	// *LocalRead, or Route.LocalFallback) from the table's files instead of
-	// AIStor. q is the validated query; reason is shown to the user. Nil
+	// AIStor. q is the validated query; reason says why AIStor is not used
+	// (a phrase, LocalRead.Reason). Nil
 	// refuses such requests. It is usually set by Extra.
 	LocalRead func(w http.ResponseWriter, r *http.Request, p *Params, q url.Values, reason string)
 }

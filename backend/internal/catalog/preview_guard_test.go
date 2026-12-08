@@ -52,9 +52,9 @@ func TestPreviewFallback(t *testing.T) {
 		msg    string
 		want   string
 	}{
-		{500, "We encountered an internal error, please try again.: cause(read batch: not implemented: only parquet format is implemented, got parquet)", "could not read this table (read batch: not implemented: only parquet format is implemented, got parquet), so"},
+		{500, "We encountered an internal error, please try again.: cause(read batch: not implemented: only parquet format is implemented, got parquet)", "could not read this table (read batch: not implemented: only parquet format is implemented, got parquet)"},
 		{500, "scan table: delete files", "could not read this table (scan table: delete files)"},
-		{500, "x: cause(read batch: not implemented) request-id=abc", "could not read this table (read batch: not implemented), so"},
+		{500, "x: cause(read batch: not implemented) request-id=abc", "could not read this table (read batch: not implemented)"},
 		{500, "disk full", ""},
 		{403, "not implemented", ""},
 		{404, "no such table", ""},
