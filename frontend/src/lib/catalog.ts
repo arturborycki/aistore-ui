@@ -342,6 +342,12 @@ export interface PreviewResult {
   schema: { name: string; type: string }[]
   rows: unknown[][]
   row_count: number
+  /** "ui-server" when the UI server read the rows instead of AIStor */
+  source?: string
+  /** why AIStor's preview was not used (source "ui-server") */
+  reason?: string
+  /** rows were left out to keep the response small */
+  truncated?: boolean
 }
 
 export async function previewTable(cluster: string, wh: string, ns: Namespace, table: string, limit: number) {

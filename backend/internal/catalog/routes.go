@@ -47,9 +47,24 @@ type Route struct {
 	DataResponse bool
 	// Guard runs before the request is sent upstream. It may read from the
 	// catalog with the caller's credentials (do) and refuse the request by
-	// returning a *GuardError.
+	// returning a *GuardError, or hand it to Deps.LocalRead by returning a
+	// *LocalRead.
 	Guard func(p *Params, do func(*aistor.Request) (*http.Response, error)) error
+	// LocalFallback is asked about an upstream error response: a non-empty
+	// reason hands the request to Deps.LocalRead instead of answering the
+	// error.
+	LocalFallback func(status int, msg string) string
 }
+
+// LocalRead hands a request to Deps.LocalRead, which answers it from the
+// table's files instead of AIStor. Reason is shown to the user; Refusal is
+// answered instead when the server has no local reader.
+type LocalRead struct {
+	Reason  string
+	Refusal *GuardError
+}
+
+func (e *LocalRead) Error() string { return e.Reason }
 
 // GuardError refuses a request before it reaches AIStor.
 type GuardError struct {
@@ -166,7 +181,7 @@ func Routes(previewMax int) []*Route {
 			Upstream: func(p *Params) []string { return seg(wh(p), "transactions", "commit") }, Body: vTransaction},
 		{Operation: "PreviewTable", Action: "s3tables:GetTableData", Documented: true, Method: "GET", Pattern: "/wh/{wh}/ns/{ns}/t/{table}/preview",
 			Upstream: func(p *Params) []string { return seg(wh(p), "namespaces", ns(p), "tables", p.Name, "preview") },
-			Query:    map[string]QueryRule{"limit": {Check: qIntRange(1, previewMax)}}, DataResponse: true, Guard: guardPreview},
+			Query:    map[string]QueryRule{"limit": {Check: qIntRange(1, previewMax)}}, DataResponse: true, Guard: guardPreview, LocalFallback: previewFallback},
 		{Operation: "ListTableSnapshots", Action: "s3tables:GetTable", Method: "GET", Pattern: "/wh/{wh}/ns/{ns}/t/{table}/snapshots",
 			Upstream: func(p *Params) []string { return seg(wh(p), "namespaces", ns(p), "tables", p.Name, "snapshots") }},
 		{Operation: "GetTableMaintenanceConfiguration", Action: "s3tables:GetTableMaintenanceConfiguration", Method: "GET", Pattern: "/wh/{wh}/ns/{ns}/t/{table}/maintenance",

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Download, RefreshCw, Rows3 } from 'lucide-react'
+import { Download, Info, RefreshCw, Rows3 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogBody, DialogContent } from '@/components/ui/dialog'
 import { JsonView } from '@/components/ui/json-view'
@@ -9,7 +9,6 @@ import { EmptyState, ErrorState } from '@/components/ui/states'
 import { ApiError } from '@/lib/api'
 import { cn } from '@/lib/cn'
 import { previewTable, type PreviewResult } from '@/lib/catalog'
-import type { IcebergType, Schema } from '@/lib/iceberg'
 import type { Namespace } from '@/lib/namespace'
 import { qk } from '@/lib/queryKeys'
 
@@ -32,53 +31,21 @@ function toCSV(p: PreviewResult) {
 }
 
 /**
- * The first column (dotted path) whose type AIStor's preview cannot read:
- * geometry and geography stop the AIStor server (the BFF refuses such
- * previews too), at any depth.
+ * Sample rows read from the table's Parquet files (PreviewTable, requires
+ * s3tables:GetTableData). AIStor reads them, except for tables its preview
+ * must not or cannot read (geometry and geography columns, delete files):
+ * the UI server reads those itself, with the same credentials, and says so
+ * (source "ui-server"). Nothing is cached.
  */
-export function previewBlockedColumn(schema: Schema | undefined): { path: string; type: string } | undefined {
-  const walk = (t: IcebergType, path: string): { path: string; type: string } | undefined => {
-    if (typeof t === 'string') {
-      const m = /^\s*(geometry|geography)/i.exec(t)
-      return m ? { path, type: m[1].toLowerCase() } : undefined
-    }
-    if (t.type === 'struct') {
-      for (const f of t.fields) {
-        const r = walk(f.type, path ? `${path}.${f.name}` : f.name)
-        if (r) return r
-      }
-      return undefined
-    }
-    if (t.type === 'list') return walk(t.element, `${path}.element`)
-    return walk(t.key, `${path}.key`) ?? walk(t.value, `${path}.value`)
-  }
-  return schema ? walk({ type: 'struct', fields: schema.fields }, '') : undefined
-}
-
-/**
- * Sample rows read by AIStor directly from the table's Parquet files
- * (PreviewTable, requires s3tables:GetTableData). Nothing is cached.
- */
-export function PreviewTab({ cluster, wh, ns, table, currentSnapshot, schema }: { cluster: string; wh: string; ns: Namespace; table: string; currentSnapshot?: string; schema?: Schema }) {
+export function PreviewTab({ cluster, wh, ns, table, currentSnapshot }: { cluster: string; wh: string; ns: Namespace; table: string; currentSnapshot?: string }) {
   const [limit, setLimit] = useState(100)
   const [detail, setDetail] = useState<{ col: string; value: unknown } | null>(null)
-  const blocked = previewBlockedColumn(schema)
   const q = useQuery({
     queryKey: [...qk.table(cluster, wh, ns, table), 'preview', limit],
     queryFn: () => previewTable(cluster, wh, ns, table, limit),
     staleTime: 0,
     gcTime: 0,
-    enabled: !blocked,
   })
-
-  if (blocked)
-    return (
-      <EmptyState role="alert" icon={<Rows3 />} title="AIStor cannot preview this table" className="py-10">
-        The table has a {blocked.type} column (<span className="font-mono">{blocked.path}</span>), and AIStor&rsquo;s preview stops the AIStor server on
-        such columns, so the preview is not requested. Query the table with an engine that reads Iceberg v3 geospatial types instead, such as DuckDB
-        or Spark.
-      </EmptyState>
-    )
 
   const download = () => {
     if (!q.data) return
@@ -114,12 +81,20 @@ export function PreviewTab({ cluster, wh, ns, table, currentSnapshot, schema }: 
         </Button>
       </div>
 
+      {q.data?.source === 'ui-server' && (
+        <p role="status" className="flex items-start gap-2 text-[12.5px] text-muted">
+          <Info className="mt-0.5 size-3.5 shrink-0" />
+          <span>
+            {q.data.reason || 'The UI server read these rows from the table’s data files.'}
+            {q.data.truncated && ' Some rows were left out to keep the preview small.'}
+          </span>
+        </p>
+      )}
       {q.isPending && <Skeleton className="h-72 w-full" />}
       {q.isError &&
         (previewUnsupported(q.error) ? (
-          <EmptyState title="AIStor cannot preview this table" className="py-10">
-            The preview is read by AIStor itself, and this release can only read some table layouts (for example, not tables with delete files
-            from merge-on-read deletes). Query the table with Spark, Trino or another engine instead.
+          <EmptyState title="This table cannot be previewed here" className="py-10">
+            Neither AIStor nor the UI server could read this table&rsquo;s preview. Query the table with Spark, Trino or another engine instead.
             <span className="mt-2 block font-mono text-[11.5px] text-subtle">{(q.error as Error).message}</span>
           </EmptyState>
         ) : (
@@ -187,8 +162,13 @@ export function PreviewTab({ cluster, wh, ns, table, currentSnapshot, schema }: 
   )
 }
 
-/** AIStor reports reader limitations as a 500 with "not implemented" or a read-batch cause. */
+/**
+ * A preview neither reader could do: AIStor reports reader limitations as a
+ * 500 with "not implemented" or a read-batch cause; PreviewUnsupported and
+ * PreviewFailed come from the UI server's own reader (its message keeps why
+ * AIStor's preview was not used).
+ */
 function previewUnsupported(e: unknown): boolean {
   if (!(e instanceof ApiError)) return false
-  return e.type === 'PreviewUnsupported' || (e.status === 500 && /not implemented|read batch|scan table/i.test(e.message))
+  return e.type === 'PreviewUnsupported' || e.type === 'PreviewFailed' || (e.status === 500 && /not implemented|read batch|scan table/i.test(e.message))
 }

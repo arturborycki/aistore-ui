@@ -166,7 +166,10 @@ func (s *Server) Handler() http.Handler {
 				Log:             s.log,
 				Extra: func(r chi.Router, d *catalog.Deps) {
 					inspect.NewAPI(d).Mount(r)
-					load.New(d, s.cfg.Load, s.userKey).Mount(r)
+					lh := load.New(d, s.cfg.Load, s.userKey)
+					lh.Mount(r)
+					// Previews AIStor must not or cannot read are read here.
+					d.LocalRead = lh.TablePreview
 					if s.cfg.Semantic.Enabled {
 						semantic.NewAPI(s.cfg.Semantic, d, s.editorName).Mount(r)
 					}

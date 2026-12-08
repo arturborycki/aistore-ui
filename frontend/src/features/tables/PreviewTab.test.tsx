@@ -1,48 +1,51 @@
 import { describe, expect, it, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import type { Schema } from '@/lib/iceberg'
-import { PreviewTab, previewBlockedColumn } from './PreviewTab'
+import { ApiError } from '@/lib/api'
+import { PreviewTab } from './PreviewTab'
 
 const preview = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/catalog', async (orig) => ({ ...(await orig<typeof import('@/lib/catalog')>()), previewTable: preview }))
 
-const schema = (fields: Schema['fields']) => ({ type: 'struct', 'schema-id': 0, fields }) as Schema
-
-function wrap(s: Schema) {
+function wrap() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={qc}>
-      <PreviewTab cluster="c" wh="wh" ns={['ns']} table="t" schema={s} />
+      <PreviewTab cluster="c" wh="wh" ns={['ns']} table="t" />
     </QueryClientProvider>,
   )
 }
 
-describe('previewBlockedColumn', () => {
-  it('finds geometry and geography columns at any depth', () => {
-    expect(previewBlockedColumn(schema([{ id: 1, name: 'v', type: 'variant', required: false }]))).toBeUndefined()
-    expect(previewBlockedColumn(schema([{ id: 1, name: 'g', type: 'geometry(srid:4326)', required: false }]))).toEqual({ path: 'g', type: 'geometry' })
-    const nested = schema([
-      { id: 1, name: 'id', type: 'long', required: true },
-      { id: 2, name: 'm', type: { type: 'map', 'key-id': 3, key: 'string', 'value-id': 4, value: { type: 'list', 'element-id': 5, 'element-required': false, element: 'geography(srid:4326, karney)' }, 'value-required': false } as never, required: false },
-    ])
-    expect(previewBlockedColumn(nested)).toEqual({ path: 'm.value.element', type: 'geography' })
-  })
-})
-
 describe('PreviewTab', () => {
-  it('does not ask AIStor to preview a table with a geometry column', async () => {
-    preview.mockReset()
-    wrap(schema([{ id: 1, name: 'location', type: 'geometry', required: false }]))
-    expect(await screen.findByRole('alert')).toHaveTextContent(/AIStor cannot preview this table/)
-    expect(screen.getByText('location')).toBeInTheDocument()
-    expect(preview).not.toHaveBeenCalled()
-  })
-
-  it('previews other tables', async () => {
+  it('previews rows read by AIStor without a note', async () => {
     preview.mockReset().mockResolvedValue({ schema: [{ name: 'id', type: 'int64' }], rows: [[7]], row_count: 1 })
-    wrap(schema([{ id: 1, name: 'id', type: 'long', required: true }]))
+    wrap()
     expect(await screen.findByText('7')).toBeInTheDocument()
     expect(preview).toHaveBeenCalledOnce()
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+  })
+
+  it('says when the UI server read the rows, and why', async () => {
+    preview.mockReset().mockResolvedValue({
+      schema: [{ name: 'location', type: 'geometry(srid:4326)' }],
+      rows: [['POINT (10 20)']],
+      row_count: 1,
+      source: 'ui-server',
+      reason: 'AIStor’s preview cannot read geometry columns (column "location"), so the UI server read these rows from the table’s data files.',
+      truncated: true,
+    })
+    wrap()
+    expect(await screen.findByText('POINT (10 20)')).toBeInTheDocument()
+    expect(screen.getByText('geometry(srid:4326)')).toBeInTheDocument()
+    const note = screen.getByRole('status')
+    expect(note).toHaveTextContent(/cannot read geometry columns \(column "location"\)/)
+    expect(note).toHaveTextContent(/Some rows were left out/)
+  })
+
+  it('explains a preview no reader could do', async () => {
+    preview.mockReset().mockRejectedValue(new ApiError({ status: 422, type: 'PreviewUnsupported', message: 'AIStor cannot preview tables with geometry columns (column "g")' }))
+    wrap()
+    expect(await screen.findByText('This table cannot be previewed here')).toBeInTheDocument()
+    expect(screen.getByText(/column "g"/)).toBeInTheDocument()
   })
 })

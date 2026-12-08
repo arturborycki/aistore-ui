@@ -440,8 +440,11 @@ test.describe('load data, Phase 3: variant and geometry', () => {
     await page.getByRole('button', { name: 'Create and load' }).click()
     await expect(page).toHaveURL(new RegExp(`/t/${PLACES}\\?tab=preview$`))
     await toast(page, /3 rows · 1 data file · snapshot \d+/)
-    // AIStor's preview stops the AIStor server on geometry columns: the UI does not ask for it.
-    await expect(page.getByRole('alert').filter({ hasText: 'AIStor cannot preview this table' })).toBeVisible()
+    // AIStor's preview stops the AIStor server on geometry columns: the UI server reads the rows itself.
+    await expect(page.getByRole('status').filter({ hasText: /cannot read geometry columns \(column "location"\), so the UI server read these rows/ })).toBeVisible({ timeout: 60_000 })
+    await expect(page.getByRole('cell', { name: 'POINT (10.75 59.91)', exact: true })).toBeVisible()
+    await expect(page.getByRole('cell', { name: 'LINESTRING (5 61, 7.5 61.2)', exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: '{"population":709000,"tags":["capital","port"]}' })).toBeVisible()
     await expect(await recordCount(page, PLACES)).toHaveText('3')
 
     await page.goto(`${MARKETING}/t/${PLACES}?tab=schema`)
