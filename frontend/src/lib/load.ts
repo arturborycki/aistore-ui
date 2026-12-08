@@ -25,8 +25,8 @@ import type { Me } from './session'
 
 export type LoadFormat = 'csv' | 'parquet' | 'ndjson'
 
-/** Phase 2 options a server may support (load.Capabilities.features). */
-export type LoadFeature = 'skipBadRows' | 'replace' | 'addColumns' | 'createAndLoad' | 'bucketTruncate' | 'sortOrder'
+/** Phase 2 and 3 options a server may support (load.Capabilities.features). */
+export type LoadFeature = 'skipBadRows' | 'replace' | 'addColumns' | 'createAndLoad' | 'bucketTruncate' | 'sortOrder' | 'importParquet'
 
 /** source.CSVOptions. Empty / absent values mean the server's defaults. */
 export interface CsvOptions {
@@ -170,6 +170,141 @@ export interface LoadResult {
   removedFiles?: number
   /** the table was created by this load (create-and-load route) */
   created?: boolean
+  // Phase 3 (adding existing Parquet files):
+  /** the copies the import committed */
+  imported?: ImportedFile[] | null
+  /** the commit added schema.name-mapping.default (files without field ids) */
+  nameMappingSet?: boolean
+}
+
+// ---------------------------------------------------------------- Phase 3: add existing Parquet files
+
+/** load.ImportObject: a listed Parquet object. */
+export interface ImportObject {
+  key: string
+  size: number
+  lastModified?: string
+}
+
+/** load.ImportListResponse: one level of a bucket under a prefix. */
+export interface ImportListResponse {
+  bucket: string
+  prefix: string
+  /** common prefixes one level down, each ending with "/" */
+  folders: string[] | null
+  /** *.parquet objects at this level */
+  objects: ImportObject[] | null
+  /** other objects at this level (not *.parquet) */
+  other: number
+  /** more at this level: pass as token */
+  nextToken?: string
+}
+
+/** load.ImportRequest. */
+export interface ImportRequest {
+  bucket: string
+  keys: string[]
+  /** import: the schema the check was made against */
+  schemaId?: number
+  /** import: a client-generated UUID; a repeated id is answered from the committed snapshot */
+  loadId?: string
+}
+
+/** load.ImportFileCheck: one object checked against the table. */
+export interface ImportFileCheck {
+  key: string
+  size: number
+  rows: number
+  /** columns matched by Iceberg field id or by name ("" = the footer was not read) */
+  matchedBy?: 'id' | 'name' | ''
+  /** partition field -> value as text (null = a null value), on partitioned tables */
+  partition?: Record<string, string | null> | null
+  /** blocking; column is the file column ("" for the file as a whole) */
+  problems: LoadWarning[] | null
+  warnings: LoadWarning[] | null
+  ok: boolean
+}
+
+/** load.ImportCheckResponse. */
+export interface ImportCheckResponse {
+  schemaId: number
+  formatVersion: number
+  partitioned: boolean
+  files: ImportFileCheck[]
+  /** "present": the table has a name mapping; "set": the import adds one; absent: not needed */
+  nameMapping?: 'present' | 'set' | ''
+  ok: boolean
+}
+
+/** load.ImportedFile. */
+export interface ImportedFile {
+  source: string
+  path: string
+  rows: number
+}
+
+const tablePath = (cluster: string, wh: string, ns: Namespace, table: string) => `${nsPath(cluster, wh, ns)}/t/${encodeURIComponent(table)}`
+export const importListPath = (cluster: string, wh: string, ns: Namespace, table: string) => `${tablePath(cluster, wh, ns, table)}/import/list`
+export const importCheckPath = (cluster: string, wh: string, ns: Namespace, table: string) => `${tablePath(cluster, wh, ns, table)}/import/check`
+export const importPath = (cluster: string, wh: string, ns: Namespace, table: string) => `${tablePath(cluster, wh, ns, table)}/import`
+
+/** Lists the Parquet objects and folders one level under prefix. */
+export async function listImportObjects(cluster: string, wh: string, ns: Namespace, table: string, q: { bucket: string; prefix?: string; token?: string }, signal?: AbortSignal): Promise<ImportListResponse> {
+  return (await api.get<ImportListResponse>(importListPath(cluster, wh, ns, table), { query: { bucket: q.bucket, prefix: q.prefix, token: q.token }, signal })).data
+}
+
+/** Reads the objects' footers and checks them against the table; copies nothing. */
+export async function checkImport(cluster: string, wh: string, ns: Namespace, table: string, req: ImportRequest, signal?: AbortSignal): Promise<ImportCheckResponse> {
+  return (await api.post<ImportCheckResponse>(importCheckPath(cluster, wh, ns, table), { bucket: req.bucket, keys: req.keys }, { signal })).data
+}
+
+/**
+ * Copies the objects into the table's data location (server-side) and
+ * commits them in one snapshot. Safe to send again with the same loadId.
+ */
+export async function runImport(cluster: string, wh: string, ns: Namespace, table: string, req: Required<ImportRequest>, signal?: AbortSignal): Promise<LoadResult> {
+  return (await api.post<LoadResult>(importPath(cluster, wh, ns, table), req, { signal })).data
+}
+
+/** The per-file checks of a refused import (422 LoadRejected, error.details.files). */
+export function importFailuresOf(err: unknown): ImportFileCheck[] {
+  if (!(err instanceof ApiError)) return []
+  const files = (err.body?.error as { details?: { files?: unknown } } | undefined)?.details?.files
+  if (!Array.isArray(files)) return []
+  return files.filter((f): f is ImportFileCheck => !!f && typeof f === 'object' && typeof (f as { key?: unknown }).key === 'string')
+}
+
+export interface ImportFailure {
+  title: string
+  message: string
+  files: ImportFileCheck[]
+  /** the table or a source object changed since the check: check again */
+  checkAgain: boolean
+  cancelled: boolean
+}
+
+/** Explains a failed check or import for the user. */
+export function describeImportError(err: unknown): ImportFailure {
+  const base = { files: [] as ImportFileCheck[], checkAgain: false, cancelled: false }
+  if (isAbort(err)) return { ...base, cancelled: true, title: 'Cancelled', message: 'Nothing was committed; copies already made are removed.' }
+  if (!(err instanceof ApiError)) return { ...base, title: 'Adding the files failed', message: err instanceof Error ? err.message : String(err) }
+  const msg = err.message
+  switch (true) {
+    case err.status === 422 && err.type === 'LoadRejected':
+      return { ...base, files: importFailuresOf(err), title: 'Files cannot be added', message: msg }
+    case err.status === 409 && (err.type === 'SchemaChanged' || err.type === 'SourceChanged'):
+      return { ...base, checkAgain: true, title: err.type === 'SourceChanged' ? 'A file changed' : 'The table changed', message: `${msg}` }
+    case err.status === 409 && err.type === 'CommitConflict':
+      return { ...base, title: 'The table kept changing', message: msg }
+    case err.status === 429:
+      return { ...base, title: 'Too many loads', message: `${msg ? `${msg}. ` : ''}Another load is running, or you reached the hourly limit. Try again later.` }
+    case err.status === 404 && err.type === 'LoadDisabled':
+      return { ...base, title: 'Loading is turned off', message: 'An administrator turned off loading data on this server.' }
+    case err.isAccessDenied:
+      return { ...base, title: "You don't have access", message: `${msg}${err.action ? ` (needs ${err.action})` : ''}` }
+    default:
+      return { ...base, title: 'Adding the files failed', message: msg }
+  }
 }
 
 // ---------------------------------------------------------------- capabilities
