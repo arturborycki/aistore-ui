@@ -613,6 +613,113 @@ func ValidateTableCommit(p *Params, raw []byte) error {
 	return err
 }
 
+// ValidateCreateTable checks a CreateTable body exactly as the proxy checks
+// one from the browser, for creates the server sends itself (create and load).
+func ValidateCreateTable(p *Params, raw []byte) error {
+	_, err := vCreateTable(p, raw)
+	return err
+}
+
+// StagedTable is what AIStor answered to a stage-create: the values it
+// assigned to the table that does not exist yet.
+type StagedTable struct {
+	UUID       string
+	Location   string
+	Properties map[string]string
+}
+
+// ValidateStagedCreateCommit checks the commit that finalizes a staged
+// create (create and load, docs/DATA_LOADING.md Phase 2). Iceberg REST
+// clients (Java's RESTSessionCatalog, PyIceberg, iceberg-go) finalize a
+// stage-create with one commit whose only requirement is assert-create and
+// whose updates describe the whole table, echoing the uuid, location and
+// properties the stage-create response assigned: assign-uuid, set-location
+// and set-properties included.
+//
+// validateCommit refuses assign-uuid and set-location because AIStor
+// manages those values. Here they are accepted only when
+//   - the commit's only requirement is assert-create, so it can create a
+//     table but never change an existing one (AIStor refuses it with 409
+//     once the table exists), and
+//   - the values are exactly the ones AIStor itself assigned to the staged
+//     table (staged comes from AIStor's stage-create response, never from
+//     the browser);
+//
+// and likewise set-properties entries equal to the staged properties pass
+// even when the key is one validateCommit refuses (AIStor-managed keys such
+// as write.data.path). Everything else gets the normal validation. The
+// browser's commit route keeps vCommitTable unchanged.
+func ValidateStagedCreateCommit(p *Params, raw []byte, staged StagedTable) error {
+	if err := checkDepth(raw); err != nil {
+		return err
+	}
+	var c commitBody
+	if err := decodeStrict(raw, &c); err != nil {
+		return err
+	}
+	if c.Identifier == nil {
+		return invalid("a staged create needs the table identifier")
+	}
+	if err := c.Identifier.validate("table"); err != nil {
+		return err
+	}
+	if !equalLevels(c.Identifier.Namespace, p.Namespace) || c.Identifier.Name != p.Name {
+		return invalid("identifier in body does not match the request path")
+	}
+	if len(c.Requirements) != 1 {
+		return invalid("a staged create must have exactly the requirement assert-create")
+	}
+	var req struct {
+		Type string `json:"type"`
+	}
+	if json.Unmarshal(c.Requirements[0], &req) != nil || req.Type != "assert-create" {
+		return invalid("a staged create must have exactly the requirement assert-create")
+	}
+	if staged.UUID == "" || staged.Location == "" {
+		return invalid("the staged table has no uuid or location")
+	}
+	rest := commitBody{Identifier: c.Identifier, Requirements: c.Requirements}
+	var sawUUID, sawLocation bool
+	for _, u := range c.Updates {
+		var a struct {
+			Action   string            `json:"action"`
+			UUID     string            `json:"uuid"`
+			Location string            `json:"location"`
+			Updates  map[string]string `json:"updates"`
+		}
+		if json.Unmarshal(u, &a) != nil {
+			return invalid("malformed update")
+		}
+		switch a.Action {
+		case "assign-uuid":
+			if sawUUID || !strings.EqualFold(a.UUID, staged.UUID) {
+				return invalid("assign-uuid must repeat the staged table's uuid")
+			}
+			sawUUID = true
+			continue
+		case "set-location":
+			if sawLocation || a.Location != staged.Location {
+				return invalid("set-location must repeat the staged table's location")
+			}
+			sawLocation = true
+			continue
+		case "set-properties":
+			keep := map[string]string{}
+			for k, v := range a.Updates {
+				if sv, ok := staged.Properties[k]; !ok || sv != v {
+					keep[k] = v
+				}
+			}
+			if len(keep) == 0 {
+				continue
+			}
+			u, _ = json.Marshal(map[string]any{"action": "set-properties", "updates": keep})
+		}
+		rest.Updates = append(rest.Updates, u)
+	}
+	return validateCommit(&rest, tableRequirementTypes, tableUpdateActions, true)
+}
+
 func vTransaction(_ *Params, raw []byte) ([]byte, error) {
 	if err := checkDepth(raw); err != nil {
 		return nil, err

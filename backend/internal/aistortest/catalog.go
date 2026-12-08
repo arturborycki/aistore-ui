@@ -55,6 +55,9 @@ type nsState struct {
 	size       int64
 	tbl        map[string]*tableState
 	views      map[string]*viewState
+	// staged holds tables created with stage-create: true. They are not
+	// listed or loadable; a commit with assert-create makes one real.
+	staged map[string]*tableState
 }
 
 func NewCatalog() *Catalog { return &Catalog{warehouses: map[string]*whState{}} }
