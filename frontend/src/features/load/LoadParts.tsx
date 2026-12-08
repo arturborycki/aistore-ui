@@ -335,6 +335,28 @@ export function SkipBadRowsOption({ value, onChange, disabled }: { value: SkipFo
   )
 }
 
+/**
+ * "Shred variant columns" (feature "variantShredding", Plan.shredVariants).
+ * Off by default: AIStor's own engine and older readers may not read
+ * shredded files (DATA_LOADING §16). Shown only when the load writes a
+ * variant column.
+ */
+export function ShredVariantsOption({ value, onChange, disabled }: { value: boolean; onChange: (v: boolean) => void; disabled?: boolean }) {
+  const id = useId()
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex items-center gap-2 text-[12.5px]">
+        <Checkbox id={`${id}-c`} checked={value} disabled={disabled} onCheckedChange={onChange} aria-describedby={`${id}-h`} />
+        <label htmlFor={`${id}-c`}>Shred variant columns</label>
+      </div>
+      <p id={`${id}-h`} className="text-[11.5px] text-subtle">
+        Object fields that most values share with one type are also stored as typed Parquet columns, so engines can skip data by them. Each data file gets its own layout from its first 1,000 rows. Values read back
+        the same; check that your query engines read shredded variants before turning this on.
+      </p>
+    </div>
+  )
+}
+
 // ---------------------------------------------------------------- geometry encoding
 
 /** How a file column's text holds geometries (ColumnMapping.encoding). */

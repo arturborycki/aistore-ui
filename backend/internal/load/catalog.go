@@ -30,6 +30,9 @@ var writeProps = map[string]string{
 	// The load retries commits itself (job.commit), so it can renumber v3
 	// row ids and resolve unknown outcomes; iceberg-go must not retry.
 	table.CommitNumRetriesKey: "0",
+	// Variants are written unshredded unless the load asks for shredding
+	// (Plan.ShredVariants, shreddingTable), whatever the table says.
+	table.ParquetShredVariantsKey: "false",
 }
 
 // tableCatalog is iceberg-go's table.CatalogIO over the BFF's catalog path:

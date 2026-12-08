@@ -79,6 +79,17 @@ All notable changes to this project are documented here. Versions follow
   manifests (geometry bounding boxes) and the files read back exactly with
   DuckDB. PyIceberg 0.12 cannot load tables with geo columns: it expects a
   quoted CRS, `geometry('srid:4326')`, unlike the spec.
+- **Data loading: "Shred variant columns"** (opt-in, off by default;
+  docs/DATA_LOADING.md §16; feature `variantShredding`, plan field
+  `shredVariants`). The top-level variant columns of a v3 table are written
+  shredded: object fields that the sampled values share with one type are
+  also stored as typed Parquet columns, so engines can skip data by them.
+  Each data file gets its own layout, inferred by iceberg-go from its first
+  1,000 rows. Values read back the same (tested against unshredded loads
+  with iceberg-go and DuckDB 2.0), and iceberg-go writes the spec's variant
+  bounds for the typed fields. Without the option, loads now always write
+  unshredded, even if the table sets `write.parquet.shred-variants`. Not yet
+  checked with AIStor's own engine.
 - Files tab: "Show all N files" lists up to 10,000 files of a snapshot
   when there are more than the first 1,000.
 

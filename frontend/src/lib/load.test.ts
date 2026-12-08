@@ -10,6 +10,7 @@ import {
   describeLoadError,
   formatOfName,
   hasFeature,
+  loadsVariant,
   loadBody,
   loadCapabilities,
   LoadFileError,
@@ -91,6 +92,19 @@ describe('capabilities', () => {
     expect(canLoad(p2, 'ndjson')).toBe(true)
     // Loading off hides every feature.
     expect(hasFeature({ ...p2, enabled: false }, 'replace')).toBe(false)
+  })
+
+  it('knows when a load writes a variant column (shredding applies)', () => {
+    const fields = [
+      { name: 'id', type: 'long' },
+      { name: 'doc', type: 'variant' },
+      { name: 's', type: { type: 'struct' as const, fields: [] } },
+    ]
+    expect(loadsVariant(fields, [{ table: 'id', file: 'id' }, { table: 'doc', file: 'j' }])).toBe(true)
+    expect(loadsVariant(fields, [{ table: 'id', file: 'id' }, { table: 'doc', file: '' }])).toBe(false)
+    expect(loadsVariant(fields, [{ table: 'id', file: 'id' }])).toBe(false)
+    expect(loadsVariant(fields, [{ table: 'id', file: 'id' }], [{ file: 'j', name: 'extra', type: 'variant' }])).toBe(true)
+    expect(loadsVariant(fields, [], [{ file: 'j', name: 'extra', type: 'string' }])).toBe(false)
   })
 
   it('guesses the format from the file name', () => {

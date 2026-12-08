@@ -14,7 +14,7 @@ import { UnsavedChangesDialog, useUnsavedChanges } from '@/components/ui/unsaved
 import { cn } from '@/lib/cn'
 import { formatNumber } from '@/lib/format'
 import { typeLabel } from '@/lib/iceberg'
-import { canLoad, describeLoadError, formatOfName, hasFeature, loadTypeProblem, newLoadId, unloadableKinds, v3LoadKind, type ExtraColumn, type LoadFormat, type LoadPlan, type LoadResult } from '@/lib/load'
+import { canLoad, describeLoadError, formatOfName, hasFeature, loadsVariant, loadTypeProblem, newLoadId, unloadableKinds, v3LoadKind, type ExtraColumn, type LoadFormat, type LoadPlan, type LoadResult } from '@/lib/load'
 import { namespaceLabel, type Namespace } from '@/lib/namespace'
 import { qk } from '@/lib/queryKeys'
 import { invalidateCluster } from '@/features/warehouses/WarehouseDialogs'
@@ -33,6 +33,7 @@ import {
   resultHasReport,
   resultSummary,
   SampleRows,
+  ShredVariantsOption,
   SkipBadRowsOption,
   skipPlan,
   skipProblem,
@@ -106,6 +107,7 @@ export function LoadDataDialog({
   const canSkip = hasFeature(caps, 'skipBadRows')
   const canReplace = hasFeature(caps, 'replace')
   const canAdd = hasFeature(caps, 'addColumns')
+  const canShred = hasFeature(caps, 'variantShredding')
   const qc = useQueryClient()
   const toast = useToast()
   const [file, setFile] = useState<File | null>(initialFile)
@@ -116,6 +118,7 @@ export function LoadDataDialog({
   const [encodings, setEncodings] = useState<EncodingChoice>({})
   const [notice, setNotice] = useState<string | null>(null)
   const [skip, setSkip] = useState<SkipForm>(DEFAULT_SKIP)
+  const [shred, setShred] = useState(false)
   const [mode, setMode] = useState<Mode>('append')
   const [confirm, setConfirm] = useState('')
   const [addEdits, setAddEdits] = useState<AddColumnChoices>({})
@@ -155,6 +158,8 @@ export function LoadDataDialog({
   const addProblems = useMemo(() => addColumnProblems({ extras, choices: addChoices, tableFields: tableSchema?.fields ?? [], formatVersion }), [extras, addChoices, tableSchema, formatVersion])
   const adding = toAddColumns(extras, addChoices)
 
+  // Shredding applies only when the load writes a variant column (v3).
+  const showShred = canShred && formatVersion >= 3 && !!tableSchema && loadsVariant(tableSchema.fields, toPlanMapping(tableSchema.fields, choice, encodings), adding)
   const replacing = canReplace && mode === 'replace'
   const confirmed = !replacing || confirm === table
   const tooLarge = !!file && caps.maxBytes > 0 && file.size > caps.maxBytes
@@ -183,6 +188,7 @@ export function LoadDataDialog({
       ...(canSkip ? skipPlan(skip) : {}),
       ...(replacing ? { mode: 'replace' as const, confirmTable: confirm } : {}),
       ...(adding.length ? { addColumns: adding } : {}),
+      ...(showShred && shred ? { shredVariants: true } : {}),
     }
     const r = await upload.start({ cluster, wh, ns, table, file, plan })
     if (r.result) {
@@ -338,7 +344,7 @@ export function LoadDataDialog({
                   )}
                 </div>
               ))}
-              {file && (canSkip || canReplace) && (
+              {file && (canSkip || canReplace || showShred) && (
                 <div className="flex flex-col gap-3 rounded-[var(--radius-card)] border border-border p-3">
                   {canReplace && <ModeChoice mode={mode} onChange={setMode} />}
                   {replacing && (
@@ -354,6 +360,7 @@ export function LoadDataDialog({
                     </>
                   )}
                   {canSkip && <SkipBadRowsOption value={skip} onChange={setSkip} />}
+                  {showShred && <ShredVariantsOption value={shred} onChange={setShred} />}
                 </div>
               )}
               {failure && !failure.schemaChanged && <LoadFailurePanel failure={failure} actions={<Button size="sm" onClick={upload.reset}>Load again</Button>} />}

@@ -781,6 +781,38 @@ describe('Phase 3: variant and geometry columns', () => {
     expect(screen.getByRole('button', { name: 'Load' })).toBeEnabled()
   })
 
+  it('offers shredding only while a variant column is loaded, and sends it when chosen', async () => {
+    auth.me = me({ enabled: true, maxBytes: 1 << 20, formats: ['csv'], features: ['variant', 'geo', 'variantShredding'] })
+    fetchMock.mockImplementation(async () => json(200, appendV3))
+    FakeXHR.respond = (x) => x.finish(200, { snapshotId: 3, rows: 1, dataFiles: 1, bytesRead: 40, bytesWritten: 900, warnings: [] })
+    openDialog()
+    await userEvent.upload(await screen.findByLabelText('File to load'), placesFile())
+    const box = await screen.findByRole('checkbox', { name: 'Shred variant columns' })
+    expect(box).not.toBeChecked()
+    expect(screen.getByText(/Each data file gets its own layout/)).toBeVisible()
+    // No variant column fed from the file: no option.
+    await userEvent.selectOptions(screen.getByLabelText('File column for doc'), '')
+    expect(screen.queryByRole('checkbox', { name: 'Shred variant columns' })).toBeNull()
+    await userEvent.selectOptions(screen.getByLabelText('File column for doc'), 'doc')
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Shred variant columns' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Load' }))
+    await waitFor(() => expect(FakeXHR.last).not.toBeNull())
+    expect(sentPlan()).toMatchObject({ shredVariants: true })
+  })
+
+  it('leaves shredding out on servers without the feature', async () => {
+    auth.me = me({ enabled: true, maxBytes: 1 << 20, formats: ['csv'], features: ['variant', 'geo'] })
+    fetchMock.mockImplementation(async () => json(200, appendV3))
+    FakeXHR.respond = (x) => x.finish(200, { snapshotId: 3, rows: 1, dataFiles: 1, bytesRead: 40, bytesWritten: 900, warnings: [] })
+    openDialog()
+    await userEvent.upload(await screen.findByLabelText('File to load'), placesFile())
+    await screen.findByLabelText('File column for shape')
+    expect(screen.queryByRole('checkbox', { name: 'Shred variant columns' })).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Load' }))
+    await waitFor(() => expect(FakeXHR.last).not.toBeNull())
+    expect(sentPlan()).not.toHaveProperty('shredVariants')
+  })
+
   async function createFromFile(features: string[]) {
     auth.me = me({ enabled: true, maxBytes: 1 << 20, formats: ['csv'], features: ['createAndLoad', ...features] })
     fetchMock.mockImplementation(async () => json(200, placesPreview))
@@ -811,6 +843,17 @@ describe('Phase 3: variant and geometry columns', () => {
       { table: 'doc', file: 'doc' },
       { table: 'wkt', file: 'wkt', encoding: 'wkb' },
     ])
+  })
+
+  it('offers shredding for the variant columns of a new table', async () => {
+    const router = await createFromFile(['variant', 'variantShredding'])
+    expect(screen.queryByRole('checkbox', { name: 'Shred variant columns' })).toBeNull()
+    await userEvent.selectOptions(screen.getByLabelText('Type of doc'), 'variant')
+    const group = screen.getByRole('group', { name: 'Variant and geometry columns' })
+    await userEvent.click(within(group).getByRole('checkbox', { name: 'Shred variant columns' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Create and load' }))
+    await waitFor(() => expect(router.state.location.pathname).toBe(`${BASE}/t/places`))
+    expect(sentPlan()).toMatchObject({ shredVariants: true })
   })
 
   it('offers only the v3 types the server can load', async () => {

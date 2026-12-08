@@ -163,6 +163,18 @@ type Plan struct {
 	// from their file column automatically; Mapping lists only existing
 	// table columns.
 	AddColumns []AddColumn `json:"addColumns,omitempty"`
+
+	// --- Phase 3 ---
+
+	// ShredVariants (feature "variantShredding") writes the top-level
+	// variant columns of a v3 table shredded (parquet-format
+	// VariantShredding.md): iceberg-go infers, for each data file, a typed
+	// layout from the file's first rows and stores matching values in typed
+	// Parquet columns, the rest in the residual `value`. One switch for the
+	// whole load, as iceberg-go shreds every top-level variant column of a
+	// file or none. Off (default): written unshredded, whatever the table's
+	// write.parquet.shred-variants says (docs/DATA_LOADING.md §16).
+	ShredVariants bool `json:"shredVariants,omitempty"`
 }
 
 // AddColumn is a new table column filled from a file column.
