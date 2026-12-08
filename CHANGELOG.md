@@ -91,6 +91,16 @@ All notable changes to this project are documented here. Versions follow
   still stops a partitioned load as rows arrive. Without the option, loads
   now always write unshredded, even if the table sets
   `write.parquet.shred-variants`. The lab AIStor accepts the files.
+- "Add Parquet files…" adds files with `variant`, `geometry` and
+  `geography` columns to v3 tables when they are what an Iceberg v3 writer
+  writes: Parquet `VARIANT` groups, unshredded or shredded (checked
+  strictly against the Parquet shredding spec), and `GEOMETRY`/`GEOGRAPHY`
+  columns with the table column's CRS and edge algorithm. Plain binary
+  columns, unannotated variant groups and other CRS or edges are refused
+  with the reason. The manifests get geometry bounding-box bounds (from the
+  files' geospatial statistics) and null and value counts for all three
+  types; no geography or variant bounds (docs/DATA_LOADING.md §3.3). A
+  table with a partition field on such a column is refused up front.
 - Files tab: "Show all N files" lists up to 10,000 files of a snapshot
   when there are more than the first 1,000.
 

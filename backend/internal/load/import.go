@@ -286,6 +286,20 @@ func newImportTarget(meta table.Metadata) (*importTarget, error) {
 		if len(f.SourceIDs) > 1 {
 			return nil, newErr(http.StatusUnprocessableEntity, "LoadRejected", "partition field %q has more than one source column, which adding files does not support", f.Name)
 		}
+		// The spec allows no transform but void on variant, geometry and
+		// geography columns (they have no order, nor a hash), so a file's
+		// partition cannot be determined; and iceberg-go cannot write a
+		// manifest whose partition has such a void field (its value type is
+		// the column's). Refused before anything is read or copied.
+		if src, ok := it.sc.FindFieldByID(f.FirstSourceID()); ok {
+			switch src.Type.(type) {
+			case iceberg.VariantType, iceberg.GeometryType, iceberg.GeographyType:
+				if _, void := f.Transform.(iceberg.VoidTransform); void {
+					return nil, newErr(http.StatusUnprocessableEntity, "LoadRejected", "partition field %q is a void field of the %s column %q, for which manifests cannot be written; adding files to this table is not supported", f.Name, src.Type, src.Name)
+				}
+				return nil, newErr(http.StatusUnprocessableEntity, "LoadRejected", "partition field %q partitions the %s column %q, which the Iceberg spec does not allow; adding files to this table is not supported", f.Name, src.Type, src.Name)
+			}
+		}
 	}
 	if raw, ok := meta.Properties()[catalog.NameMappingProperty]; ok {
 		if err := json.Unmarshal([]byte(raw), &it.nm); err != nil {
@@ -445,7 +459,7 @@ func (h *Handler) inspect(ctx context.Context, o *objectIO, it *importTarget, bu
 		return in
 	}
 	in.check.Rows = fmeta.NumRows
-	matchedBy, problems, warnings := checkImportSchema(fmeta.Schema, it.sc, it.nm)
+	matchedBy, problems, warnings, v3cols := checkImportSchema(fmeta.Schema, fmeta.KeyValueMetadata(), it.sc, it.nm, it.meta.Properties())
 	in.check.MatchedBy, in.byName = matchedBy, matchedBy == matchByName
 	in.check.Problems = append(in.check.Problems, problems...)
 	in.check.Warnings = append(in.check.Warnings, warnings...)
@@ -467,6 +481,12 @@ func (h *Handler) inspect(ctx context.Context, o *objectIO, it *importTarget, bu
 			in.bad("%s", strings.TrimPrefix(cleanMsg(err), "error encountered during file conversion: "))
 		}
 		return in
+	}
+	if len(v3cols) > 0 {
+		if df, err = v3Metrics(df, fmeta, v3cols, it.sc, it.spec, it.meta.Properties()); err != nil {
+			in.bad("the file's statistics cannot be read: %s", cleanMsg(err))
+			return in
+		}
 	}
 	if df.Count() != fmeta.NumRows {
 		in.bad("the file's row groups hold %d rows but its footer declares %d", df.Count(), fmeta.NumRows)
