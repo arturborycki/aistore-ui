@@ -1,6 +1,6 @@
 /**
  * Data loading against a real AIStor, driven through the UI (docs/DATA_LOADING.md).
- * Only touches a table named `uitest_<run>_load` in LIVE_NS (default
+ * Only touches tables named `uitest_<run>_load`, `_places` and `_xlsx` in LIVE_NS (default
  * edw1.scratch). The UI must run with load.enabled: true.
  *
  * Signs in with LIVE_LOAD_ACCESS_KEY / LIVE_LOAD_SECRET_KEY when set (a user
@@ -45,8 +45,8 @@ async function shot(page: Page, name: string) {
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/live-${name}.png`, fullPage: true })
 }
 
-async function recordCount(page: Page) {
-  await page.goto(`${NSURL}/t/${TABLE}`)
+async function recordCount(page: Page, table = TABLE) {
+  await page.goto(`${NSURL}/t/${table}`)
   return page.getByText('Records', { exact: true }).first().locator('xpath=..').locator('.tabular')
 }
 
@@ -106,4 +106,58 @@ test('a file with a bad value is rejected with its line and column; the table is
   await shot(page, 'load-rejected')
   await dialog.getByRole('button', { name: 'Close' }).last().click()
   await expect(await recordCount(page)).toHaveText('5')
+})
+
+const PLACES = `uitest_${RUN}_places`
+const XLSX = `uitest_${RUN}_xlsx`
+
+test('create a v3 table with variant and geometry columns from a CSV file', async ({ page }) => {
+  await login(page)
+  await page.goto(`${NSURL}/new-table?source=file`)
+  await page.getByLabel('File to load').setInputFiles(fixture('places.csv'))
+  await expect(page.getByLabel('Column name')).toHaveCount(4)
+  await page.getByLabel('Iceberg format version').selectOption('3')
+  await page.getByLabel('Type of attributes', { exact: true }).selectOption('variant')
+  await page.getByLabel('Type of location', { exact: true }).selectOption('geometry')
+  await page.getByLabel('Type of location CRS').fill('srid:4326')
+  await page.getByRole('group', { name: 'Variant and geometry columns' }).getByLabel('Geometry encoding for location').selectOption('wkt')
+  await page.getByLabel('Table name').fill(PLACES)
+  await shot(page, 'load-create-geo')
+  await page.getByRole('button', { name: 'Create and load' }).click()
+
+  await expect(page).toHaveURL(new RegExp(`/t/${PLACES}\\?tab=preview$`), { timeout: 60_000 })
+  await toast(page, /3 rows · 1 data file · snapshot \d+/)
+  // AIStor's preview stops the AIStor server on geometry columns: the UI does not ask for it.
+  await expect(page.getByRole('alert').filter({ hasText: 'AIStor cannot preview this table' })).toBeVisible()
+  await shot(page, 'load-created-geo')
+  await page.goto(`${NSURL}/t/${PLACES}?tab=schema`)
+  await expect(page.getByRole('treegrid', { name: 'Schema' }).getByText('geometry(srid:4326)')).toBeVisible()
+})
+
+test('append NDJSON with GeoJSON geometries to the variant/geometry table', async ({ page }) => {
+  await login(page)
+  await page.goto(`${NSURL}/t/${PLACES}`)
+  await page.getByRole('button', { name: 'Table actions' }).click()
+  await page.getByRole('menuitem', { name: 'Load data…' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Load data' })
+  await dialog.getByLabel('File to load').setInputFiles(fixture('places-more.ndjson'))
+  await expect(dialog.getByLabel('File column for location')).toHaveValue('location')
+  await dialog.getByRole('button', { name: 'Load', exact: true }).click()
+  await toast(page, /2 rows/)
+  await expect(await recordCount(page, PLACES)).toHaveText('5')
+})
+
+test('create a table from the second sheet of an Excel workbook', async ({ page }) => {
+  await login(page)
+  await page.goto(`${NSURL}/new-table?source=file`)
+  await page.getByLabel('File to load').setInputFiles(fixture('orders.xlsx'))
+  await expect(page.getByLabel('Format', { exact: true })).toHaveValue('xlsx')
+  await page.getByLabel('Sheet', { exact: true }).selectOption('Orders')
+  await expect(page.getByLabel('Column name')).toHaveCount(5)
+  await page.getByRole('checkbox', { name: /Load error cells/ }).click()
+  await page.getByLabel('Table name').fill(XLSX)
+  await page.getByRole('button', { name: 'Create and load' }).click()
+  await expect(page).toHaveURL(new RegExp(`/t/${XLSX}\\?tab=preview$`), { timeout: 60_000 })
+  await toast(page, /3 rows · 1 data file · snapshot \d+/)
+  await expect(page.getByText('Tromsø').first()).toBeVisible({ timeout: 30_000 })
 })

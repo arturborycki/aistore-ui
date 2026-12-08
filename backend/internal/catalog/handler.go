@@ -226,6 +226,32 @@ func serve(w http.ResponseWriter, req *http.Request, rt *Route, d *Deps) {
 		d.Audit(req, ev)
 	}
 
+	if rt.Guard != nil {
+		err := rt.Guard(p, func(r *aistor.Request) (*http.Response, error) {
+			r.RequestID = d.RequestID(req)
+			return doWithRefresh(req, client, cluster, r, d)
+		})
+		var ge *GuardError
+		var ue *upstreamStatusError
+		switch {
+		case errors.As(err, &ge):
+			finish(ge.Status, ge.Msg)
+			apierr.Write(w, ge.Status, ge.Code, ge.Msg)
+			return
+		case errors.As(err, &ue):
+			finish(ue.status, ue.msg)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(ue.status)
+			_, _ = w.Write(ue.payload)
+			return
+		case err != nil:
+			status, code, msg := classifyTransportErr(err)
+			finish(status, msg)
+			apierr.Write(w, status, code, msg)
+			return
+		}
+	}
+
 	upReq := &aistor.Request{Method: rt.Method, Segments: rt.Upstream(p), Query: q, Body: body, RequestID: d.RequestID(req)}
 	resp, err := doWithRefresh(req, client, cluster, upReq, d)
 	if err != nil {

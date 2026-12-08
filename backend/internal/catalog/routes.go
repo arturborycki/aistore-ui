@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/arturborycki/aistore-ui/backend/internal/aistor"
 )
 
 // Params are the validated path parameters of a request.
@@ -43,7 +45,20 @@ type Route struct {
 	Redact bool
 	// NoStore marks responses that contain table data.
 	DataResponse bool
+	// Guard runs before the request is sent upstream. It may read from the
+	// catalog with the caller's credentials (do) and refuse the request by
+	// returning a *GuardError.
+	Guard func(p *Params, do func(*aistor.Request) (*http.Response, error)) error
 }
+
+// GuardError refuses a request before it reaches AIStor.
+type GuardError struct {
+	Status int
+	Code   string
+	Msg    string
+}
+
+func (e *GuardError) Error() string { return e.Msg }
 
 // Mutating reports whether the route changes state (and is therefore audited and CSRF-protected).
 func (r *Route) Mutating() bool { return r.Method != http.MethodGet && r.Method != http.MethodHead }
@@ -151,7 +166,7 @@ func Routes(previewMax int) []*Route {
 			Upstream: func(p *Params) []string { return seg(wh(p), "transactions", "commit") }, Body: vTransaction},
 		{Operation: "PreviewTable", Action: "s3tables:GetTableData", Documented: true, Method: "GET", Pattern: "/wh/{wh}/ns/{ns}/t/{table}/preview",
 			Upstream: func(p *Params) []string { return seg(wh(p), "namespaces", ns(p), "tables", p.Name, "preview") },
-			Query:    map[string]QueryRule{"limit": {Check: qIntRange(1, previewMax)}}, DataResponse: true},
+			Query:    map[string]QueryRule{"limit": {Check: qIntRange(1, previewMax)}}, DataResponse: true, Guard: guardPreview},
 		{Operation: "ListTableSnapshots", Action: "s3tables:GetTable", Method: "GET", Pattern: "/wh/{wh}/ns/{ns}/t/{table}/snapshots",
 			Upstream: func(p *Params) []string { return seg(wh(p), "namespaces", ns(p), "tables", p.Name, "snapshots") }},
 		{Operation: "GetTableMaintenanceConfiguration", Action: "s3tables:GetTableMaintenanceConfiguration", Method: "GET", Pattern: "/wh/{wh}/ns/{ns}/t/{table}/maintenance",
