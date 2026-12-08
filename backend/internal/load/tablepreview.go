@@ -34,6 +34,7 @@ import (
 	"github.com/twpayne/go-geom/encoding/wkbcommon"
 	"github.com/twpayne/go-geom/encoding/wkt"
 
+	"github.com/arturborycki/aistore-ui/backend/internal/aistor"
 	"github.com/arturborycki/aistore-ui/backend/internal/apierr"
 	"github.com/arturborycki/aistore-ui/backend/internal/catalog"
 )
@@ -50,6 +51,8 @@ const (
 	// previewMaxCell bounds one text cell (long strings, WKT, base64): the
 	// rest is cut and marked with "…".
 	previewMaxCell = 64 << 10
+	// previewMaxItems bounds the elements shown of one list or map cell.
+	previewMaxItems = 1000
 	// previewMaxBytes bounds the rows of one response; later rows are left
 	// out and the response says so (Truncated).
 	previewMaxBytes = 16 << 20
@@ -92,6 +95,14 @@ func (h *Handler) TablePreview(w http.ResponseWriter, r *http.Request, p *catalo
 		}
 		limit = n
 	}
+	// The server's WriteTimeout started with the request (and the guard's
+	// or AIStor's time); give the local read its own budget.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(previewTimeout + 30*time.Second))
+	if !h.previewSlot(r.Context()) {
+		apierr.Write(w, http.StatusServiceUnavailable, "PreviewBusy", "the UI server is reading other previews; try again in a moment")
+		return
+	}
+	defer h.previewDone()
 	ctx, cancel := context.WithTimeout(r.Context(), previewTimeout)
 	defer cancel()
 	t := &target{cluster: cluster, client: client, params: p}
@@ -114,8 +125,34 @@ func (h *Handler) TablePreview(w http.ResponseWriter, r *http.Request, p *catalo
 		}
 	}
 	h.Log.Warn("local table preview failed", "requestId", h.requestID(r), "table", p.Name, "err", err)
-	previewErr(err).write(w)
+	le := previewErr(err)
+	if le.typ == "PreviewFailed" || le.typ == "PreviewUnsupported" {
+		// Keep why AIStor's preview was not used: both readers failed.
+		le.msg = reason + " It failed: " + le.msg
+	}
+	le.write(w)
 }
+
+// previewSlots bounds the local previews read at once (each plans the scan
+// and decodes row groups in memory); a request waits up to previewWait.
+var (
+	previewSlots = make(chan struct{}, 4)
+	previewWait  = 10 * time.Second
+)
+
+func (h *Handler) previewSlot(ctx context.Context) bool {
+	t := time.NewTimer(previewWait)
+	defer t.Stop()
+	select {
+	case previewSlots <- struct{}{}:
+		return true
+	case <-ctx.Done():
+	case <-t.C:
+	}
+	return false
+}
+
+func (h *Handler) previewDone() { <-previewSlots }
 
 // withNameMapping gives a LoadTable response without a name mapping
 // (schema.name-mapping.default) the one derived from the current schema, so
@@ -154,20 +191,28 @@ func withNameMapping(data []byte) ([]byte, error) {
 	return json.Marshal(resp)
 }
 
-// previewErr maps a failed local preview to the error the user sees.
+// previewErr maps a failed local preview to the error the user sees: the
+// load's mapping for AIStor refusals and transport failures, else a
+// preview failure (never a load's wording).
 func previewErr(err error) *loadError {
+	var ue *upstreamError
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
 		return newErr(http.StatusGatewayTimeout, "PreviewTimeout", "reading the preview took longer than %s", previewTimeout)
 	case errors.Is(err, context.Canceled):
 		return newErr(499, "ClientClosedRequest", "the preview was cancelled")
+	case errors.Is(err, errOutsideTable):
+		return newErr(http.StatusUnprocessableEntity, "PreviewUnsupported", "the table has files outside its location, which the UI server does not read: %s", cleanMsg(err))
+	case errors.Is(err, errors.ErrUnsupported):
+		return newErr(http.StatusUnprocessableEntity, "PreviewUnsupported", "the UI server cannot read this table: %s", cleanMsg(err))
+	case errors.As(err, &ue), errors.Is(err, catalog.ErrReauthenticate), errors.Is(err, catalog.ErrCredentialsExpired), errors.Is(err, catalog.ErrClusterUnavailable):
+		return classify(err)
 	}
-	le := classify(err)
-	if le.typ == "LoadFailed" {
-		le.typ = "PreviewFailed"
-		le.msg = "the UI server could not read the preview: " + le.msg
+	var se *aistor.STSError
+	if errors.As(err, &se) {
+		return classify(err)
 	}
-	return le
+	return newErr(http.StatusBadGateway, "PreviewFailed", "the UI server could not read the preview: %s", cleanMsg(err))
 }
 
 // readPreview reads the first limit rows of the table's current snapshot.
@@ -283,6 +328,9 @@ func previewValue(arr arrow.Array, i int, t iceberg.Type) (any, error) {
 		if err != nil {
 			return nil, err
 		}
+		if len(b) > previewMaxCell {
+			return cut(string(b)), nil // too large to show whole: its JSON text, cut
+		}
 		return json.RawMessage(b), nil
 	case iceberg.UUIDType:
 		if b := storageBytes(arr, i); len(b) == 16 {
@@ -314,8 +362,12 @@ func previewValue(arr arrow.Array, i int, t iceberg.Type) (any, error) {
 		}
 		start, end := l.ValueOffsets(i)
 		vals := l.ListValues()
-		out := make([]any, 0, end-start)
+		out := make([]any, 0, min(end-start, previewMaxItems+1))
 		for j := start; j < end; j++ {
+			if len(out) == previewMaxItems {
+				out = append(out, fmt.Sprintf("… %d more", end-j))
+				break
+			}
 			v, err := previewValue(vals, int(j), tt.Element)
 			if err != nil {
 				return nil, err
@@ -329,8 +381,12 @@ func previewValue(arr arrow.Array, i int, t iceberg.Type) (any, error) {
 			return nil, fmt.Errorf("map column read as %s", arr.DataType())
 		}
 		start, end := m.ValueOffsets(i)
-		out := make([]any, 0, end-start)
+		out := make([]any, 0, min(end-start, previewMaxItems+1))
 		for j := start; j < end; j++ {
+			if len(out) == previewMaxItems {
+				out = append(out, fmt.Sprintf("… %d more", end-j))
+				break
+			}
 			k, err := previewValue(m.Keys(), int(j), tt.KeyType)
 			if err != nil {
 				return nil, err
@@ -376,13 +432,22 @@ func primitiveValue(arr arrow.Array, i int) (any, error) {
 	case *array.Int64:
 		return a.Value(i), nil
 	case *array.Float32:
-		return floatValue(float64(a.Value(i))), nil
+		// Shortest float32 text (0.1, not 0.10000000149011612).
+		f := a.Value(i)
+		if v := floatValue(float64(f)); v != float64(f) {
+			return v, nil
+		}
+		return json.Number(strconv.FormatFloat(float64(f), 'g', -1, 32)), nil
 	case *array.Float64:
 		return floatValue(a.Value(i)), nil
 	case *array.String:
 		return cut(a.Value(i)), nil
 	case *array.LargeString:
 		return cut(a.Value(i)), nil
+	case *array.StringView:
+		return cut(a.Value(i)), nil
+	case *array.BinaryView:
+		return cut(base64.StdEncoding.EncodeToString(a.Value(i))), nil
 	case *array.Binary:
 		return cut(base64.StdEncoding.EncodeToString(a.Value(i))), nil
 	case *array.LargeBinary:

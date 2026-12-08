@@ -164,10 +164,11 @@ export function PreviewTab({ cluster, wh, ns, table, currentSnapshot }: { cluste
 
 /**
  * A preview neither reader could do: AIStor reports reader limitations as a
- * 500 with "not implemented" or a read-batch cause; PreviewUnsupported is a
- * UI server without a local reader refusing a geometry table.
+ * 500 with "not implemented" or a read-batch cause; PreviewUnsupported and
+ * PreviewFailed come from the UI server's own reader (its message keeps why
+ * AIStor's preview was not used).
  */
 function previewUnsupported(e: unknown): boolean {
   if (!(e instanceof ApiError)) return false
-  return e.type === 'PreviewUnsupported' || (e.status === 500 && /not implemented|read batch|scan table/i.test(e.message))
+  return e.type === 'PreviewUnsupported' || e.type === 'PreviewFailed' || (e.status === 500 && /not implemented|read batch|scan table/i.test(e.message))
 }

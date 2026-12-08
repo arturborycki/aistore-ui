@@ -69,7 +69,7 @@ AIStor puts every route in one of two groups: **spec endpoints**, which `GET /co
 | PUT / GET | `/{wh}/namespaces/{ns}/tables/{t}/encryption` | Put / GetTableEncryption | [verify] |
 | GET / POST / DELETE | `/{wh}/namespaces/{ns}/tables/{t}/tags` | ListTableTags / TagTable / UntagTable | [verify] |
 | GET | `/{wh}/namespaces/{ns}/tables/{t}/snapshots` | ListTableSnapshots | [verify] |
-| GET | `/{wh}/namespaces/{ns}/tables/{t}/preview?limit=` | PreviewTable. Up to 1000 rows (default 100) → `{schema:[{name,type}], rows, row_count}`. Never forwarded for a table with `geometry`/`geography` columns, and a 500 from AIStor's reader is not answered: the BFF reads those rows itself (iceberg-go, the caller's credentials) and adds `source: "ui-server"`, `reason` and, when rows were left out to stay under 16 MiB, `truncated` | `s3tables:GetTableData` |
+| GET | `/{wh}/namespaces/{ns}/tables/{t}/preview?limit=` | PreviewTable. Up to 1000 rows (default 100) → `{schema:[{name,type}], rows, row_count}`. Never forwarded for a table with `geometry`/`geography` columns, and a 500 from AIStor's reader is not answered: the BFF reads those rows itself (iceberg-go, the caller's credentials) and adds `source: "ui-server"`, `reason` and, when rows were left out to stay under 16 MiB, `truncated`. At most 4 local previews run at once (503 `PreviewBusy` after 10 s); cells are capped (64 KiB of text, 1000 list or map elements); files outside the table location are not read | `s3tables:GetTableData` |
 | GET | `/stats` | GetGlobalStats | [verify] |
 
 The warehouse encryption, tags and maintenance routes also exist under `/buckets/{wh}/…` for AWS compatibility. The UI uses only the `/warehouses` form.

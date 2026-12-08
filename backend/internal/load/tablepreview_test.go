@@ -1,13 +1,21 @@
 package load
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/apache/arrow-go/v18/arrow"
+	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/iceberg-go"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -174,5 +182,51 @@ func TestPreviewNameMapping(t *testing.T) {
 	keep := md(`,"properties":{"schema.name-mapping.default":"[{\"field-id\":1,\"names\":[\"ident\"]}]"}`)
 	if out, err = withNameMapping(keep); err != nil || string(out) != string(keep) {
 		t.Fatalf("existing mapping changed: %s %v", out, err)
+	}
+}
+
+// Cells stay bounded: long lists and maps are cut with a count, float32
+// values keep their shortest text, failures keep preview wording.
+func TestTablePreviewBounds(t *testing.T) {
+	mem := memory.NewGoAllocator()
+	lb := array.NewListBuilder(mem, arrow.BinaryTypes.String)
+	defer lb.Release()
+	lb.Append(true)
+	vb := lb.ValueBuilder().(*array.StringBuilder)
+	for i := range previewMaxItems + 5 {
+		vb.Append(strconv.Itoa(i))
+	}
+	arr := lb.NewArray()
+	defer arr.Release()
+	v, err := previewValue(arr, 0, &iceberg.ListType{ElementID: 2, Element: iceberg.PrimitiveTypes.String})
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := v.([]any)
+	if len(items) != previewMaxItems+1 || items[previewMaxItems] != "… 5 more" {
+		t.Fatalf("list cut: %d items, last %v", len(items), items[len(items)-1])
+	}
+
+	fb := array.NewFloat32Builder(mem)
+	defer fb.Release()
+	fb.AppendValues([]float32{0.1, float32(math.Inf(1))}, nil)
+	fa := fb.NewArray()
+	defer fa.Release()
+	if v, _ := primitiveValue(fa, 0); v != json.Number("0.1") {
+		t.Fatalf("float32: %#v", v)
+	}
+	if v, _ := primitiveValue(fa, 1); v != "Infinity" {
+		t.Fatalf("float32 inf: %#v", v)
+	}
+
+	for err, want := range map[error]string{
+		fmt.Errorf("x: %w", errors.ErrUnsupported): "PreviewUnsupported",
+		fmt.Errorf("x: %w", errOutsideTable):       "PreviewUnsupported",
+		errors.New("parquet: bad page"):            "PreviewFailed",
+		context.DeadlineExceeded:                   "PreviewTimeout",
+	} {
+		if le := previewErr(err); le.typ != want || strings.Contains(le.msg, "loaded") || strings.Contains(le.msg, "upload") {
+			t.Errorf("previewErr(%v) = %s %q, want %s", err, le.typ, le.msg, want)
+		}
 	}
 }

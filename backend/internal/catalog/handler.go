@@ -244,8 +244,12 @@ func serve(w http.ResponseWriter, req *http.Request, rt *Route, d *Deps) {
 			d.LocalRead(w, req, p, q, lr.Reason)
 			return
 		case errors.As(err, &lr):
-			finish(lr.Refusal.Status, lr.Refusal.Msg)
-			apierr.Write(w, lr.Refusal.Status, lr.Refusal.Code, lr.Refusal.Msg)
+			ref := lr.Refusal
+			if ref == nil {
+				ref = &GuardError{Status: http.StatusNotImplemented, Code: "NotImplemented", Msg: lr.Reason}
+			}
+			finish(ref.Status, ref.Msg)
+			apierr.Write(w, ref.Status, ref.Code, ref.Msg)
 			return
 		case errors.As(err, &ge):
 			finish(ge.Status, ge.Msg)
