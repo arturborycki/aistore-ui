@@ -144,6 +144,10 @@ func marshalWKB(g geom.T) ([]byte, error) {
 // trimGeomErr shortens a go-geom error for a row error message.
 func trimGeomErr(err error) string {
 	msg := err.Error()
+	// go-geom's WKT errors add lines with the input and a caret; keep the first.
+	if i := strings.IndexByte(msg, '\n'); i >= 0 {
+		msg = strings.TrimSpace(msg[:i])
+	}
 	for _, p := range []string{"wkb: ", "wkt: ", "geojson: "} {
 		msg = strings.TrimPrefix(msg, p)
 	}

@@ -558,3 +558,10 @@ func TestOpenXLSXVariantGeo(t *testing.T) {
 		t.Fatalf("skipped: %d %+v", sk.SkippedRows(), sk.SkippedSample())
 	}
 }
+
+func TestGeoTextErrorIsOneLine(t *testing.T) {
+	_, err := geoFromText("POINT (1", GeoWKT)
+	if err == nil || strings.Contains(err.Error(), "\n") || !strings.Contains(err.Error(), "is not valid WKT") {
+		t.Fatalf("error %q: want one line starting with the reason", err)
+	}
+}
