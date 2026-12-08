@@ -33,12 +33,29 @@ All notable changes to this project are documented here. Versions follow
 - The portability report shows each expression's most portable form and
   dialects (matching upstream `validate.py --report`), counts, the share
   of extensions and an A–F grade.
+- Branches: move any branch to a snapshot ("Move a branch here") and
+  fast-forward a branch to a branch or tag that descends from its head;
+  other targets are refused with the reason. Each change asserts the
+  moved branch's head and keeps its retention.
+- Maintenance: metadata cleanup removes unused schemas and partition
+  specs that no manifest of any snapshot uses (checked by reading the
+  manifest lists, up to 200 snapshots), guarded by the current schema or
+  default spec and every branch head.
+- Metadata tab: the table's snapshot log.
+- Views: make an earlier version current again, after previewing the SQL
+  and column changes.
 
 ### Changed
 - "Not found" pages add that AIStor also answers "not found" when your
   policy does not allow reading the object.
 - The MCP endpoint accepts requests up to twice `semantic.maxModelBytes`
   (at least 1 MiB) and says clearly when a request is too large.
+- Snapshots: "Roll back to this snapshot" is offered only for ancestors
+  of main's current snapshot (Iceberg's rollback); any other snapshot can
+  be "Set as current snapshot", with a warning that it is not an ancestor.
+
+### Development
+- The test catalog supports `remove-schemas` and `remove-partition-specs`.
 
 ## [0.4.0] - 2026-12-07
 
