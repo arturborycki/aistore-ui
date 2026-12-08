@@ -92,7 +92,7 @@ func TestTablePreviewReadsRows(t *testing.T) {
 
 	// Empty table: the schema, no rows.
 	status, out, hdr := e.previewTable("alice", "places", "")
-	if status != 200 || out["row_count"] != 0.0 || out["source"] != PreviewSourceUI || out["reason"] != "because" || hdr.Get("X-Preview-Source") != PreviewSourceUI {
+	if status != 200 || out["row_count"] != 0.0 || out["source"] != PreviewSourceUI || out["reason"] != "Read by this UI's server, not by AIStor: because. Geometry and geography are shown as WKT, variant values as JSON." || hdr.Get("X-Preview-Source") != PreviewSourceUI {
 		t.Fatalf("empty preview: %d %v", status, out)
 	}
 	if cols, _ := json.Marshal(out["schema"]); !strings.Contains(string(cols), `{"name":"route","type":"geography(srid:4326, karney)"}`) {
@@ -127,6 +127,18 @@ func TestTablePreviewReadsRows(t *testing.T) {
 	// The limit is applied.
 	if status, out, _ = e.previewTable("alice", "places", "2"); status != 200 || out["row_count"] != 2.0 {
 		t.Fatalf("limit 2: %d %v", status, out)
+	}
+	// A data file that cannot be read: both reasons, as message and details.
+	for _, df := range e.files("places") {
+		_, key, _ := splitS3(df.FilePath())
+		e.objs.Put("shop", key, []byte("not parquet"))
+	}
+	status, out, _ = e.previewTable("alice", "places", "10")
+	ed, _ := out["error"].(map[string]any)
+	det, _ := ed["details"].(map[string]any)
+	if status != 502 || ed["type"] != "PreviewFailed" || det["notUsed"] != "because" || det["readFailed"] == "" ||
+		!strings.HasPrefix(ed["message"].(string), "AIStor's preview was not used (because). The UI server's own read failed: ") {
+		t.Fatalf("unreadable file: %d %v", status, out)
 	}
 	// A missing table answers 404.
 	if status, out, _ = e.previewTable("alice", "missing", ""); status != 404 {

@@ -74,7 +74,7 @@ func guardPreview(p *Params, do func(*aistor.Request) (*http.Response, error)) e
 	// preview is refused.
 	unchecked := func(why string) error {
 		return &LocalRead{
-			Reason:  "The UI server read these rows because it could not check the table's columns before asking AIStor (" + why + ").",
+			Reason:  "the table's columns could not be checked before asking AIStor (" + why + ")",
 			Refusal: &GuardError{Status: http.StatusBadGateway, Code: "UpstreamError", Msg: "the table metadata could not be read (" + why + ")"},
 		}
 	}
@@ -97,13 +97,13 @@ func guardPreview(p *Params, do func(*aistor.Request) (*http.Response, error)) e
 		found = true
 		if col, typ := unsupportedPreviewColumn(s.Fields, "", previewUnsupportedTypes); col != "" {
 			return &LocalRead{
-				Reason: fmt.Sprintf("AIStor's preview cannot read %s columns (column %q), so the UI server read these rows from the table's data files.", typ, col),
+				Reason: fmt.Sprintf("AIStor's preview cannot read %s columns (column %q)", typ, col),
 				Refusal: &GuardError{Status: http.StatusUnprocessableEntity, Code: "PreviewUnsupported",
 					Msg: fmt.Sprintf("AIStor cannot preview tables with %s columns (column %q): its preview stops the AIStor server. Read the table with a query engine instead.", typ, col)},
 			}
 		}
 		if col, typ := unsupportedPreviewColumn(s.Fields, "", previewInexactTypes); col != "" {
-			return &LocalRead{Reason: fmt.Sprintf("AIStor's preview does not always show %s values exactly (column %q), so the UI server read these rows from the table's data files.", typ, col)}
+			return &LocalRead{Reason: fmt.Sprintf("AIStor's preview does not always show %s values exactly (column %q)", typ, col)}
 		}
 	}
 	if !found {
@@ -182,5 +182,5 @@ func previewFallback(status int, msg string) string {
 			msg = msg[:j] // drop the closing parenthesis and anything after it
 		}
 	}
-	return "AIStor's preview could not read this table (" + strings.TrimSpace(msg) + "), so the UI server read these rows from the table's data files."
+	return "AIStor's preview could not read this table (" + strings.TrimSpace(msg) + ")"
 }

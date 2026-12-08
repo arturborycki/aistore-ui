@@ -1,13 +1,23 @@
 # AIStor issues found while building this UI
 
 Bugs in AIStor's Iceberg catalog that this UI works around. Each entry is
-written so it can be filed with MinIO as it is (SUBNET, or the issue
-tracker your support contract names). Endpoints and credentials are
-placeholders: `$AISTOR` is the AIStor S3 endpoint, `$WH`, `$NS` and `$TABLE`
-a warehouse, namespace and table.
+written so it can be filed with MinIO as it is. **File §1 privately through
+SUBNET**, not on a public tracker: it lets any user who may read a table's
+data restart the server. Endpoints and credentials are placeholders:
+`$AISTOR` is the AIStor S3 endpoint, `$WH`, `$NS` and `$TABLE` a warehouse,
+namespace and table, `$KEY`/`$SECRET` an access key with the permissions
+named.
 
-Seen on: AIStor release `2026-09-19T17:05:25Z` (commit `cea38c7e83d1`),
-single-node lab cluster.
+**Environment (all three):** AIStor release `2026-09-19T17:05:25Z` (commit
+`cea38c7e83d1`), single-node lab cluster, seen 2026-12-07 and 2026-12-08.
+No newer release was checked. The Iceberg REST calls are signed with
+SigV4 for the service `s3tables`. With curl ≥ 7.75:
+```
+curl --aws-sigv4 "aws:amz:us-east-1:s3tables" -u "$KEY:$SECRET" \
+  "$AISTOR/_iceberg/v1/$WH/namespaces/$NS/tables/$TABLE/preview?limit=100"
+```
+We can provide the tables' `metadata.json`, manifests and data files on
+request.
 
 ---
 
@@ -43,15 +53,19 @@ logical type), so it is probably affected too.
    column typed `geometry`. The values are ISO WKB, for example
    `POINT (10.75 59.91)`. The Parquet column is
    `BYTE_ARRAY GEOMETRY(crs=srid:4326)` with field id 2.
-3. `GET …/tables/geo_repro/preview?limit=100` with SigV4 credentials that
-   have `s3tables:GetTableData`.
+3. Note the uptime (`mc admin info <alias> --json`, `servers[].uptime`),
+   then call the preview with credentials that have `s3tables:GetTableData`
+   (the curl command above, `$TABLE` = `geo_repro`).
+4. Our HTTP client saw the connection closed with no response (no status
+   line). Shortly after, the uptime had started again from zero.
 
 **Expected:** the rows, with the geometry as WKB or WKT, or an error
 response if geometry is not supported. The server should never restart.
 
-**Logs.** None reach `mc admin logs`: the process ends before it logs. The
-container or service log of the restarted instance (its stderr) should hold
-the Go panic and stack; please capture it when reproducing.
+**Logs.** None reach `mc admin logs`: the process ends before it logs. We
+had no access to the container's own log (its stderr), which should hold
+the Go panic and stack. That stack is the most useful artefact; please
+capture it when reproducing.
 
 **Other readers.** DuckDB 2.0 reads the same table correctly, so the files
 are valid. PyIceberg 0.12 cannot load the table, but that is a separate
@@ -83,10 +97,11 @@ iceberg-go write, preview fine.
 (`FileFormat.fromString`). AIStor appears to compare it to `PARQUET`
 exactly.
 
-**Reproduce.** Use a table created by an engine that writes the lower-case
-name. On the lab these were CTAS tables written outside this UI, without
-Iceberg field ids in the Parquet files. Alternatively, commit a data file
-whose manifest entry has `"file_format": "parquet"`, then call
+**Reproduce.** On the lab these were CTAS tables written outside this UI.
+The writer is unknown: their snapshot summaries have no `engine-name`, only
+`operation`, `added-data-files` and `added-records`, and their Parquet
+files carry no Iceberg field ids. Any manifest entry with
+`"file_format": "parquet"` should do: commit such a data file, then call
 `…/preview`. Decoding the manifest shows the difference:
 ```
 duckdb -c "INSTALL avro; LOAD avro;
@@ -118,10 +133,15 @@ non-null empty list and its `value` is null, which is the spec's encoding of
 `{"tags": []}`.
 
 **Reproduce.** Load NDJSON such as `{"id": 1, "payload": {"tags": [],
-"kind": "a"}}` (1,000 or more rows, so the writer shreds) into a v3 table
-whose `payload` column is `variant`. Shredding is on (iceberg-go
-`write.parquet.shred-variants`, Java Iceberg's variant shredding, or this
-UI's "Shred variant columns"). Then call `…/preview`.
+"kind": "a"}}` into a v3 table whose `payload` column is `variant`, with
+shredding on (iceberg-go `write.parquet.shred-variants`, Java Iceberg's
+variant shredding, or this UI's "Shred variant columns"). A few rows are
+enough; the writer infers the layout from the rows it has. Then call
+`…/preview`. To see what the file holds:
+```
+python3 -c "import pyarrow.parquet as pq, sys; t = pq.read_table(sys.argv[1]);
+print(t.column('payload').combine_chunks().field('typed_value').field('tags')[0])" data.parquet
+```
 
 **Expected:** `"tags": []`.
 
@@ -135,6 +155,6 @@ the UI server, which reassembles shredded values with arrow-go.
 - The preview cannot read tables with merge-on-read delete files
   ("not implemented"); the UI server reads those too.
 - Preview column types are Arrow type names (`utf8`, `date32`,
-  `extension`), not Iceberg types. Decimals lose trailing zeros (`12.50`
-  becomes `"12.5"`), and timestamps without a zone get a `Z`. The UI
+  `extension`), not Iceberg types. Decimal 12.50 is returned as the string
+  "12.5", and timestamps without a zone get a `Z`. The UI
   server's preview uses Iceberg types and keeps both.

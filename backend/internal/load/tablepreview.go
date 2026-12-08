@@ -65,7 +65,8 @@ type TablePreview struct {
 	RowCount int             `json:"row_count"`
 	// Source is PreviewSourceUI; AIStor's own responses have none.
 	Source string `json:"source"`
-	// Reason says why AIStor's preview was not used.
+	// Reason says that the UI server read the rows, why AIStor's preview
+	// was not used, and how values differ from the stored ones.
 	Reason string `json:"reason"`
 	// Truncated is set when rows were left out to keep the response small.
 	Truncated bool `json:"truncated,omitempty"`
@@ -99,7 +100,7 @@ func (h *Handler) TablePreview(w http.ResponseWriter, r *http.Request, p *catalo
 	// or AIStor's time); give the local read its own budget.
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(previewTimeout + 30*time.Second))
 	if !h.previewSlot(r.Context()) {
-		apierr.Write(w, http.StatusServiceUnavailable, "PreviewBusy", "the UI server is reading other previews; try again in a moment")
+		apierr.Write(w, http.StatusServiceUnavailable, "PreviewBusy", "The UI server is busy reading other previews. Try again in a moment.")
 		return
 	}
 	defer h.previewDone()
@@ -118,7 +119,7 @@ func (h *Handler) TablePreview(w http.ResponseWriter, r *http.Request, p *catalo
 	if err == nil {
 		var out *TablePreview
 		if out, err = readPreview(ctx, tbl, limit); err == nil {
-			out.Reason = reason
+			out.Reason = previewNote(reason, tbl.Schema())
 			w.Header().Set("X-Preview-Source", PreviewSourceUI)
 			writeJSON(w, out)
 			return
@@ -127,10 +128,63 @@ func (h *Handler) TablePreview(w http.ResponseWriter, r *http.Request, p *catalo
 	h.Log.Warn("local table preview failed", "requestId", h.requestID(r), "table", p.Name, "err", err)
 	le := previewErr(err)
 	if le.typ == "PreviewFailed" || le.typ == "PreviewUnsupported" {
-		// Keep why AIStor's preview was not used: both readers failed.
-		le.msg = reason + " It failed: " + le.msg
+		// Both readers failed: say why AIStor's was not used, and why the
+		// UI server's failed (also as details, for the Preview tab).
+		le.details = PreviewFailure{NotUsed: reason, ReadFailed: le.msg}
+		le.msg = "AIStor's preview was not used (" + reason + "). The UI server's own read failed: " + le.msg
 	}
 	le.write(w)
+}
+
+// PreviewFailure details a preview neither reader could do.
+type PreviewFailure struct {
+	// NotUsed says why AIStor's preview was not used.
+	NotUsed string `json:"notUsed"`
+	// ReadFailed says why the UI server's own read failed.
+	ReadFailed string `json:"readFailed"`
+}
+
+// previewNote is the note shown with rows the UI server read: that it read
+// them, why AIStor's preview was not used, and the forms values are shown
+// in when the table has geospatial or variant columns.
+func previewNote(why string, sch *iceberg.Schema) string {
+	note := "Read by this UI's server, not by AIStor: " + why + "."
+	var geo, vari bool
+	for _, f := range sch.Fields() {
+		walkTypes(f.Type, func(t iceberg.Type) {
+			switch t.(type) {
+			case iceberg.GeometryType, iceberg.GeographyType:
+				geo = true
+			case iceberg.VariantType:
+				vari = true
+			}
+		})
+	}
+	switch {
+	case geo && vari:
+		note += " Geometry and geography are shown as WKT, variant values as JSON."
+	case geo:
+		note += " Geometry and geography are shown as WKT."
+	case vari:
+		note += " Variant values are shown as JSON."
+	}
+	return note
+}
+
+// walkTypes calls fn for t and every type nested in it.
+func walkTypes(t iceberg.Type, fn func(iceberg.Type)) {
+	fn(t)
+	switch tt := t.(type) {
+	case *iceberg.StructType:
+		for _, f := range tt.FieldList {
+			walkTypes(f.Type, fn)
+		}
+	case *iceberg.ListType:
+		walkTypes(tt.Element, fn)
+	case *iceberg.MapType:
+		walkTypes(tt.KeyType, fn)
+		walkTypes(tt.ValueType, fn)
+	}
 }
 
 // previewSlots bounds the local previews read at once (each plans the scan
@@ -198,7 +252,7 @@ func previewErr(err error) *loadError {
 	var ue *upstreamError
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
-		return newErr(http.StatusGatewayTimeout, "PreviewTimeout", "reading the preview took longer than %s", previewTimeout)
+		return newErr(http.StatusGatewayTimeout, "PreviewTimeout", "Reading the preview took longer than %d minutes. Try 100 rows, or query the table with an engine.", int(previewTimeout/time.Minute))
 	case errors.Is(err, context.Canceled):
 		return newErr(499, "ClientClosedRequest", "the preview was cancelled")
 	case errors.Is(err, errOutsideTable):
@@ -212,7 +266,7 @@ func previewErr(err error) *loadError {
 	if errors.As(err, &se) {
 		return classify(err)
 	}
-	return newErr(http.StatusBadGateway, "PreviewFailed", "the UI server could not read the preview: %s", cleanMsg(err))
+	return newErr(http.StatusBadGateway, "PreviewFailed", "%s", cleanMsg(err))
 }
 
 // readPreview reads the first limit rows of the table's current snapshot.

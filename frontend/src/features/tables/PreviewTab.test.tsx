@@ -31,7 +31,7 @@ describe('PreviewTab', () => {
       rows: [['POINT (10 20)']],
       row_count: 1,
       source: 'ui-server',
-      reason: 'AIStor’s preview cannot read geometry columns (column "location"), so the UI server read these rows from the table’s data files.',
+      reason: 'Read by this UI’s server, not by AIStor: AIStor’s preview cannot read geometry columns (column "location"). Geometry and geography are shown as WKT.',
       truncated: true,
     })
     wrap()
@@ -39,13 +39,38 @@ describe('PreviewTab', () => {
     expect(screen.getByText('geometry(srid:4326)')).toBeInTheDocument()
     const note = screen.getByRole('status')
     expect(note).toHaveTextContent(/cannot read geometry columns \(column "location"\)/)
-    expect(note).toHaveTextContent(/Some rows were left out/)
+    expect(note).toHaveTextContent(/Showing the first 1 rows instead of 100/)
+    expect(screen.getByText(/1 of 100 rows/)).toBeInTheDocument()
   })
 
-  it('explains a preview no reader could do', async () => {
+  it('shows no note for an empty table the UI server read', async () => {
+    preview.mockReset().mockResolvedValue({ schema: [{ name: 'g', type: 'geometry' }], rows: [], row_count: 0, source: 'ui-server', reason: 'Read by this UI’s server…' })
+    wrap()
+    expect(await screen.findByText('This table has never been written to.')).toBeInTheDocument()
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+  })
+
+  it('explains a preview no reader can do', async () => {
     preview.mockReset().mockRejectedValue(new ApiError({ status: 422, type: 'PreviewUnsupported', message: 'AIStor cannot preview tables with geometry columns (column "g")' }))
     wrap()
     expect(await screen.findByText('This table cannot be previewed here')).toBeInTheDocument()
     expect(screen.getByText(/column "g"/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Try again/ })).not.toBeInTheDocument()
+  })
+
+  it('offers a retry when both reads failed, with each reason', async () => {
+    preview.mockReset().mockRejectedValue(
+      new ApiError({
+        status: 502,
+        type: 'PreviewFailed',
+        message: 'AIStor’s preview was not used (x). The UI server’s own read failed: y',
+        body: { error: { type: 'PreviewFailed', details: { notUsed: 'AIStor’s preview cannot read geometry columns (column "g")', readFailed: 'parquet: bad page' } } },
+      }),
+    )
+    wrap()
+    expect(await screen.findByText('The preview could not be read')).toBeInTheDocument()
+    expect(screen.getByText('Why AIStor’s preview was not used:').parentElement).toHaveTextContent(/column "g"/)
+    expect(screen.getByText('Why the UI server’s read failed:').parentElement).toHaveTextContent('parquet: bad page')
+    expect(screen.getByRole('button', { name: /Try again/ })).toBeInTheDocument()
   })
 })
