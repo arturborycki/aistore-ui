@@ -1,30 +1,62 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useId, useMemo, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { ArrowRight } from 'lucide-react'
+import { ArrowRight, TriangleAlert } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { TypeToConfirmField } from '@/components/ui/confirm-dialog'
 import { Dialog, DialogBody, DialogContent, DialogFooter } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Checkbox } from '@/components/ui/switch'
 import { useToast } from '@/components/ui/toast'
 import { TypeChip } from '@/components/ui/type-chip'
 import { UnsavedChangesDialog, useUnsavedChanges } from '@/components/ui/unsaved-changes'
 import { cn } from '@/lib/cn'
 import { formatNumber } from '@/lib/format'
 import { typeLabel } from '@/lib/iceberg'
-import { canLoad, describeLoadError, formatOfName, newLoadId, type LoadFormat, type LoadResult } from '@/lib/load'
+import { canLoad, describeLoadError, formatOfName, hasFeature, newLoadId, type ExtraColumn, type LoadFormat, type LoadPlan, type LoadResult } from '@/lib/load'
 import { namespaceLabel, type Namespace } from '@/lib/namespace'
+import { qk } from '@/lib/queryKeys'
 import { invalidateCluster } from '@/features/warehouses/WarehouseDialogs'
-import { CsvOptionsPanel, csvFormFor, FilePicker, LoadFailurePanel, LoadProgress, Notice, resultSummary, SampleRows, toCsvOptions, WarningList, type CsvForm } from './LoadParts'
-import { initialMapping, mappingView, toPlanMapping, type MappingChoice } from './mapping'
+import { TypePicker } from '@/features/tables/SchemaEditor'
+import {
+  CsvOptionsPanel,
+  csvFormFor,
+  DEFAULT_SKIP,
+  FilePicker,
+  LoadFailurePanel,
+  LoadProgress,
+  LoadResultPanel,
+  Notice,
+  resultHasReport,
+  resultSummary,
+  SampleRows,
+  SkipBadRowsOption,
+  skipPlan,
+  skipProblem,
+  toCsvOptions,
+  WarningList,
+  type CsvForm,
+  type SkipForm,
+} from './LoadParts'
+import { addChoicesFor, addColumnProblems, initialMapping, mappingView, toAddColumns, toPlanMapping, type AddColumnChoice, type AddColumnChoices, type MappingChoice } from './mapping'
 import { useLoadCapabilities, useLoadPreview, useLoadUpload } from './useLoad'
 
 const selectCls = 'h-7 w-full min-w-40 rounded-[var(--radius-control)] border border-border-control bg-bg px-1.5 font-mono text-[12px]'
+
+type Mode = 'append' | 'replace'
 
 /**
  * Append a file to an existing table (DATA_LOADING §3.2): pick the file,
  * check the mapping of table columns to file columns the server proposes,
  * change matches, then stream the file. Render it only while open, so each
  * opening starts afresh.
+ *
+ * Phase 2 options appear only when the server lists them in
+ * capabilities.features: skip rows with bad values, replace all rows (behind
+ * the type-the-name confirmation of a drop), and add the file's new columns
+ * to the table in the same commit. A load that used them ends on a result
+ * panel instead of closing, so the skipped rows stay readable.
  */
 export function LoadDataDialog({
   cluster,
@@ -51,6 +83,9 @@ export function LoadDataDialog({
   onLoaded?: (r: LoadResult) => void
 }) {
   const caps = useLoadCapabilities()
+  const canSkip = hasFeature(caps, 'skipBadRows')
+  const canReplace = hasFeature(caps, 'replace')
+  const canAdd = hasFeature(caps, 'addColumns')
   const qc = useQueryClient()
   const toast = useToast()
   const [file, setFile] = useState<File | null>(initialFile)
@@ -58,6 +93,11 @@ export function LoadDataDialog({
   const [csv, setCsv] = useState<CsvForm>(initialCsv ?? csvFormFor(initialFile?.name))
   const [overrides, setOverrides] = useState<MappingChoice>({})
   const [notice, setNotice] = useState<string | null>(null)
+  const [skip, setSkip] = useState<SkipForm>(DEFAULT_SKIP)
+  const [mode, setMode] = useState<Mode>('append')
+  const [confirm, setConfirm] = useState('')
+  const [addEdits, setAddEdits] = useState<AddColumnChoices>({})
+  const [done, setDone] = useState<LoadResult | null>(null)
   const upload = useLoadUpload()
   const preview = useLoadPreview({ cluster, wh, ns, file, format, csv: toCsvOptions(csv), table })
   const leave = useUnsavedChanges(guard && upload.running)
@@ -66,6 +106,7 @@ export function LoadDataDialog({
 
   const data = preview.data
   const tableSchema = data?.tableSchema
+  const formatVersion = data?.formatVersion ?? 2
   const columns = useMemo(() => data?.columns ?? [], [data])
   const choice = useMemo(() => {
     if (!tableSchema) return {}
@@ -78,47 +119,71 @@ export function LoadDataDialog({
     [tableSchema, data, columns, choice, format],
   )
 
+  // New columns: file columns the table does not have and no table column reads.
+  const extraColumns = data?.extraColumns
+  const extras = useMemo<ExtraColumn[]>(() => {
+    if (!canAdd || !extraColumns) return []
+    const used = new Set(Object.values(choice).filter(Boolean))
+    return extraColumns.filter((x) => !used.has(x.file))
+  }, [canAdd, extraColumns, choice])
+  const addChoices = useMemo(() => addChoicesFor(extras, addEdits), [extras, addEdits])
+  const addProblems = useMemo(() => addColumnProblems({ extras, choices: addChoices, tableFields: tableSchema?.fields ?? [], formatVersion }), [extras, addChoices, tableSchema, formatVersion])
+  const adding = toAddColumns(extras, addChoices)
+
+  const replacing = canReplace && mode === 'replace'
+  const confirmed = !replacing || confirm === table
   const tooLarge = !!file && caps.maxBytes > 0 && file.size > caps.maxBytes
   const failed = upload.phase === 'failed'
   const failure = failed ? describeLoadError(upload.error, caps.maxBytes) : null
-  const ready = !!file && !!format && canLoad(caps, format) && !tooLarge && !!view && !view.blocking && !preview.isFetching && !preview.isError
+  const optionsOk = (!canSkip || !skipProblem(skip)) && addProblems.size === 0
+  const ready = !!file && !!format && canLoad(caps, format) && !tooLarge && !!view && !view.blocking && !preview.isFetching && !preview.isError && optionsOk && confirmed
+
+  const close = () => {
+    if (done) onLoaded?.(done)
+    onOpenChange(false)
+  }
 
   const start = async () => {
     if (!ready || !file || !format || !tableSchema) return
     setNotice(null)
-    const r = await upload.start({
-      cluster,
-      wh,
-      ns,
-      table,
-      file,
-      plan: {
-        format,
-        csv: format === 'csv' ? toCsvOptions(csv) : {},
-        schemaId: data?.schemaId ?? tableSchema['schema-id'],
-        mapping: toPlanMapping(tableSchema.fields, choice),
-        loadId: newLoadId(),
-        fileSize: file.size,
-        fileSchema: data?.schema,
-      },
-    })
+    const plan: LoadPlan = {
+      format,
+      csv: format === 'csv' ? toCsvOptions(csv) : {},
+      schemaId: data?.schemaId ?? tableSchema['schema-id'],
+      mapping: toPlanMapping(tableSchema.fields, choice),
+      loadId: newLoadId(),
+      fileSize: file.size,
+      fileSchema: data?.schema,
+      ...(canSkip ? skipPlan(skip) : {}),
+      ...(replacing ? { mode: 'replace' as const, confirmTable: confirm } : {}),
+      ...(adding.length ? { addColumns: adding } : {}),
+    }
+    const r = await upload.start({ cluster, wh, ns, table, file, plan })
     if (r.result) {
       invalidateCluster(qc, cluster)
-      toast.success('Data loaded', `${namespaceLabel(ns)}.${table}: ${resultSummary(r.result)}`)
+      // New columns change the table schema: refetch it wherever it is shown.
+      if (r.result.addedColumns?.length) void qc.invalidateQueries({ queryKey: qk.table(cluster, wh, ns, table) })
+      toast.success(r.result.replaced ? 'Table contents replaced' : 'Data loaded', `${namespaceLabel(ns)}.${table}: ${resultSummary(r.result)}`)
+      if (resultHasReport(r.result)) {
+        setDone(r.result)
+        return
+      }
       onLoaded?.(r.result)
       onOpenChange(false)
     } else if (describeLoadError(r.error).schemaChanged) {
       // The table changed since the preview: check the mapping again.
       setNotice('The table schema changed since the preview, so the mapping was checked again. Review it, then load.')
       setOverrides({})
+      setAddEdits({})
       upload.reset()
       void preview.refetch()
     }
   }
 
   const busy = upload.running
+  const ignored = view ? view.ignored.filter((c) => !addChoices[c]?.add) : []
   return (
-    <Dialog open onOpenChange={(o) => !busy && onOpenChange(o)}>
+    <Dialog open onOpenChange={(o) => !busy && (o ? onOpenChange(o) : close())}>
       <DialogContent
         wide
         className="max-w-4xl"
@@ -126,12 +191,15 @@ export function LoadDataDialog({
         title="Load data"
         description={
           <span>
-            Append the rows of a file to <span className="font-mono">{namespaceLabel(ns)}.{table}</span>
+            {replacing ? 'Replace the rows of' : 'Append the rows of a file to'} <span className="font-mono">{namespaceLabel(ns)}.{table}</span>
+            {replacing && ' with the rows of a file'}
           </span>
         }
       >
         <DialogBody className="max-h-[70vh]">
-          {busy ? (
+          {done ? (
+            <LoadResultPanel result={done} title={done.replaced ? 'Table contents replaced' : 'Data loaded'} />
+          ) : busy ? (
             <LoadProgress state={upload} onCancel={upload.cancel} />
           ) : (
             <>
@@ -143,6 +211,7 @@ export function LoadDataDialog({
                   setFile(f)
                   setFormat(fmt)
                   setOverrides({})
+                  setAddEdits({})
                   setNotice(null)
                   if (f) setCsv(csvFormFor(f.name))
                   upload.reset()
@@ -184,16 +253,28 @@ export function LoadDataDialog({
                     />
                   )}
                   {view && <WarningList items={view.general} label="Problems" />}
-                  {view && view.ignored.length > 0 && (
+                  {extras.length > 0 && (
+                    <NewColumnsTable
+                      extras={extras}
+                      choices={addChoices}
+                      problems={addProblems}
+                      formatVersion={formatVersion}
+                      onChange={(file, c) => setAddEdits((e) => ({ ...e, [file]: c }))}
+                    />
+                  )}
+                  {ignored.length > 0 && (
                     <p className="text-[12.5px] text-muted">
                       Ignored file columns (not in the table):{' '}
-                      {view.ignored.map((c, i) => (
+                      {ignored.map((c, i) => (
                         <span key={c}>
                           {i > 0 && ', '}
                           <span className="font-mono text-fg">{c}</span>
                         </span>
                       ))}
-                      . Adding columns to the table during a load comes later; evolve the schema first to keep them.
+                      .{' '}
+                      {canAdd
+                        ? extras.length > 0 && 'Check “Add to table” above to keep a new column.'
+                        : 'Adding columns to the table during a load comes later; evolve the schema first to keep them.'}
                     </p>
                   )}
                   {data.rows.length > 0 && (
@@ -206,22 +287,165 @@ export function LoadDataDialog({
                   )}
                 </div>
               ))}
+              {file && (canSkip || canReplace) && (
+                <div className="flex flex-col gap-3 rounded-[var(--radius-card)] border border-border p-3">
+                  {canReplace && <ModeChoice mode={mode} onChange={setMode} />}
+                  {replacing && (
+                    <>
+                      <div className="flex gap-3 rounded-[var(--radius-control)] bg-danger-subtle px-3 py-2.5 text-[12.5px] text-danger" role="note">
+                        <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
+                        <div className="min-w-0">
+                          Every current row of <strong className="font-mono">{namespaceLabel(ns)}.{table}</strong> is removed and the rows of this file are added, in one snapshot: readers see either the old or the new
+                          contents. Older snapshots keep the removed rows (for time travel and rollback) until they are expired.
+                        </div>
+                      </div>
+                      <TypeToConfirmField confirmText={table} value={confirm} onChange={setConfirm} />
+                    </>
+                  )}
+                  {canSkip && <SkipBadRowsOption value={skip} onChange={setSkip} />}
+                </div>
+              )}
               {failure && !failure.schemaChanged && <LoadFailurePanel failure={failure} actions={<Button size="sm" onClick={upload.reset}>Load again</Button>} />}
             </>
           )}
         </DialogBody>
         <DialogFooter>
-          {view?.blocking && !busy && <span className="mr-auto text-[12px] text-danger">Fix the blocking problems to load.</span>}
-          <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={busy}>
-            Close
-          </Button>
-          <Button variant="primary" onClick={start} disabled={!ready || busy || failed} loading={busy}>
-            Load
-          </Button>
+          {done ? (
+            <Button variant="primary" onClick={close}>
+              Done
+            </Button>
+          ) : (
+            <>
+              {view?.blocking && !busy && <span className="mr-auto text-[12px] text-danger">Fix the blocking problems to load.</span>}
+              <Button variant="ghost" onClick={close} disabled={busy}>
+                Close
+              </Button>
+              <Button variant={replacing ? 'danger' : 'primary'} onClick={start} disabled={!ready || busy || failed} loading={busy}>
+                {replacing ? 'Replace contents' : 'Load'}
+              </Button>
+            </>
+          )}
         </DialogFooter>
       </DialogContent>
       {guard && <UnsavedChangesDialog blocker={leave.blocker} description="A load is running. Leaving the page cancels it; nothing is committed." />}
     </Dialog>
+  )
+}
+
+/** "Append rows" or "Replace all rows" (feature "replace"). */
+function ModeChoice({ mode, onChange }: { mode: Mode; onChange: (m: Mode) => void }) {
+  const id = useId()
+  const option = (value: Mode, title: string, text: string) => (
+    <label
+      className={cn(
+        'flex flex-1 cursor-pointer items-start gap-2.5 rounded-[var(--radius-control)] border p-2.5',
+        mode === value ? (value === 'replace' ? 'border-danger bg-danger-subtle/50' : 'border-accent bg-accent-subtle/40') : 'border-border',
+      )}
+    >
+      <input type="radio" name={`${id}-mode`} checked={mode === value} onChange={() => onChange(value)} className="mt-0.5 accent-[var(--accent)]" />
+      <span className="text-[12.5px]">
+        <span className="block font-medium text-fg">{title}</span>
+        <span className="text-muted">{text}</span>
+      </span>
+    </label>
+  )
+  return (
+    <fieldset className="flex flex-col gap-1.5">
+      <legend className="mb-1.5 text-[12px] font-medium">Load mode</legend>
+      <div className="flex flex-col gap-2 sm:flex-row">
+        {option('append', 'Append rows', 'Add the rows of the file to the table.')}
+        {option('replace', 'Replace all rows', 'Remove every current row and add the rows of the file.')}
+      </div>
+    </fieldset>
+  )
+}
+
+/**
+ * The file columns the table does not have (feature "addColumns"): each can
+ * be added as a new optional column, renamed, and (for primitive types)
+ * retyped; nested types are added as inferred.
+ */
+function NewColumnsTable({
+  extras,
+  choices,
+  problems,
+  formatVersion,
+  onChange,
+}: {
+  extras: ExtraColumn[]
+  choices: AddColumnChoices
+  problems: Map<string, string>
+  formatVersion: number
+  onChange: (file: string, c: AddColumnChoice) => void
+}) {
+  const id = useId()
+  return (
+    <div className="flex flex-col gap-1.5">
+      <h3 className="text-[11px] font-medium uppercase tracking-wide text-subtle" id={`${id}-h`}>
+        New columns in the file
+      </h3>
+      <p className="text-[12px] text-muted">The table does not have these columns. Checked ones are added to the table as optional columns in the same commit as the rows; rows already in the table read them as null.</p>
+      <div className="overflow-x-auto rounded-[var(--radius-card)] border border-border">
+        <table className="w-full border-collapse text-[12.5px]" aria-labelledby={`${id}-h`}>
+          <thead className="bg-bg-subtle">
+            <tr className="border-b border-border text-left text-[11.5px] font-medium text-muted">
+              <th scope="col" className="h-8 w-28 px-3">Add to table</th>
+              <th scope="col" className="px-3">File column</th>
+              <th scope="col" className="px-3">Column name</th>
+              <th scope="col" className="px-3">Type</th>
+            </tr>
+          </thead>
+          <tbody>
+            {extras.map((x) => {
+              const c = choices[x.file]
+              const problem = problems.get(x.file)
+              const errId = `${id}-${x.file}-err`
+              return (
+                <tr key={x.file} className="border-b border-border align-top last:border-0">
+                  <td className="px-3 py-2">
+                    <Checkbox label={`Add ${x.file} to table`} checked={c.add} onCheckedChange={(v) => onChange(x.file, { ...c, add: v })} className="mt-1.5" />
+                  </td>
+                  <td className="px-3 py-2.5 font-mono">{x.file}</td>
+                  <td className="px-3 py-2">
+                    <Input
+                      aria-label={`Name of new column ${x.file}`}
+                      aria-invalid={!!problem}
+                      aria-describedby={problem ? errId : undefined}
+                      value={c.name}
+                      disabled={!c.add}
+                      spellCheck={false}
+                      onChange={(e) => onChange(x.file, { ...c, name: e.target.value })}
+                      className="h-7 min-w-36 font-mono text-[12px]"
+                    />
+                    {problem && (
+                      <p id={errId} className="mt-1 text-[12px] text-danger">
+                        {problem}
+                      </p>
+                    )}
+                  </td>
+                  <td className="px-3 py-2">
+                    {c.type != null ? (
+                      <TypePicker
+                        label={`Type of new column ${x.file}`}
+                        value={{ kind: 'primitive', name: c.type }}
+                        formatVersion={formatVersion}
+                        nested={false}
+                        onChange={(t) => t.kind === 'primitive' && onChange(x.file, { ...c, type: t.name })}
+                      />
+                    ) : (
+                      <span className="flex flex-wrap items-center gap-1.5">
+                        <TypeChip type={x.type} />
+                        <span className="text-[11.5px] text-subtle">as inferred</span>
+                      </span>
+                    )}
+                  </td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
   )
 }
 

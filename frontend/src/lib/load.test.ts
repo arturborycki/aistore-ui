@@ -1,11 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, registerCsrfRefresher, setCsrfToken } from './api'
 import {
+  acceptFor,
   canLoad,
+  createLoadBody,
+  createLoadPath,
   CSV_SAMPLE_BYTES,
   dataPath,
   describeLoadError,
   formatOfName,
+  hasFeature,
   loadBody,
   loadCapabilities,
   LoadFileError,
@@ -13,6 +17,7 @@ import {
   previewPath,
   rowErrorsOf,
   sampleOf,
+  uploadCreateLoad,
   uploadLoad,
   type LoadPlan,
 } from './load'
@@ -67,11 +72,25 @@ describe('capabilities', () => {
 
   it('reports the allowed formats', () => {
     const caps = loadCapabilities({ features: { load: { enabled: true, maxBytes: 512 << 20, formats: ['csv'] } } })
-    expect(caps).toEqual({ enabled: true, maxBytes: 512 << 20, formats: ['csv'] })
+    expect(caps).toEqual({ enabled: true, maxBytes: 512 << 20, formats: ['csv'], features: [] })
     expect(canLoad(caps)).toBe(true)
     expect(canLoad(caps, 'csv')).toBe(true)
     expect(canLoad(caps, 'parquet')).toBe(false)
     expect(canLoad({ ...caps, formats: [] })).toBe(false)
+  })
+
+  it('reports the Phase 2 features; none from a Phase 1 server', () => {
+    const p1 = loadCapabilities({ features: { load: { enabled: true, maxBytes: 1, formats: ['csv'] } } })
+    expect(p1.features).toEqual([])
+    expect(hasFeature(p1, 'skipBadRows')).toBe(false)
+    const p2 = loadCapabilities({ features: { load: { enabled: true, maxBytes: 1, formats: ['csv', 'ndjson'], features: ['skipBadRows', 'replace', 7 as unknown as string] } } })
+    expect(p2.features).toEqual(['skipBadRows', 'replace'])
+    expect(hasFeature(p2, 'skipBadRows')).toBe(true)
+    expect(hasFeature(p2, 'replace')).toBe(true)
+    expect(hasFeature(p2, 'addColumns')).toBe(false)
+    expect(canLoad(p2, 'ndjson')).toBe(true)
+    // Loading off hides every feature.
+    expect(hasFeature({ ...p2, enabled: false }, 'replace')).toBe(false)
   })
 
   it('guesses the format from the file name', () => {
@@ -80,6 +99,29 @@ describe('capabilities', () => {
     expect(formatOfName('a.tsv')).toBe('csv')
     expect(formatOfName('a.parquet')).toBe('parquet')
     expect(formatOfName('a.xlsx')).toBeNull()
+  })
+
+  it('detects NDJSON: .ndjson, .jsonl and .json, gzipped too', () => {
+    expect(formatOfName('events.ndjson')).toBe('ndjson')
+    expect(formatOfName('events.JSONL')).toBe('ndjson')
+    expect(formatOfName('events.json')).toBe('ndjson')
+    expect(formatOfName('events.ndjson.gz')).toBe('ndjson')
+    expect(formatOfName('events.jsonl.gz')).toBe('ndjson')
+    expect(formatOfName('events.json.gz')).toBe('ndjson')
+    expect(formatOfName('events.jsonx')).toBeNull()
+  })
+
+  it('accepts NDJSON files only when the server allows them', () => {
+    const base = { enabled: true, maxBytes: 1, features: [] }
+    expect(acceptFor({ ...base, formats: ['csv', 'parquet'] })).not.toMatch(/ndjson/)
+    const a = acceptFor({ ...base, formats: ['ndjson'] }).split(',')
+    expect(a).toEqual(expect.arrayContaining(['.ndjson', '.jsonl', '.json', '.gz']))
+    expect(a).not.toContain('.csv')
+  })
+
+  it('samples the first 4 MiB of an NDJSON file', async () => {
+    const big = new Blob([new Uint8Array(CSV_SAMPLE_BYTES + 10)])
+    expect((await sampleOf(big, 'ndjson')).size).toBe(CSV_SAMPLE_BYTES)
   })
 })
 
@@ -97,6 +139,28 @@ describe('multipart body', () => {
   it('uses the catalog routes', () => {
     expect(previewPath('local', 'wh', ['a', 'b'])).toBe('/api/c/local/wh/wh/ns/a%1Fb/load/preview')
     expect(dataPath('local', 'wh', ['a'], 't 1')).toBe('/api/c/local/wh/wh/ns/a/t/t%201/data')
+    expect(createLoadPath('local', 'wh', ['a', 'b'])).toBe('/api/c/local/wh/wh/ns/a%1Fb/load/create')
+  })
+
+  it('sends create, then plan, then file for a create-and-load', () => {
+    const create = { name: 'orders', schema: { type: 'struct', 'schema-id': 0, fields: [] } }
+    const fd = createLoadBody(create, plan, new File(['{}\n'], 'x.ndjson'))
+    expect([...fd.keys()]).toEqual(['create', 'plan', 'file'])
+    expect(JSON.parse(fd.get('create') as string)).toEqual(create)
+    expect(JSON.parse(fd.get('plan') as string)).toEqual(plan)
+    expect((fd.get('file') as File).name).toBe('x.ndjson')
+  })
+
+  it('carries the Phase 2 plan fields as given', () => {
+    const p2: LoadPlan = {
+      ...plan,
+      mode: 'replace',
+      confirmTable: 'orders',
+      skipBadRows: true,
+      maxSkippedRows: 50,
+      addColumns: [{ file: 'tags', name: 'tags', type: { type: 'list', 'element-id': 0, element: 'string', 'element-required': false } }],
+    }
+    expect(JSON.parse(loadBody(p2, new Blob(['x'])).get('plan') as string)).toEqual(p2)
   })
 })
 
@@ -278,6 +342,17 @@ describe('uploadLoad', () => {
     expect(r.rows).toBe(2)
     expect(FakeXHR.instances.map((x) => x.headers['X-CSRF-Token'])).toEqual(['tok', 'fresh'])
     expect([...FakeXHR.instances[1].body!.keys()]).toEqual(['plan', 'file'])
+  })
+
+  it('creates and loads through /load/create with create, plan and file', async () => {
+    FakeXHR.respond = (x) => x.finish(200, { snapshotId: 9, rows: 1, dataFiles: 1, bytesRead: 8, bytesWritten: 400, warnings: null, created: true })
+    const r = await uploadCreateLoad('local', 'wh', ['ns'], { name: 'orders' }, plan, file).promise
+    const x = FakeXHR.instances[0]
+    expect(x.url).toBe('/api/c/local/wh/wh/ns/ns/load/create')
+    expect(x.headers['X-CSRF-Token']).toBe('tok')
+    expect([...x.body!.keys()]).toEqual(['create', 'plan', 'file'])
+    expect(JSON.parse(x.body!.get('create') as string)).toEqual({ name: 'orders' })
+    expect(r.created).toBe(true)
   })
 
   it('reports a dropped connection', async () => {

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useAuth } from '@/auth/AuthContext'
-import { isAbort, loadCapabilities, previewLoad, sampleOf, uploadLoad, type CsvOptions, type LoadCapabilities, type LoadFormat, type LoadPlan, type LoadResult, type UploadHandle } from '@/lib/load'
+import { isAbort, loadCapabilities, previewLoad, sampleOf, uploadCreateLoad, uploadLoad, type CsvOptions, type LoadCapabilities, type LoadFormat, type LoadPlan, type LoadResult, type UploadCallbacks, type UploadHandle } from '@/lib/load'
 import type { Namespace } from '@/lib/namespace'
 
 /** What loading the server allows (off when /auth/me does not report it). */
@@ -70,6 +70,9 @@ export interface UploadState {
 
 const IDLE: UploadState = { phase: 'idle', sent: 0, total: 0 }
 
+/** Where an upload goes: into an existing table, or into a table created by the same commit. */
+export type UploadTarget = { cluster: string; wh: string; ns: Namespace; plan: LoadPlan; file: File } & ({ table: string; create?: undefined } | { create: Record<string, unknown>; table?: undefined })
+
 /**
  * One upload at a time: progress of the bytes sent, then "committing" until
  * the server answers. Unmounting (e.g. leaving the page) aborts it.
@@ -79,12 +82,13 @@ export function useLoadUpload() {
   const handle = useRef<UploadHandle | null>(null)
   useEffect(() => () => handle.current?.abort(), [])
 
-  const start = useCallback(async (a: { cluster: string; wh: string; ns: Namespace; table: string; plan: LoadPlan; file: File }): Promise<{ result: LoadResult; error?: undefined } | { result?: undefined; error: unknown }> => {
+  const start = useCallback(async (a: UploadTarget): Promise<{ result: LoadResult; error?: undefined } | { result?: undefined; error: unknown }> => {
     setState({ phase: 'uploading', sent: 0, total: a.file.size })
-    const h = uploadLoad(a.cluster, a.wh, a.ns, a.table, a.plan, a.file, {
+    const cb: UploadCallbacks = {
       onProgress: (sent, total) => setState((s) => (s.phase === 'uploading' ? { ...s, sent, total: total || s.total } : s)),
       onSent: () => setState((s) => (s.phase === 'uploading' ? { ...s, phase: 'committing', sent: s.total } : s)),
-    })
+    }
+    const h = a.create ? uploadCreateLoad(a.cluster, a.wh, a.ns, a.create, a.plan, a.file, cb) : uploadLoad(a.cluster, a.wh, a.ns, a.table, a.plan, a.file, cb)
     handle.current = h
     try {
       const result = await h.promise

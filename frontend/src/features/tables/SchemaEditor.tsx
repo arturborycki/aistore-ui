@@ -40,7 +40,7 @@ function makeType(kind: string, prev?: EType): EType {
 const baseKinds = (fv: number) => [...new Set(primitivesFor(fv).map(baseType))]
 
 /** Type picker; `allowed` restricts choices (e.g. to legal promotions). */
-function TypePicker({
+export function TypePicker({
   value,
   onChange,
   allowed,

@@ -39,8 +39,11 @@ const json = (status: number, body: unknown) => new Response(JSON.stringify(body
 
 const BASE = '/c/local/wh/wh/ns/sales'
 
+let lastQc: QueryClient | null = null
+
 function renderAt(path: string, element: React.ReactNode, routePath: string) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  lastQc = qc
   const router = createMemoryRouter(
     [
       { path: routePath, element },
@@ -274,9 +277,14 @@ describe('append to a table', () => {
     expect(screen.getByText(/order_id is required/)).toBeVisible()
     await userEvent.selectOptions(screen.getByLabelText('File column for order_id'), 'order_id')
 
+    // Without Phase 2 features none of their options are offered.
+    expect(screen.queryByRole('checkbox', { name: 'Skip rows with bad values' })).toBeNull()
+    expect(screen.queryByRole('radio', { name: /Replace all rows/ })).toBeNull()
+
     await userEvent.click(screen.getByRole('button', { name: 'Load' }))
     await waitFor(() => expect(FakeXHR.last).not.toBeNull())
     const plan = JSON.parse(FakeXHR.last!.body!.get('plan') as string)
+    for (const k of ['mode', 'confirmTable', 'skipBadRows', 'maxSkippedRows', 'addColumns']) expect(plan).not.toHaveProperty(k)
     expect(plan.schemaId).toBe(4)
     expect(plan.mapping).toEqual([
       { table: 'order_id', file: 'order_id' },
@@ -311,5 +319,324 @@ describe('append to a table', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Load again' }))
     expect(screen.queryByText('Too many loads')).toBeNull()
     expect(screen.getByRole('button', { name: 'Load' })).toBeEnabled()
+  })
+})
+
+// ---------------------------------------------------------------- Phase 2
+
+const ALL_FEATURES = ['skipBadRows', 'replace', 'addColumns', 'createAndLoad']
+const tagsType = { type: 'struct', fields: [{ id: 9, name: 'k', type: 'string', required: false }] }
+
+describe('Phase 2: append options', () => {
+  const preview2 = {
+    ...inferred,
+    columns: ['order_id', 'amount', 'city', 'meta'],
+    tableSchema: {
+      type: 'struct',
+      'schema-id': 4,
+      fields: [
+        { id: 1, name: 'order_id', type: 'long', required: true },
+        { id: 2, name: 'amount', type: 'decimal(9, 2)', required: false },
+        { id: 3, name: 'town', type: 'string', required: false },
+      ],
+    },
+    schemaId: 4,
+    formatVersion: 2,
+    mapping: [
+      { table: 'order_id', file: 'order_id' },
+      { table: 'amount', file: 'amount' },
+      { table: 'town', file: '' },
+    ],
+    problems: [],
+    extraColumns: [
+      { file: 'city', type: 'string' },
+      { file: 'meta', type: tagsType },
+    ],
+  }
+  const ok = { snapshotId: 5, rows: 2, dataFiles: 1, bytesRead: 40, bytesWritten: 900, warnings: [] }
+
+  function openDialog(onLoaded = vi.fn(), onOpenChange = vi.fn()) {
+    renderAt(`${BASE}/t/orders`, <LoadDataDialog cluster="local" wh="wh" ns={['sales']} table="orders" onOpenChange={onOpenChange} onLoaded={onLoaded} />, '/c/:cluster/wh/:wh/ns/:ns/t/:table')
+    return { onLoaded, onOpenChange }
+  }
+
+  async function pickFile() {
+    await userEvent.upload(await screen.findByLabelText('File to load'), csvFile())
+    await screen.findByLabelText('File column for town')
+  }
+
+  const sentPlan = () => JSON.parse(FakeXHR.last!.body!.get('plan') as string)
+
+  it('offers only the features the server lists', async () => {
+    auth.me = me({ enabled: true, maxBytes: 1 << 20, formats: ['csv'], features: ['skipBadRows'] })
+    fetchMock.mockImplementation(async () => json(200, preview2))
+    openDialog()
+    await pickFile()
+    expect(screen.getByRole('checkbox', { name: 'Skip rows with bad values' })).toBeVisible()
+    expect(screen.queryByRole('radio', { name: /Replace all rows/ })).toBeNull()
+    expect(screen.queryByRole('checkbox', { name: 'Add city to table' })).toBeNull()
+    // Without addColumns the extra file columns are simply ignored.
+    expect(screen.getByText(/Ignored file columns/)).toHaveTextContent('city, meta')
+    expect(screen.getByText(/Ignored file columns/)).toHaveTextContent(/evolve the schema first/)
+  })
+
+  it('skips bad rows up to N and shows the skipped rows after the load', async () => {
+    auth.me = me({ enabled: true, maxBytes: 1 << 20, formats: ['csv'], features: ALL_FEATURES })
+    fetchMock.mockImplementation(async () => json(200, preview2))
+    FakeXHR.respond = (x) =>
+      x.finish(200, {
+        ...ok,
+        skippedRows: 3,
+        skipped: [
+          { line: 4, row: 3, column: 'amount', message: 'not a decimal: "abc"' },
+          { line: 9, row: 8, column: 'order_id', message: 'null in a required column' },
+        ],
+      })
+    const { onLoaded, onOpenChange } = openDialog()
+    await pickFile()
+    const max = screen.getByLabelText('Most rows to skip')
+    expect(max).toHaveValue(1000)
+    expect(max).toBeDisabled()
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Skip rows with bad values' }))
+    expect(max).toBeEnabled()
+    await userEvent.clear(max)
+    await userEvent.type(max, '0')
+    expect(screen.getByText(/a whole number, 1 or more/)).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Load' })).toBeDisabled()
+    await userEvent.clear(max)
+    await userEvent.type(max, '50')
+    await userEvent.click(screen.getByRole('button', { name: 'Load' }))
+
+    await waitFor(() => expect(FakeXHR.last).not.toBeNull())
+    expect(sentPlan()).toMatchObject({ skipBadRows: true, maxSkippedRows: 50 })
+    expect(sentPlan()).not.toHaveProperty('mode')
+    expect(sentPlan()).not.toHaveProperty('addColumns')
+
+    // The dialog stays open on the result: "3 rows skipped" and the sample, in the row error table.
+    const result = await screen.findByRole('region', { name: 'Data loaded' })
+    expect(within(result).getByText(/^3 rows skipped/)).toBeVisible()
+    expect(within(result).getByText(/the first 2 are listed/)).toBeVisible()
+    const skipped = within(result).getByRole('table', { name: 'Skipped rows' })
+    expect(within(skipped).getByText('not a decimal: "abc"')).toBeVisible()
+    expect(within(skipped).getByText('order_id')).toBeVisible()
+    // The toast mentions them too.
+    // (hidden: the modal dialog hides the rest of the page from the accessibility tree)
+    expect(within(screen.getByRole('region', { name: 'Notifications', hidden: true })).getByText(/3 rows skipped/)).toBeInTheDocument()
+    expect(onOpenChange).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: 'Done' }))
+    expect(onLoaded).toHaveBeenCalledWith(expect.objectContaining({ skippedRows: 3 }))
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('replaces the contents only after the table name is typed', async () => {
+    auth.me = me({ enabled: true, maxBytes: 1 << 20, formats: ['csv'], features: ALL_FEATURES })
+    fetchMock.mockImplementation(async () => json(200, preview2))
+    FakeXHR.respond = (x) => x.finish(200, { ...ok, replaced: true, removedRows: 10, removedFiles: 3 })
+    openDialog()
+    await pickFile()
+    expect(screen.getByRole('radio', { name: /Append rows/ })).toBeChecked()
+    expect(screen.queryByLabelText('Type orders to confirm')).toBeNull()
+
+    await userEvent.click(screen.getByRole('radio', { name: /Replace all rows/ }))
+    expect(screen.getByText(/Every current row of/)).toHaveTextContent(/Older snapshots keep the removed rows .* until they are expired/)
+    const go = screen.getByRole('button', { name: 'Replace contents' })
+    expect(go).toBeDisabled()
+    const confirm = screen.getByLabelText('Type orders to confirm')
+    await userEvent.type(confirm, 'Orders')
+    expect(go).toBeDisabled()
+    await userEvent.clear(confirm)
+    await userEvent.type(confirm, 'orders')
+    expect(go).toBeEnabled()
+    await userEvent.click(go)
+
+    await waitFor(() => expect(FakeXHR.last).not.toBeNull())
+    expect(sentPlan()).toMatchObject({ mode: 'replace', confirmTable: 'orders', schemaId: 4 })
+    expect(sentPlan()).not.toHaveProperty('skipBadRows')
+    const result = await screen.findByRole('region', { name: 'Table contents replaced' })
+    expect(result).toHaveTextContent(/removed 10 rows \(3 data files\) and added 2 rows/)
+  })
+
+  it('going back to append sends no replace fields', async () => {
+    auth.me = me({ enabled: true, maxBytes: 1 << 20, formats: ['csv'], features: ['replace'] })
+    fetchMock.mockImplementation(async () => json(200, preview2))
+    FakeXHR.respond = (x) => x.finish(200, ok)
+    const { onOpenChange } = openDialog()
+    await pickFile()
+    await userEvent.click(screen.getByRole('radio', { name: /Replace all rows/ }))
+    await userEvent.type(screen.getByLabelText('Type orders to confirm'), 'orders')
+    await userEvent.click(screen.getByRole('radio', { name: /Append rows/ }))
+    await userEvent.click(screen.getByRole('button', { name: 'Load' }))
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+    expect(sentPlan()).not.toHaveProperty('mode')
+    expect(sentPlan()).not.toHaveProperty('confirmTable')
+  })
+
+  it('adds checked file columns with a valid new name, and refreshes the table schema', async () => {
+    auth.me = me({ enabled: true, maxBytes: 1 << 20, formats: ['csv'], features: ALL_FEATURES })
+    fetchMock.mockImplementation(async () => json(200, preview2))
+    FakeXHR.respond = (x) => x.finish(200, { ...ok, addedColumns: ['city_name', 'meta'] })
+    openDialog()
+    await pickFile()
+    const invalidate = vi.spyOn(lastQc!, 'invalidateQueries')
+
+    const city = screen.getByRole('checkbox', { name: 'Add city to table' })
+    expect(city).not.toBeChecked()
+    const name = screen.getByLabelText('Name of new column city')
+    expect(name).toHaveValue('city')
+    expect(name).toBeDisabled()
+    await userEvent.click(city)
+    expect(screen.getByText(/Ignored file columns/)).toHaveTextContent('meta')
+    expect(screen.getByText(/Ignored file columns/)).not.toHaveTextContent('city')
+
+    // An existing table column (any case) or a name that is not an identifier is refused.
+    await userEvent.clear(name)
+    await userEvent.type(name, 'Town')
+    expect(screen.getByText('The table already has a column named Town')).toBeVisible()
+    expect(name).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByRole('button', { name: 'Load' })).toBeDisabled()
+    await userEvent.clear(name)
+    await userEvent.type(name, 'city name')
+    expect(screen.getByText(/letters, digits and underscores/)).toBeVisible()
+    await userEvent.clear(name)
+    await userEvent.type(name, 'city_name')
+    expect(screen.getByRole('button', { name: 'Load' })).toBeEnabled()
+    // Primitive types can be changed with the schema editor's type picker; nested ones are shown as inferred.
+    await userEvent.selectOptions(screen.getByLabelText('Type of new column city'), 'uuid')
+    await userEvent.selectOptions(screen.getByLabelText('Type of new column city'), 'string')
+    expect(screen.queryByLabelText('Type of new column meta')).toBeNull()
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Add meta to table' }))
+
+    await userEvent.click(screen.getByRole('button', { name: 'Load' }))
+    await waitFor(() => expect(FakeXHR.last).not.toBeNull())
+    expect(sentPlan().addColumns).toEqual([
+      { file: 'city', name: 'city_name', type: 'string' },
+      { file: 'meta', name: 'meta', type: tagsType },
+    ])
+    // Added columns are not in the mapping: it lists only existing table columns.
+    expect(sentPlan().mapping.map((m: { table: string }) => m.table)).toEqual(['order_id', 'amount', 'town'])
+    const result = await screen.findByRole('region', { name: 'Data loaded' })
+    expect(result).toHaveTextContent(/Added columns city_name, meta to the table/)
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['cluster', 'local', 'warehouse', 'wh', 'namespace', 'sales', 'table', 'orders'] })
+  })
+
+  it('does not offer a file column the mapping already reads', async () => {
+    auth.me = me({ enabled: true, maxBytes: 1 << 20, formats: ['csv'], features: ['addColumns'] })
+    fetchMock.mockImplementation(async () => json(200, preview2))
+    openDialog()
+    await pickFile()
+    expect(screen.getByRole('checkbox', { name: 'Add city to table' })).toBeVisible()
+    await userEvent.selectOptions(screen.getByLabelText('File column for town'), 'city')
+    expect(screen.queryByRole('checkbox', { name: 'Add city to table' })).toBeNull()
+    expect(screen.getByRole('checkbox', { name: 'Add meta to table' })).toBeVisible()
+  })
+})
+
+describe('Phase 2: create from a file', () => {
+  const ndjsonFile = () => new File(['{"id":1,"meta":{"k":"a"}}\n{"id":2,"meta":null}\n'], 'events.ndjson', { type: 'application/x-ndjson' })
+  const ndjsonPreview = {
+    schema: {
+      type: 'struct',
+      'schema-id': 0,
+      fields: [
+        { id: 1, name: 'id', type: 'long', required: false },
+        { id: 2, name: 'meta', type: { type: 'struct', fields: [{ id: 3, name: 'k', type: 'string', required: false }] }, required: false },
+      ],
+    },
+    columns: ['id', 'meta'],
+    rows: [
+      ['1', '{"k":"a"}'],
+      ['2', null],
+      // A server that sent a nested value as JSON rather than as text.
+      ['3', { k: 'b' }],
+    ],
+    rowCount: -1,
+    warnings: [],
+  }
+
+  it('detects NDJSON, hides the CSV options and creates and loads in one request', async () => {
+    auth.me = me({ enabled: true, maxBytes: 1 << 20, formats: ['csv', 'ndjson'], features: ALL_FEATURES })
+    const urls: string[] = []
+    fetchMock.mockImplementation(async (url, init) => {
+      urls.push(String(url))
+      if (String(url).endsWith('/load/preview')) {
+        expect(JSON.parse((init!.body as FormData).get('options') as string)).toMatchObject({ format: 'ndjson', csv: {} })
+        return json(200, ndjsonPreview)
+      }
+      return json(404, { error: { message: 'unexpected', type: 'NotFound', code: 404 } })
+    })
+    FakeXHR.respond = (x) => x.finish(200, { snapshotId: 8, rows: 2, dataFiles: 1, bytesRead: 50, bytesWritten: 900, warnings: [], created: true })
+
+    const router = renderAt(`${BASE}/new-table?source=file`, <CreateTablePage />, '/c/:cluster/wh/:wh/ns/:ns/new-table')
+    await userEvent.upload(await screen.findByLabelText('File to load'), ndjsonFile())
+    expect(screen.getByLabelText('Format')).toHaveValue('ndjson')
+    expect(screen.queryByLabelText('Delimiter')).toBeNull()
+    await screen.findAllByLabelText('Column name')
+    // Nested values come as JSON text.
+    const sample = screen.getByRole('table', { name: 'Sample rows of the file' })
+    expect(within(sample).getByText('{"k":"a"}')).toBeVisible()
+    expect(within(sample).getByText('{"k":"b"}')).toBeVisible()
+    expect(screen.getByLabelText('Table name')).toHaveValue('events')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Create and load' }))
+    await waitFor(() => expect(router.state.location.pathname).toBe(`${BASE}/t/events`))
+    // No separate CreateTable call: one multipart request, create → plan → file.
+    expect(urls.filter((u) => u.endsWith('/tables'))).toEqual([])
+    const x = FakeXHR.last!
+    expect(x.url).toBe('/api/c/local/wh/wh/ns/sales/load/create')
+    expect([...x.body!.keys()]).toEqual(['create', 'plan', 'file'])
+    expect(JSON.parse(x.body!.get('create') as string)).toMatchObject({ name: 'events', schema: { type: 'struct', fields: [{ name: 'id' }, { name: 'meta' }] } })
+    expect(JSON.parse(x.body!.get('plan') as string)).toMatchObject({
+      format: 'ndjson',
+      csv: {},
+      schemaId: 0,
+      mapping: [
+        { table: 'id', file: 'id' },
+        { table: 'meta', file: 'meta' },
+      ],
+    })
+  })
+
+  it('creates nothing when the one-commit load fails', async () => {
+    auth.me = me({ enabled: true, maxBytes: 1 << 20, formats: ['ndjson'], features: ['createAndLoad'] })
+    fetchMock.mockImplementation(async () => json(200, ndjsonPreview))
+    FakeXHR.respond = (x) =>
+      x.finish(422, { error: { message: '1 row error(s)', type: 'LoadRejected', code: 422, details: { errors: [{ line: 2, row: 2, column: 'id', message: 'not a long: "x"' }] } } })
+    const router = renderAt(`${BASE}/new-table?source=file`, <CreateTablePage />, '/c/:cluster/wh/:wh/ns/:ns/new-table')
+    await userEvent.upload(await screen.findByLabelText('File to load'), ndjsonFile())
+    await screen.findAllByLabelText('Column name')
+    await userEvent.click(screen.getByRole('button', { name: 'Create and load' }))
+
+    expect(await screen.findByText(/Nothing was created/)).toBeVisible()
+    expect(within(screen.getByRole('table', { name: 'Rejected rows' })).getByText('not a long: "x"')).toBeVisible()
+    expect(screen.queryByText(/was created, but/)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Load again…' })).toBeNull()
+    expect(screen.queryByRole('link', { name: 'Open table' })).toBeNull()
+    // The form is editable again, to fix and retry.
+    expect(screen.getByRole('button', { name: 'Create and load' })).toBeEnabled()
+    expect(screen.getByLabelText('Table name')).toBeEnabled()
+    expect(router.state.location.pathname).toBe(`${BASE}/new-table`)
+  })
+
+  it('skips bad rows when creating (two steps without createAndLoad) and shows them before opening the table', async () => {
+    auth.me = me({ enabled: true, maxBytes: 1 << 20, formats: ['csv'], features: ['skipBadRows'] })
+    fetchMock.mockImplementation(async (url) => {
+      if (String(url).endsWith('/load/preview')) return json(200, { ...inferred, schema: { ...inferred.schema, fields: inferred.schema.fields.map((f) => (f.name === 'Order ID' ? { ...f, name: 'order_id' } : f)) }, columns: ['order_id', 'amount', 'city'] })
+      return json(200, { metadata: { 'current-schema-id': 0 } })
+    })
+    FakeXHR.respond = (x) => x.finish(200, { snapshotId: 6, rows: 1, dataFiles: 1, bytesRead: 40, bytesWritten: 900, warnings: [], skippedRows: 1, skipped: [{ line: 3, row: 2, column: 'amount', message: 'not a decimal' }] })
+    const router = renderAt(`${BASE}/new-table?source=file`, <CreateTablePage />, '/c/:cluster/wh/:wh/ns/:ns/new-table')
+    await userEvent.upload(await screen.findByLabelText('File to load'), csvFile())
+    await screen.findAllByLabelText('Column name')
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Skip rows with bad values' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Create and load' }))
+
+    const result = await screen.findByRole('region', { name: 'Table orders_2026 created and loaded' })
+    expect(FakeXHR.last!.url).toBe('/api/c/local/wh/wh/ns/sales/t/orders_2026/data')
+    expect(JSON.parse(FakeXHR.last!.body!.get('plan') as string)).toMatchObject({ skipBadRows: true, maxSkippedRows: 1000 })
+    expect(within(result).getByText(/^1 row skipped/)).toBeVisible()
+    expect(within(within(result).getByRole('table', { name: 'Skipped rows' })).getByText('not a decimal')).toBeVisible()
+    expect(within(screen.getByRole('region', { name: 'Notifications' })).getByText(/1 row skipped/)).toBeVisible()
+    await userEvent.click(within(result).getByRole('button', { name: 'Open table' }))
+    await waitFor(() => expect(router.state.location.pathname).toBe(`${BASE}/t/orders_2026`))
   })
 })
