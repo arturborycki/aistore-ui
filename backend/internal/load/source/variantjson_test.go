@@ -1,4 +1,4 @@
-package load
+package source
 
 import (
 	"math"
@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/apache/arrow-go/v18/arrow"
+	"github.com/apache/arrow-go/v18/arrow/extensions"
+	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/parquet/variant"
 )
 
@@ -21,12 +23,12 @@ func TestVariantJSON(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := variantJSON(v)
+		got, err := VariantJSON(v)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if string(got) != in {
-			t.Errorf("variantJSON(%s) = %s", in, got)
+			t.Errorf("VariantJSON(%s) = %s", in, got)
 		}
 	}
 }
@@ -53,7 +55,7 @@ func TestVariantJSONTypedValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := variantJSON(v)
+	got, err := VariantJSON(v)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,9 +65,21 @@ func TestVariantJSONTypedValues(t *testing.T) {
 	}
 }
 
-func noErr(t *testing.T, err error) {
-	t.Helper()
+// TestCheckedVariantNaN: a NaN in a Parquet VARIANT value is a valid value,
+// not a row error (arrow-go's MarshalJSON refuses it).
+func TestCheckedVariantNaN(t *testing.T) {
+	var b variant.Builder
+	must(t, b.AppendFloat64(math.Inf(-1)))
+	v, err := b.Build()
 	if err != nil {
 		t.Fatal(err)
+	}
+	vb := extensions.NewVariantBuilder(memory.DefaultAllocator, extensions.NewDefaultVariantType())
+	defer vb.Release()
+	vb.Append(v)
+	arr := vb.NewArray().(*extensions.VariantArray)
+	defer arr.Release()
+	if _, err := checkedVariant(arr, 0); err != nil {
+		t.Fatalf("checkedVariant: %v", err)
 	}
 }

@@ -40,7 +40,7 @@ func TestArrowGoShredsEmptyArraysWrongly(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		js, err := variantJSON(v)
+		js, err := source.VariantJSON(v)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -196,7 +196,7 @@ an empty array (`load/shredguard.go`); its test
 `ArrayValue.MarshalJSON`, as in §3. `Value.MarshalJSON` also formats
 timestamps without a time zone, and times, in the process's local time
 zone (`In(time.Local)`), so the same value prints differently on servers
-in different zones. This UI uses its own encoder (`load/variantjson.go`).
+in different zones. This UI uses its own encoder (`load/source/variantjson.go`).
 
 ---
 

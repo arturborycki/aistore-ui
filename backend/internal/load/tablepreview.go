@@ -37,6 +37,7 @@ import (
 	"github.com/arturborycki/aistore-ui/backend/internal/aistor"
 	"github.com/arturborycki/aistore-ui/backend/internal/apierr"
 	"github.com/arturborycki/aistore-ui/backend/internal/catalog"
+	"github.com/arturborycki/aistore-ui/backend/internal/load/source"
 )
 
 // PreviewSourceUI marks a preview the UI server read (TablePreview.Source).
@@ -378,7 +379,7 @@ func previewValue(arr arrow.Array, i int, t iceberg.Type) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		b, err := variantJSON(v)
+		b, err := source.VariantJSON(v)
 		if err != nil {
 			return nil, err
 		}

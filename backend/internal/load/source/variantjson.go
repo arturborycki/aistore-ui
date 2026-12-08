@@ -1,4 +1,4 @@
-package load
+package source
 
 import (
 	"bytes"
@@ -11,11 +11,11 @@ import (
 	"github.com/apache/arrow-go/v18/parquet/variant"
 )
 
-// variantJSON writes a variant value as JSON. arrow-go's own MarshalJSON
+// VariantJSON writes a variant value as JSON. arrow-go's own MarshalJSON
 // (v18.9.0) is not used: it writes an empty array as null (slices.Collect of
 // no elements is a nil slice), at any depth, and formats timestamps without
 // a zone and times in the server's local time zone.
-func variantJSON(v variant.Value) (out []byte, err error) {
+func VariantJSON(v variant.Value) (out []byte, err error) {
 	defer func() {
 		if r := recover(); r != nil { // arrow-go panics on invalid type headers
 			out, err = nil, fmt.Errorf("invalid variant value: %v", r)
