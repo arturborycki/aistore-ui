@@ -347,6 +347,7 @@ type pqReader struct {
 	err    error
 	rows   int64
 	sink   errSink
+	skipper
 }
 
 type pqPlan struct {
@@ -421,7 +422,8 @@ func openParquet(ctx context.Context, opts Options, in Input, target *iceberg.Sc
 		pf.Close()
 		return nil, fmt.Errorf("%w: %v", ErrFormat, err)
 	}
-	r := &pqReader{ctx: ctx, schema: outSchema, target: target, rr: rr, pf: pf, mem: mem}
+	r := &pqReader{ctx: ctx, schema: outSchema, target: target, rr: rr, pf: pf, mem: mem, skipper: newSkipper(opts)}
+	r.sink.skip = r.skipper.on
 	r.refs.Store(1)
 	for _, f := range target.Fields() {
 		p := pqPlan{field: f, src: -1, required: f.Required}
@@ -478,9 +480,18 @@ func (r *pqReader) Next() bool {
 		r.cur.Release()
 		r.cur = nil
 	}
-	if r.err != nil || r.rr == nil {
-		return false
+	for r.err == nil && r.rr != nil {
+		if r.nextBatch() {
+			return true
+		}
 	}
+	return false
+}
+
+// nextBatch reads one batch. It returns false with r.err set or the reader
+// closed at the end, or false alone when skip mode dropped every row of
+// the batch.
+func (r *pqReader) nextBatch() bool {
 	if err := r.ctx.Err(); err != nil {
 		r.err = err
 		r.close()
@@ -532,6 +543,7 @@ func (r *pqReader) Next() bool {
 			}
 		}
 	}
+	first := r.rows + 1
 	r.rows += int64(n)
 	if len(r.sink.errs) > 0 {
 		release()
@@ -539,8 +551,20 @@ func (r *pqReader) Next() bool {
 		r.close()
 		return false
 	}
-	r.cur = array.NewRecordBatch(r.schema, cols, int64(n))
+	out := array.NewRecordBatch(r.schema, cols, int64(n))
 	release()
+	if r.skipper.on {
+		var err error
+		if out, err = filterBatch(r.mem, out, first, &r.sink, &r.skipper); err != nil {
+			r.err = err
+			r.close()
+			return false
+		}
+		if out == nil {
+			return false
+		}
+	}
+	r.cur = out
 	return true
 }
 

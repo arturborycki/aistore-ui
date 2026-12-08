@@ -1,5 +1,6 @@
-// Package source turns an uploaded CSV or Parquet file into Arrow record
-// batches shaped like an Iceberg table schema (docs/DATA_LOADING.md §4).
+// Package source turns an uploaded CSV, Parquet or NDJSON file into Arrow
+// record batches shaped like an Iceberg table schema (docs/DATA_LOADING.md
+// §4).
 //
 // It knows nothing about AIStor, HTTP or Iceberg metadata files: the load
 // package (one level up) owns the request, the writer and the commit. This
@@ -65,16 +66,23 @@ type Options struct {
 	// MaxSkippedRows (0 = 1000); one more fails the load as before. Format
 	// errors (broken quoting, invalid UTF-8, a broken Parquet page) still
 	// fail it. The reader then implements SkipReport.
+	//
+	// Skippable: a value that does not convert, a null in a required
+	// column or field, a CSV line with the wrong number of fields, and an
+	// NDJSON line that is not a JSON object (invalid JSON included). Not
+	// skippable: CSV quoting errors, invalid UTF-8 or NUL bytes, limits
+	// (including NDJSON nesting depth), gzip corruption, Parquet page
+	// errors. See skip.go.
 	SkipBadRows    bool  `json:"skipBadRows,omitempty"`
 	MaxSkippedRows int64 `json:"maxSkippedRows,omitempty"`
 }
 
 // Limits bound what a file may cost before anything is allocated (§8).
 type Limits struct {
-	MaxColumns     int   // load.maxColumns, default 1000
-	MaxFieldBytes  int   // one CSV field, default 1 MiB
+	MaxColumns     int   // load.maxColumns, default 1000 (NDJSON: distinct keys per object level)
+	MaxFieldBytes  int   // one CSV field or one whole NDJSON line, default 1 MiB
 	MaxInflated    int64 // gzip: decompressed bytes allowed in total; capped (and defaulted) at 4 GiB
-	MaxNestedDepth int   // Parquet, default 32
+	MaxNestedDepth int   // Parquet and NDJSON, default 32
 }
 
 // RowError is one rejected value. Line is 1-based in the (decompressed)
@@ -135,20 +143,23 @@ type Preview struct {
 	// Schema is the inferred Iceberg schema, field ids 1..n, all optional.
 	Schema *iceberg.Schema
 	// Columns are the file's column names in file order (CSV header or
-	// generated col_1.., Parquet top-level fields).
+	// generated col_1.., Parquet top-level fields, NDJSON top-level keys
+	// in first-seen order).
 	Columns []string
 	// Rows are up to 50 sample rows as strings (CSV: as written; Parquet:
-	// empty, the footer has no rows). nil marks a null.
+	// empty, the footer has no rows; NDJSON: strings as their content,
+	// numbers as written, objects and arrays as compact JSON). nil marks a
+	// null (or, for NDJSON, a missing key).
 	Rows [][]*string
-	// RowCount is known for Parquet (from the footer), -1 for CSV.
+	// RowCount is known for Parquet (from the footer), -1 for CSV and NDJSON.
 	RowCount int64
 	Warnings []Warning
 }
 
-// Infer reads a sample: the first bytes of a CSV file (possibly gzip, the
-// sample may end mid-line; drop the partial last line), or for Parquet the
-// footer bytes (the file's last N bytes, ending with the 4-byte length and
-// "PAR1"; fileSize is the whole file's size).
+// Infer reads a sample: the first bytes of a CSV or NDJSON file (possibly
+// gzip, the sample may end mid-line; drop the partial last line), or for
+// Parquet the footer bytes (the file's last N bytes, ending with the 4-byte
+// length and "PAR1"; fileSize is the whole file's size).
 func Infer(ctx context.Context, opts Options, sample []byte, fileSize int64, lim Limits) (*Preview, error) {
 	lim = lim.withDefaults()
 	switch opts.Format {
@@ -156,12 +167,15 @@ func Infer(ctx context.Context, opts Options, sample []byte, fileSize int64, lim
 		return inferCSV(ctx, opts, sample, fileSize, lim)
 	case Parquet:
 		return inferParquet(ctx, opts, sample, fileSize, lim)
+	case NDJSON:
+		return inferNDJSON(ctx, opts, sample, fileSize, lim)
 	}
 	return nil, fmt.Errorf("%w: unknown format %q", ErrFormat, opts.Format)
 }
 
-// SkipReport is implemented by readers opened with Options.SkipBadRows.
-// Valid after Next returned false.
+// SkipReport is implemented by readers opened with Options.SkipBadRows
+// (every reader Open returns implements it; without SkipBadRows it reports
+// nothing). Valid after Next returned false.
 type SkipReport interface {
 	// SkippedRows is how many rows were left out.
 	SkippedRows() int64
@@ -180,8 +194,9 @@ type ColumnMapping struct {
 	File  string `json:"file"`
 }
 
-// Input is a file to read. CSV is read sequentially from Reader (gzip
-// detected by magic bytes). Parquet needs random access: ReaderAt + Size.
+// Input is a file to read. CSV and NDJSON are read sequentially from Reader
+// (gzip detected by magic bytes). Parquet needs random access: ReaderAt +
+// Size.
 type Input struct {
 	Reader   io.Reader
 	ReaderAt io.ReaderAt
@@ -213,6 +228,8 @@ func Open(ctx context.Context, opts Options, in Input, target *iceberg.Schema, m
 		return openCSV(ctx, opts, in, target, mapping, mem, lim, batchRows)
 	case Parquet:
 		return openParquet(ctx, opts, in, target, mapping, mem, lim, batchRows)
+	case NDJSON:
+		return openNDJSON(ctx, opts, in, target, mapping, mem, lim, batchRows)
 	}
 	return nil, fmt.Errorf("%w: unknown format %q", ErrFormat, opts.Format)
 }
