@@ -273,6 +273,9 @@ func writeTableManifests(objs *ObjectStore, wh string, t *tableState) error {
 		nFiles := int64(0)
 		if addedRecords > 0 {
 			nFiles = min(int64(1+r.Intn(6)), 8)
+			if si == 0 && t.bulkFiles > 0 {
+				nFiles = int64(t.bulkFiles)
+			}
 		}
 		ts := time.UnixMilli(s.Timestamp).UTC()
 		var entries []map[string]any
@@ -282,6 +285,8 @@ func writeTableManifests(objs *ObjectStore, wh string, t *tableState) error {
 			part := map[string]any{}
 			for _, pf := range spec {
 				switch {
+				case pf.Transform == "day" && t.bulkFiles > 0:
+					part[pf.Name] = int(ts.Unix()/86400) - int(f%1500)
 				case pf.Transform == "day":
 					part[pf.Name] = int(ts.Unix()/86400) - int(f%2)
 				case strings.HasPrefix(pf.Transform, "bucket"):

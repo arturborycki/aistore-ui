@@ -29,6 +29,9 @@ type tableState struct {
 	// extra are objects besides manifests (Puffin statistics files) that
 	// WriteManifests stores: s3 path → bytes.
 	extra map[string][]byte
+	// bulkFiles, when set, is the number of data files the first snapshot
+	// writes (see SeedScale).
+	bulkFiles int
 }
 
 type viewState struct {

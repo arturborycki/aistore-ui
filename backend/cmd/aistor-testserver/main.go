@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 
 	"github.com/arturborycki/aistore-ui/backend/internal/aistortest"
@@ -62,6 +63,30 @@ func main() {
 		mux := http.NewServeMux()
 		mux.HandleFunc("POST /expire-credentials", func(w http.ResponseWriter, _ *http.Request) {
 			f.ExpireNextRequest()
+			w.WriteHeader(http.StatusNoContent)
+		})
+		// POST /scale?wh=&ns=a.b&tables=&views=&files=&columns= seeds a large
+		// namespace (see aistortest.Scale); DELETE /scale?wh= removes the
+		// warehouse again.
+		mux.HandleFunc("POST /scale", func(w http.ResponseWriter, r *http.Request) {
+			q := r.URL.Query()
+			num := func(k string) int {
+				n, _ := strconv.Atoi(q.Get(k))
+				return min(max(n, 0), 100_000)
+			}
+			wh, ns := q.Get("wh"), q.Get("ns")
+			if wh == "" || ns == "" {
+				http.Error(w, "wh and ns are required", http.StatusBadRequest)
+				return
+			}
+			if err := cat.SeedScale(f.Objects, wh, strings.Split(ns, "."), aistortest.Scale{Tables: num("tables"), Views: num("views"), Files: num("files"), Columns: num("columns")}); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		})
+		mux.HandleFunc("DELETE /scale", func(w http.ResponseWriter, r *http.Request) {
+			cat.DropWarehouse(r.URL.Query().Get("wh"))
 			w.WriteHeader(http.StatusNoContent)
 		})
 		go func() {
