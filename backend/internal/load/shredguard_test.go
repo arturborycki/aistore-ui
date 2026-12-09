@@ -19,13 +19,12 @@ import (
 // entries. When this test fails, arrow-go is fixed: remove the guard (and
 // this test) and say so in the CHANGELOG.
 func TestArrowGoShredsEmptyArraysWrongly(t *testing.T) {
-	elem := arrow.StructOf(
-		arrow.Field{Name: "value", Type: arrow.BinaryTypes.Binary, Nullable: true},
-		arrow.Field{Name: "typed_value", Type: arrow.BinaryTypes.String, Nullable: true})
-	vt := extensions.NewShreddedVariantType(arrow.ListOf(elem))
+	// The type to shred is given plainly; arrow-go adds the value and
+	// typed_value wrappers (as iceberg-go's shredding writer does).
+	vt := extensions.NewShreddedVariantType(arrow.ListOf(arrow.BinaryTypes.String))
 	b := extensions.NewVariantBuilder(memory.DefaultAllocator, vt)
 	defer b.Release()
-	for _, js := range []string{`[]`, `["a"]`, `["a"]`} {
+	for _, js := range []string{`[]`, `["a"]`, `["b"]`, `["c","d"]`} {
 		v, err := variant.ParseJSON(js, false)
 		if err != nil {
 			t.Fatal(err)
@@ -46,7 +45,7 @@ func TestArrowGoShredsEmptyArraysWrongly(t *testing.T) {
 		}
 		got = append(got, string(js))
 	}
-	if strings.Join(got, " ") == `[] ["a"] ["a"]` {
+	if strings.Join(got, " ") == `[] ["a"] ["b"] ["c","d"]` {
 		t.Fatal("arrow-go now shreds empty arrays correctly: remove guardShredEmptyArrays")
 	}
 }
