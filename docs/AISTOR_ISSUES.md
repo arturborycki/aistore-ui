@@ -182,12 +182,13 @@ the UI server, which writes variant values as JSON with its own encoder.
 
 Three issues in `github.com/apache/arrow-go/v18` v18.9.0, the current
 release. All are still present on `main` at `00f6761` (2026-12-08), and we
-found no issue or pull request for any of them. They belong on
-apache/arrow-go's tracker, not with MinIO. File them separately: a is data
+found no earlier issue for any of them. Filed 2026-12-09 as
+apache/arrow-go#1754 (a), #1755 (b) and #1756 (c), separately: a is data
 corruption, b a plain bug, c a behaviour that arrow-go's tests assert, so
 it will be discussed.
 
 **a. Shredding writes empty arrays wrongly (data corruption).**
+apache/arrow-go#1754.
 `arrow/extensions/variant.go`, `shreddedArrayBuilder.tryTyped`:
 ```go
 b.listBldr.Append(true)
@@ -224,7 +225,7 @@ pyarrow agree).
 are refused (`load/shredguard.go`); the test
 `TestArrowGoShredsEmptyArraysWrongly` fails once arrow-go is fixed.
 
-**b. Variant JSON writes empty arrays as null.**
+**b. Variant JSON writes empty arrays as null.** apache/arrow-go#1755.
 `parquet/variant/variant.go`, `ArrayValue.MarshalJSON`, is
 `json.Marshal(slices.Collect(v.Values()))`; collecting no elements gives a
 nil slice, which `encoding/json` writes as `null`. The bytes `03 00 00`
@@ -237,7 +238,8 @@ infinite float makes the whole value fail to marshal (JSON has no NaN),
 and `Value.String()` then returns `""` without the error.
 
 **c. Variant JSON prints timestamps without a zone, and times, in the
-process's local zone with an offset.** `Value.MarshalJSON` formats
+process's local zone with an offset.** apache/arrow-go#1756.
+`Value.MarshalJSON` formats
 `TimestampMicrosNTZ`, `TimestampNanosNTZ` and `Time` with
 `.In(time.Local).Format("…Z0700")`. The stored value 03:04:05.6 prints as
 `"2026-01-02 12:04:05.6+0900"` (time `"12:04:05.6+0900"`) under
@@ -255,14 +257,11 @@ encoder (`load/source/variantjson.go`).
 
 ## Filing plan
 
-1. **apache/arrow-go, three issues:** a ("[Parquet] Shredded VARIANT: an
-   empty array in a typed list appends two list entries, shifting later
-   rows"), b ("[Parquet] variant: an empty array marshals to JSON null")
-   and c ("[Parquet] variant: JSON of timestamp NTZ and time values uses
-   the local time zone"). a and b are small enough to send with a fix.
+1. **apache/arrow-go: filed** 2026-12-09 as #1754 (a), #1755 (b) and
+   #1756 (c). a and b are small enough to send with a fix.
 2. **MinIO, §1** with the files attached and the request for the stack.
 3. **MinIO, one short report for §2 and §3:** upgrade the embedded
-   iceberg-go (≥ 0.8.0 fixes §2) and arrow-go (once it fixes b, §3). Not
+   iceberg-go (≥ 0.8.0 fixes §2) and arrow-go (once it fixes b, apache/arrow-go#1755, §3). Not
    a new bug for §2, and nothing to file with iceberg-go.
 4. **Not filed:** NaN failing to marshal (JSON has no NaN; mentioned as an
    aside in b).

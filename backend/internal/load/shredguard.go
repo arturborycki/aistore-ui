@@ -17,7 +17,8 @@ import (
 // the wrong rows. Which arrays are shredded depends on the layout inferred
 // for each file, so a shredded load refuses any variant value that holds an
 // empty array, at any depth. Nothing is committed; the same load without
-// shredding writes the values exactly. Remove this when arrow-go is fixed.
+// shredding writes the values exactly. Remove this when arrow-go is fixed
+// (apache/arrow-go#1754).
 
 // guardShredEmptyArrays stops the batches at the first value of a shredded
 // column that holds an empty array.
