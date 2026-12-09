@@ -215,9 +215,25 @@ _Last updated: 2026-12-08 (v0.5.0 released)._
    new types, the namespace upgrade, and "Run now" on the user's AIStor.
 2. **Data loading follow-ups:** nothing open from the plan. Watch
    iceberg-go for a first_row_id setter to drop the reflection in
-   `assignRowIDs`. Watch arrow-go for the shredding fix (canary test). When
-   AIStor fixes the bugs in docs/AISTOR_ISSUES.md,
+   `assignRowIDs`. When AIStor fixes the bugs in docs/AISTOR_ISSUES.md,
    narrow the preview guard (`catalog/preview_guard.go`).
+   - **Upstream, decided 2026-12-09: wait for releases, don't pin main.**
+     We are on the latest releases (arrow-go 18.9.0, iceberg-go 0.8.0);
+     their main branches carry unreleased fixes (next releases expected
+     late December or January). Filed by us: apache/arrow-go#1754
+     (shredded empty arrays: when fixed, the canary
+     `TestArrowGoShredsEmptyArraysWrongly` fails; remove
+     `load/shredguard.go`), #1755 (`[]` as JSON null) and #1756 (NTZ/time
+     in the local zone); `source/variantjson.go` can stay either way.
+   - **When the releases land, check these unreleased fixes against our
+     code** and add tests where they matter: iceberg-go #2675 (Parquet
+     millisecond timestamps converted to micros: "Add Parquet files"
+     refuses them today), #2667 (explicit default CRS kept on write),
+     #2597 (incomplete Parquet statistics omitted), #2709 (empty
+     string/binary bounds kept), #2646 (name mapping updated on schema
+     changes); arrow-go #1678 (`ParseJSON` decimal bounds, used for every
+     variant value), #1741 (time zone restored after a coerced timestamp
+     unit), #1737 (`UpdateFromArrow` nulls), #1715 (nested field pruning).
 3. **Next release (v0.6.0):** nothing is in Unreleased yet. Batch features
    into a major release and cut it only when the user says so.
 4. **Watch for the Renovate PR on truenas/apps** bumping
