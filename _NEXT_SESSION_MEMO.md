@@ -1,19 +1,19 @@
 # Next session memo
 
-_Last updated: 2026-12-08._
+_Last updated: 2026-12-08 (v0.5.0 released)._
 
 ## State of the repository
 
-- **Latest release: v0.4.0** (2026-12-07: data loading (opt-in), Iceberg
-  v3 deletion vectors and row lineage, Ossie refresh), from tag `v0.4.0` on
-  `00b7f1d`. The tag was first pushed on `3872a9f`; that build failed on a
-  real bug (partial commit past `load.maxPartitions`, fixed in #68) before
-  anything was published, so the tag was moved.
-  - Image: `ghcr.io/arturborycki/aistore-ui:0.4.0`, index digest
-    `sha256:74ab9d41f703423ed994e88f123ce8369c9ee9edafa2801431e65d80856f8825`,
-    for amd64 and arm64, 74 MB (0.3.1: 30 MB). Smoke-tested locally: reports
-    `v0.4.0`, serves the UI, healthcheck healthy, non-root.
-  - Earlier releases: v0.3.1 (2026-12-05), v0.3.0 (2026-12-03), v0.2.1 (2026-11-22), v0.2.0 (2026-11-05), v0.1.1
+- **Latest release: v0.5.0** (2026-12-08: loading Phases 2–3 (NDJSON,
+  Excel, Add Parquet files), v3 `variant`/`geometry`/`geography` loading and
+  variant shredding, UI-server previews, scale work; #70–#90), from the
+  signed tag `v0.5.0` on `d164d48`.
+  - Image: `ghcr.io/arturborycki/aistore-ui:0.5.0`, index digest
+    `sha256:0d2a126053d5aabb3e26b59aec2d2a995ad873f4cd4dbcde662eaae001ba47a4`,
+    for amd64 and arm64, 76 MB. Smoke-tested locally with the TrueNAS app's
+    settings: reports `v0.5.0`, serves the UI over TLS, healthcheck
+    healthy, non-root, no warnings in the log.
+  - Earlier releases: v0.4.0 (2026-12-07), v0.3.1 (2026-12-05), v0.3.0 (2026-12-03), v0.2.1 (2026-11-22), v0.2.0 (2026-11-05), v0.1.1
     (2026-11-04), v0.1.0 (2026-10-09). Notes are in `CHANGELOG.md`.
   - `latest` follows `main`.
 - No open Dependabot PRs (#44, #51, #52, #53 merged 2026-12-05).
@@ -198,30 +198,28 @@ _Last updated: 2026-12-08._
 ## Deployments
 
 - **TrueNAS custom YAML app** `aistor-catalog-ui` (port 30443). To upgrade:
-  Edit → change the image tag to `:0.4.0` → Save. If the install is on
+  Edit → change the image tag to `:0.5.0` → Save. If the install is on
   `:latest`, run this from System → Shell:
   `sudo midclt call -j app.pull_images aistor-catalog-ui '{"redeploy": true}'`.
   The agent has no SSH or API access to the NAS.
 - **Local workstation container** `aistor-ui-local`: stopped, on an old
   build. HTTPS on 443 with mkcert; config in the git-ignored `deploy/local/`
-  (never commit it). Recreate it with `ghcr.io/arturborycki/aistore-ui:0.4.0`
+  (never commit it). Recreate it with `ghcr.io/arturborycki/aistore-ui:0.5.0`
   if needed. Node tools need
   `NODE_EXTRA_CA_CERTS="$(mkcert -CAROOT)/rootCA.pem"`.
 
 ## Next steps
 
-1. **The user upgrades the TrueNAS app to 0.4.0** (they run 0.3.0 since
-   2026-12-04). Then try a v3 table with the new types, the namespace
-   upgrade, and "Run now" on the user's AIStor.
+1. **The user upgrades the TrueNAS app to 0.5.0** (the YAML app is pinned
+   to it; they ran 0.3.0 since 2026-12-04). Then try a v3 table with the
+   new types, the namespace upgrade, and "Run now" on the user's AIStor.
 2. **Data loading follow-ups:** nothing open from the plan. Watch
    iceberg-go for a first_row_id setter to drop the reflection in
    `assignRowIDs`. Watch arrow-go for the shredding fix (canary test). When
    AIStor fixes the bugs in docs/AISTOR_ISSUES.md,
    narrow the preview guard (`catalog/preview_guard.go`).
-3. **Next release (v0.5.0): the batch is complete** (#70–#89); cut it when
-   the user says so: loading Phases 2–3 with v3 types and shredding, Ossie
-   validate, branches and metadata cleanup, statistics, scale work, local
-   previews.
+3. **Next release (v0.6.0):** nothing is in Unreleased yet. Batch features
+   into a major release and cut it only when the user says so.
 4. **Watch for the Renovate PR on truenas/apps** bumping
    `iceberg-catalog-ui` to 0.3.x, then refresh `deploy/truenas-catalog/`.
    Optional: our own PR adding a serving toggle to the catalog form.
